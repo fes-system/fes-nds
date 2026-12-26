@@ -191,8 +191,10 @@ is 358 M20Ks before shell use. The DS has 656 KiB of VRAM alone. Main RAM,
 WRAM, BIOS, card, save and firmware are external interfaces here.
 The [Bank B bridge](backing.md) and [host loader](loader.md) connect
 these ports to the [DE25 session](../../boards/de25nano/nds/README.md).
-The session also publishes paired panel frames and stereo samples to
-the FES host window. Physical memory bandwidth, fit, clock integration,
+Its [64-byte register port](../../boards/de25nano/nds/README.md#host-registers)
+controls the loader, clock seed, input and pause. The session publishes
+paired panel frames and stereo samples to the FES host window.
+Physical memory bandwidth, fit, clock integration,
 pen mapping, runtime launch and a producer for
 [fes.core 2.0 and format 6](https://github.com/fes-system/fes/blob/main/docs/adr/0016-unified-core-abi-and-declarative-slots.md)
 remain open. Replace standalone CI with the family assembly workflow

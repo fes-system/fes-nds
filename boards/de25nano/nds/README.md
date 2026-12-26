@@ -3,27 +3,69 @@
 [nds_session](nds_session.sv) connects the original DS machine to the
 FPGA-side LPDDR4 AXI port and the shared FES capture path. The current
 boundary is a simulation top with two modeled memories. It needs a board
-shell, clock and reset routing, calibrated physical memory, software to
-drive the loader and inputs, and a package producer before use on a kit.
+shell, clock and reset routing, calibrated physical memory, host software
+and a package producer before use on a kit.
 
 ## Running a session
 
 1. Reset both endpoints of the Bank B connection with `axi_reset` and
    the HPS bridge with `window_reset_n` low. Use `reset` for later guest
    resets. Keep the 100 MHz user clock running through holds and stalls.
-2. Wait for memory calibration, assert `memory_ready` and follow the
-   [stopped host loader](../../../cores/fes-nds/loader.md). The host
+2. Wait for memory calibration, assert `memory_ready` and use the register
+   port below to drive the [stopped host loader](../../../cores/fes-nds/loader.md).
+   Set the clock seed and initial input state before RUN. The host
    validates and stages RAM, card, boot records and any private files
    before issuing RUN. The memory layout is in [backing.md](../../../cores/fes-nds/backing.md).
 3. Supply a valid FES HPS memory grant with a 4 KiB aligned byte base.
    The guest waits for capture reset release. The clock accumulator
    schedules 67,027,964 master enables per 100 million user clocks.
-   `pause` freezes guest time while the two memory ports keep draining.
+   The external `pause` input and the host pause bit each freeze guest time
+   while the two memory ports keep draining.
    A firmware buffer miss can delay guest execution.
 4. STOP resets the processors. Wait for both `drained` and `window_idle`
    before releasing the grant, changing its base or starting another
    session. Read the save region while stopped. The host owns persistence.
    Keep the grant stable up to and including the last write response.
+
+## Host registers
+
+[nds_host_port](nds_host_port.sv) exposes one 64-byte Avalon-MM slave in
+the user clock domain. The offsets below are hexadecimal byte addresses
+relative to the slave. No physical HPS address has been allocated.
+
+| Offset | Access | Data |
+| --- | --- | --- |
+| `00–14` | Loader | ID, status, command, card length, media type and upload progress, at the same offsets as the loader |
+| `18` | RW | Aligned loader memory cursor, initially `40000000` |
+| `1c` | RW | One loader memory word at the cursor |
+| `20` | RW | Active-high keys in bits 0–11, lid closed in bit 12, pause in bit 13 |
+| `24` | RW | Calibrated touch ADC X in bits 0–11, Y in bits 16–27, pen down in bit 31 |
+| `28` | RW | Signed 12-bit microphone sample in bits 0–11 |
+| `2c` | R | Bits 0–4 indicate Bank B drained, window idle, grant valid, running and memory fault |
+| `30` | RW | Staged clock seed low word, packed BCD weekday, hour, minute and second from high to low |
+| `34` | RW | Packed BCD year, month and day in bits 23–0. Writing commits both words |
+| `38`, `3c` | R | Live ARM9 and ARM7 program counters sampled on separate reads |
+
+Use one aligned 32-bit transfer at a time with burst count one. Hold the
+request until accepted with `avs_waitrequest` low. Wait for the matching
+read or write response. Code 0 means success and 2 means error. Write
+full words to controls with reserved bits zero. Memory stores accept
+nonempty byte masks. The key order matches the [runner](../../../README.md#scripted-controls).
+The controls reset to zero. Write a valid local clock seed while stopped.
+The low word reads the staging register, not the live serial RTC.
+
+Set the cursor to a loader memory address in `40000000–7ffffffc`. Each
+successful data transfer advances it by four bytes, including masked
+stores. To complete one word in multiple stores, set its address again.
+After the final address the cursor reads `80000000` and further data
+accesses fail until it is set again. The loader still enforces the valid
+memory ranges, card upload order and stopped-state restrictions.
+For example, set the cursor to `40010000` after stopping Probe. Two
+successive data reads must return `39534150` and `37534150`.
+
+Reset the upstream bridge together with the port on `reset` or `axi_reset`.
+This drops pending register replies. A warm reset still requires Bank B
+to drain. Check the loader's sticky error after STOP before exporting saves.
 
 ## Output
 
@@ -49,15 +91,18 @@ checks with a FES checkout selected as described in the [root README](../../../R
   panel placement, memory bounds, interrupted-frame discard and recovery.
 - [Loader](../../../cores/fes-nds/sim/loader.cpp) checks address ranges,
   interrupted commands and bank ownership through reset and stop.
-- [Session](../../../cores/fes-nds/sim/session.cpp) stages three original test
+- [Host port](../../../cores/fes-nds/sim/host_port.cpp) injects loader
+  stalls, late errors, invalid offsets, reserved bits and interrupted transfers.
+- [Session](../../../cores/fes-nds/sim/session.cpp) stages four original test
   images through the host interface. The memory models insert waits,
   independent address and data acceptance and delayed responses. Probe
   must return both pass words. Save must publish two green panels, write
   exactly two EEPROM pages and return those bytes after STOP. Cube must
   rotate across three frames. Its third FV56 slot is compared pixel by
   pixel against the direct simulator's third raw capture after RGB565
-  conversion and panel rearrangement. All three guests must publish FV56
-  and PCM2 descriptors and drain both memory ports.
+  conversion and panel rearrangement. Panels must show A and pen followed
+  by X alone after host input changes. All four guests must publish FV56 and
+  PCM2 descriptors and drain both memory ports.
 
 ## Quartus synthesis
 

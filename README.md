@@ -23,9 +23,10 @@ The [Overload test](cores/fes-nds/diagnostic/overload9.S) submits more
 triangles than the prototype can hold and measures missed scanlines.
 
 The [DE25 session simulation](boards/de25nano/nds/README.md) runs the same
-machine through a host loader, external memory bridge, and the shared FES
-video, audio and memory window RTL. Both guest programs run in the FPGA
-logic model. No physical board is required to run the tests.
+machine through an Avalon host port, external memory bridge and the shared
+FES video, audio and memory window RTL. It uploads four original images,
+changes the guest inputs through registers and checks both Cube screens
+against the direct run. No physical board is required to run the tests.
 
 ## Run locally
 
