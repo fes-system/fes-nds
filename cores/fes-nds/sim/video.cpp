@@ -423,6 +423,39 @@ static void mosaic(Video& v) {
     },8);
 }
 
+static void strip_count(Video& v) {
+    v.reset();
+    v.write(power,0x820f);
+    v.write(io+0x4a4,0x1f0080); // front faces only
+    auto xy = [&](int x, int y) {
+        v.write(io+0x494,(uint32_t(y)<<16)|uint16_t(x));
+    };
+    auto count = [&](unsigned vertices, unsigned polygons) {
+        for (int i=0; i<600; ++i) v.step();
+        v.expect(io+0x600,0x06000000);
+        v.expect(io+0x604,(vertices<<16)|polygons);
+    };
+
+    // The first triangle faces away. Its two strip endpoints are still
+    // needed for assembly, but the next face must allocate all three.
+    v.write(io+0x500,2);
+    xy(-4096,4096); xy(4096,4096); xy(-4096,-4096);
+    count(0,0);
+    xy(-4096,0);
+    count(3,1);
+
+    // Reversing the strip culls a whole quad. The next quad adds four
+    // vertices, then adjacent visible quads share their common pair.
+    v.write(io+0x500,3);
+    auto pair = [&](int x) { xy(x,4096); xy(x,-4096); };
+    pair(-4096); pair(0); pair(-2048);
+    count(7,2);
+    pair(2048);
+    count(11,3);
+    pair(4096);
+    count(13,4);
+}
+
 static void box_test(Video& v) {
     v.reset();
     v.write(power,0x820f);
@@ -536,6 +569,47 @@ static void raster_budget(Video& v) {
         },1);
         v.expect(io+0x60,width==197 ? 0 : 0x1000);
     }
+}
+
+static void depth_order(Video& v) {
+    // Two matching slopes one VTX_16 depth unit apart. Rotate the first
+    // vertex of each submission without changing geometry or winding.
+    constexpr uint32_t xy[] = {0x1000f000,0x10001000,0xf000f000};
+    auto draw = [&](unsigned first, unsigned width, unsigned height) {
+        v.reset();
+        v.write(power,0x820f);
+        v.write(io,0x10108);
+        v.write(pal,blue);
+        v.write(io+0x354,0x7fff);
+        v.write(io+0x580,0xbf000000 | ((width-1)<<16) | ((192-height)<<8));
+        v.write(io+0x4a4,0x1f00c0);
+        v.write(io+0x500,0);
+        for (unsigned layer=0; layer<2; ++layer) {
+            v.write(io+0x480,layer ? green : red);
+            for (unsigned i=0; i<3; ++i) {
+                unsigned vertex = (i+first+1-layer)%3;
+                v.write(io+0x48c,xy[vertex]);
+                v.write(io+0x48c,uint16_t((vertex==2 ? 2048 : -2048)-int(layer)));
+            }
+        }
+        v.write(io+0x504,0);
+        for (unsigned i=0; i<1024; ++i) v.step();
+        v.expect(io+0x604,0x00060002);
+        v.write(io+0x540,0);
+        while (v.clock%2130) v.step();
+        v.clock=191*2130;
+        while (v.clock<192*2130) v.step();
+        v.frame("near slope",[=](unsigned x, unsigned y) {
+            return (2*x+1)*height + (2*y+1)*width < 2*width*height ? green : blue;
+        },height);
+        v.expect(io+0x60,0);
+    };
+    for (unsigned first=0; first<3; ++first) draw(first,256,192);
+    // Both sides of the reciprocal scale change, including the case
+    // where the scaled quotient needs its top bit.
+    draw(0,17,15);
+    draw(0,16,16);
+    draw(0,17,16);
 }
 
 static void geometry(Video& v) {
@@ -1420,6 +1494,8 @@ static void textures(Video& v) {
 
 int main() try {
     Video v;
+    depth_order(v);
+    strip_count(v);
     memory(v);
     framebuffer(v);
     capture(v);

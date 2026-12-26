@@ -11,7 +11,7 @@ module nds_video_raster (
     input  logic [8:0] read_x,
     input  logic [8:0] list_length,
     output logic [7:0] list_index,
-    input  logic [388:0] polygon,
+    input  logic [389:0] polygon,
     input  logic texturing, highlight,
     input  logic [31:0][14:0] toon_table,
     output logic compressed,
@@ -51,6 +51,7 @@ module nds_video_raster (
     logic equal_z, write_z;
     logic [4:0] alpha;
     logic [24:0] inverse;
+    logic scaled;
 
     for (genvar n=0; n<3; n++) begin : g_edge
         localparam int P = (n+1)%3, Q = (n+2)%3;
@@ -86,10 +87,11 @@ module nds_video_raster (
         assign far_edge[n] = stride > 0 && ahead < 0;
         assign on_edge[n] = delta < $signed({10'd0,radius}) ||
                             (delta == $signed({10'd0,radius}) && !inclusive);
-        // delta is twice the triangle sub-area. Reduce to unsigned Q1.15.
+        // delta is twice the triangle sub-area. Convert either reciprocal
+        // (2^24 or 2^32 divided by area) to unsigned Q1.15 weights.
         if (n < 2) begin : g_weight
             wire [41:0] fraction = delta[16:0] * inverse;
-            assign weights[n] = fraction[25:10];
+            assign weights[n] = scaled ? fraction[33:18] : fraction[25:10];
             wire unused = &{1'b0,fraction};
         end
     end
@@ -134,6 +136,7 @@ module nds_video_raster (
                         state <= DRAW;
                         x <= x_min;
                         inverse <= polygon[168:144];
+                        scaled <= polygon[389];
                         alpha <= face_alpha;
                         equal_z <= polygon[175];
                         write_z <= polygon[174];

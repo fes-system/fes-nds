@@ -169,12 +169,25 @@ registers publish the new clip and direction matrices together. The
 [stack test](sim/video_matrix.cpp) checks distinct position and direction
 values, mode changes, stack errors, readback while busy and paused clocks.
 
+The machine leaves at least one free master clock between bus enables.
+On that edge the matrix unit registers the low 44 bits of each signed
+product. It adds all four before discarding the 12 fractional bits.
+This keeps the command latency and the carries into the integer part.
+The arithmetic test covers negative values, overflow and fractional sums.
+The synthesis check verifies four signed 32 × 32 multipliers.
+
 [Lighting](rtl/nds_video_light.sv) transforms normal and light vectors and
 combines up to four enabled lights with the active material and shininess
 table. [Texture sampling](rtl/nds_video_texture.sv) uses VRAM banks
 A–D and texture palettes in E–G. The tests cover all seven texture formats,
 including both compressed descriptor halves. [Cube](diagnostic/cube.md) checks
 the FIFO, six quads, two projections and their raw pixel coverage.
+
+Only banks E through G can drive the texture palette. The sampler
+registers each expanded channel after palette selection and compressed
+interpolation on the free edge. A pause holds that palette result.
+Modulation, decal and blending consume the saved channels on the
+original enabled edge.
 
 [Polygon sorting](rtl/nds_video_fx_order.sv) keeps clipped fans together,
 draws opaque groups first and supports automatic or manual translucent
@@ -185,6 +198,15 @@ use the programmable color table. Pixel tests drive the registers and
 check raw colors, ordering, fog interpolation, silhouettes and shadows.
 
 The prototype holds 256 triangles per list and has a bounded scanline budget.
+For projected triangles with a doubled area of at least 256, setup scales
+the reciprocal numerator by 256. The list stores the scale bit alongside
+the 25-bit reciprocal. The rasterizer shifts the product by eight more
+bits to compensate. The extra precision reduces depth errors for sloped
+surfaces that cover most of a panel. The video bench checks two such
+surfaces one VTX_16 depth unit apart under three cyclic vertex orders.
+It also checks the scale boundary and vertex counts for strips in which
+a culled face contributes coordinates without consuming vertex RAM.
+
 The [rasterizer](rtl/nds_video_raster.sv) evaluates the three edge functions
 at the center of each sample. It advances eight columns when an increasing
 edge is still negative eight columns ahead. It ends the span when a failed

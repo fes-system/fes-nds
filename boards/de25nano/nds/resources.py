@@ -130,7 +130,15 @@ set_global_assignment -name SDC_FILE user.sdc
         for tool, minutes in (("quartus_fit", 90), ("quartus_sta", 30)):
             subprocess.run([shell.with_name(tool), "nds_session"],
                            cwd=output, check=True, timeout=minutes * 60)
-        check_slacks((output / "output_files/nds_session.sta.summary").read_text())
+        try:
+            check_slacks((output / "output_files/nds_session.sta.summary").read_text())
+        except ValueError:
+            # Collect more destinations than the standard ten paths. Keep
+            # the original failure even if the diagnostic report succeeds.
+            subprocess.run([shell.with_name("quartus_sta"), "-t",
+                            Path(__file__).resolve().with_name("setup_paths.tcl")],
+                           cwd=output, timeout=600, check=True)
+            raise
 
 
 if __name__ == "__main__":

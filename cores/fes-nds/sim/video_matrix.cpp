@@ -16,9 +16,24 @@ static Matrix pattern(uint32_t seed) {
     return m;
 }
 
+// Each signed product fits int64_t. Sum modulo 2^64 to define overflow
+// even for four copies of INT32_MIN squared. Shift only after summing.
+static Matrix multiply(const Matrix& lhs, const Matrix& rhs) {
+    auto signed_word=[](uint32_t x) { return int64_t(x ^ 0x80000000u) - 0x80000000LL; };
+    Matrix result;
+    for (unsigned i=0; i<16; ++i) {
+        uint64_t sum=0;
+        for (unsigned k=0; k<4; ++k)
+            sum+=uint64_t(signed_word(lhs[i/4*4+k]) * signed_word(rhs[k*4+i%4]));
+        result[i]=uint32_t(sum>>12);
+    }
+    return result;
+}
+
 struct Test {
     Vnds_video_matrix m;
     void tick(bool enable = true) {
+        check(!enable || !m.ce, "missing master clock between bus enables");
         m.ce = enable;
         m.clk = 0;
         m.eval();
@@ -49,17 +64,23 @@ struct Test {
         m.arg = 0;
         m.param = ~data;
     }
-    void finish() {
-        for (unsigned n=0; m.busy; ++n) {
+    void finish(unsigned cycles=0) {
+        unsigned n=0;
+        for (; m.busy; ++n) {
             check(n<64, "matrix command timeout");
             tick(false);
+            if (n%5==2) tick(false);
             tick();
         }
+        check(!cycles || n==cycles, "matrix command latency");
     }
-    void load(unsigned mode, const Matrix& matrix) {
+    void matrix(unsigned op, const Matrix& data, unsigned cycles) {
+        for (unsigned i=0; i<16; ++i) send(op,data[i],i,i==15);
+        finish(cycles);
+    }
+    void load(unsigned mode, const Matrix& data) {
         send(0x10,mode);
-        for (unsigned i=0; i<16; ++i) send(0x16,matrix[i],i,i==15);
-        finish();
+        matrix(0x16,data,17);
     }
     uint32_t read(unsigned offset) {
         m.addr = offset/4;
@@ -90,6 +111,60 @@ struct Test {
     }
 };
 
+static void arithmetic(Test& t, const Matrix& identity) {
+    for (unsigned n=0; n<16; ++n) {
+        Matrix a=pattern(17+2*n), b=pattern(18+2*n);
+        if (!n) {
+            for (unsigned k=0; k<4; ++k) {
+                a[k]=1;
+                a[12+k]=b[4*k]=0x80000000u;
+                b[4*k+1]=4095;
+                b[4*k+2]=0xffffffffu;
+            }
+            a[7]=b[7]=0x7fffffffu;
+        }
+        t.reset();
+        t.load(0,b);
+        t.matrix(0x18,a,32);
+        const Matrix projection=multiply(a,b);
+        if (!n) check(projection[1]==3 && projection[2]==0xffffffffu && !projection[12],
+                      "fractional carry or signed wrap in reference");
+        t.expect(projection,identity);
+
+        t.load(2,a);
+        t.matrix(0x18,b,48); // Update both position and direction.
+        const Matrix direction=multiply(b,a);
+        t.expect(multiply(direction,projection),direction);
+        const Matrix c=pattern(97+n);
+        t.load(1,b);
+        t.matrix(0x18,c,32); // Position only.
+        const Matrix clip=multiply(multiply(c,b),projection);
+        t.expect(clip,direction);
+        t.load(3,c);
+        t.matrix(0x18,a,32);
+        t.expect(clip,direction);
+
+        // The texture command uses signed 12.4 inputs and two unit terms.
+        t.m.tex_mode=1;
+        t.send(0x22,0x7fff8000);
+        t.finish(2);
+        const auto tex=multiply({0xffff8000u,32767,1,1},multiply(a,c));
+        check(t.m.texcoord==((tex[1]<<16)|(tex[0]&65535)), "signed texture coordinate");
+
+        t.send(0x71,0x7fff8000,0,false);
+        t.send(0x71,0xffff,1);
+        t.finish(4);
+        const auto point=multiply({0xffff8000u,32767,0xffffffffu,4096},clip);
+        for (unsigned i=0; i<4; ++i)
+            check(t.read(0x620+4*i)==point[i], "signed position test");
+        t.send(0x72,0x200u|(0x1ffu<<10)|(0x3ffu<<20));
+        t.finish(4);
+        const auto vector=multiply({0xfffff000u,4088,0xfffffff8u,0},direction);
+        for (unsigned i=0; i<4; ++i)
+            check(t.m.transformed[i]==vector[i], "signed direction test");
+    }
+}
+
 int main() try {
     Test t;
     Matrix identity{};
@@ -114,6 +189,7 @@ int main() try {
     t.transfer(0x13,31,c,d);
     check(t.m.error_flag, "reserved slot error");
     t.m.clear_error = 1;
+    t.tick(false);
     t.tick();
     t.m.clear_error = 0;
     t.transfer(0x14,0,c,d);
@@ -135,7 +211,7 @@ int main() try {
     t.transfer(0x12,1,p,q);
     t.expect(a,b);
     t.send(0x14,30);
-    for (int i=0; i<9; ++i) t.tick();
+    for (int i=0; i<9; ++i) { t.tick(false); t.tick(); }
     t.reset();
     t.expect(identity,identity);
 
@@ -163,7 +239,9 @@ int main() try {
         check(t.m.texcoord==((27u<<16)|14), "texture restore");
         t.expect(a,identity);
     }
-    std::cout << "PASS matrix stacks, unequal position/direction, atomic restore, CE stalls and reset\n";
+    arithmetic(t,identity);
+    std::cout << "PASS matrix stacks, atomic restore, signed products, fractional carries, "
+                 "all modes, command latency, CE stalls and reset\n";
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << '\n';
     return 1;

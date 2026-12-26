@@ -170,14 +170,14 @@ module nds_video_texture (
     function automatic [5:0] expand(input logic [4:0] c);
         expand = {c,|c};
     endfunction
-    function automatic [5:0] modulate(input logic [4:0] a,b);
+    function automatic [5:0] modulate(input logic [5:0] a, input logic [4:0] b);
         logic [12:0] unused_amount;
         begin
-            unused_amount = ({7'd0,expand(a)}+1'b1)*({7'd0,expand(b)}+1'b1)-1'b1;
+            unused_amount = ({7'd0,a}+1'b1)*({7'd0,expand(b)}+1'b1)-1'b1;
             modulate = unused_amount[11:6];
         end
     endfunction
-    wire [5:0] opacity = modulate(fragment[19:15],alpha_q);
+    wire [5:0] opacity = modulate(expand(fragment[19:15]),alpha_q);
     assign shaded[19:15] = !active || decal_q ? fragment[19:15] : opacity[5:1];
     // NITRO Programming Manual, tables 6-12/6-13. Highlight modulates
     // each channel by vertex red and adds the per-channel table offset.
@@ -188,13 +188,18 @@ module nds_video_texture (
         wire [8:0] mixed = c0 * mix_first + c1 * (9'd8 - {5'd0,mix_first});
         wire [4:0] texel = format == 7 ? direct_q[n+:5] : mix_first != 0 ?
                            mixed[7:3] : upper ? c1 : c0;
+        // The bank returns the palette word on the free master edge
+        // after CE and holds it through pauses. Split palette selection
+        // from shading without delaying the enabled raster write.
+        logic [5:0] channel;
+        always_ff @(posedge clk) if (!ce) channel <= expand(texel);
         wire [4:0] base = fragment[n+:5];
-        wire [11:0] decal_amount = expand(texel)*expand(alpha_q) +
+        wire [11:0] decal_amount = channel*expand(alpha_q) +
                                   expand(base)*(12'd63-{6'd0,expand(alpha_q)});
-        wire [4:0] decal_color = alpha_q == 0 ? base : alpha_q == 31 ? texel : decal_amount[11:7];
+        wire [4:0] decal_color = alpha_q == 0 ? base : alpha_q == 31 ? channel[5:1] : decal_amount[11:7];
         wire [4:0] entry = toon[n+:5];
         wire [4:0] intensity = !toon_q ? base : highlight ? fragment[4:0] : entry;
-        wire [5:0] lit = active ? modulate(texel,intensity) : expand(intensity);
+        wire [5:0] lit = active ? modulate(channel,intensity) : expand(intensity);
         wire [6:0] sum = {1'b0,lit} + (toon_q && highlight ? {1'b0,expand(entry)} : 7'd0);
         assign shaded[n+:5] = active && decal_q ? decal_color : sum[6] ? 31 : sum[5:1];
         wire unused = &{1'b0,mixed,decal_amount,sum[0]};

@@ -22,23 +22,23 @@ module nds_video_matrix (
 );
     localparam logic [3:0] IDLE=0, LOAD=1, MULT=2, DIRECTION=3, CLIP=4,
         RESTORE=5, TRANSFORM=6, RESULT=7, TEX=8, SAVE=9;
-    typedef logic [15:0][31:0] matrix_t;
-    typedef logic [3:0][31:0] vector_t;
-    function automatic matrix_t identity();
+    // Declare the packed word arrays directly. Yosys 0.52 otherwise
+    // indexes a typedef of these arrays one bit at a time.
+    function automatic logic [511:0] identity();
         identity = 0;
-        for (int i=0; i<16; i+=5) identity[i] = 4096;
+        for (int i=0; i<16; i+=5) identity[i*32+:32] = 4096;
     endfunction
     logic [3:0] state, step;
     logic [1:0] mode;
     logic [7:0] operation;
-    matrix_t projection, position, direction, texture, clip, lhs;
+    logic [15:0][31:0] projection, position, direction, texture, clip, lhs;
     logic [14:0][31:0] product;
-    matrix_t saved_projection, saved_texture;
+    logic [15:0][31:0] saved_projection, saved_texture;
     logic [63:0] stack [0:511];
     logic [63:0] stack_q;
     logic [4:0] slot;
     logic [5:0] sp;
-    vector_t coords, pos_result;
+    logic [3:0][31:0] coords, pos_result;
     logic [2:0][15:0] vec_result;
     logic [15:0] vx, vy, vz;
     logic [1:0][15:0] tex_origin;
@@ -81,8 +81,8 @@ module nds_video_matrix (
         if (addr == 'h18d) rdata = {16'd0,vec_result[2]};
     end
 
-    matrix_t rhs;
-    vector_t row;
+    logic [15:0][31:0] rhs;
+    logic [3:0][31:0] row;
     always_comb begin
         case (mode)
             0: rhs = projection;
@@ -106,11 +106,16 @@ module nds_video_matrix (
                   direction : clip;
         end
     end
-    wire signed [63:0] total =
-        $signed(row[0]) * $signed(rhs[{2'd0,step[1:0]}]) +
-        $signed(row[1]) * $signed(rhs[{2'd1,step[1:0]}]) +
-        $signed(row[2]) * $signed(rhs[{2'd2,step[1:0]}]) +
-        $signed(row[3]) * $signed(rhs[{2'd3,step[1:0]}]);
+    // nds_machine leaves at least one free clock between bus enables.
+    // Register the products there and sum on the existing result edge.
+    // Bits above 43 cannot affect value. Keep all fractional bits until
+    // after the sum so carries across the binary point survive.
+    logic [3:0][43:0] terms;
+    for (genvar n=0; n<4; ++n) begin : dot
+        always_ff @(posedge clk)
+            if (!ce) terms[n] <= $signed(row[n]) * $signed(rhs[{n[1:0],step[1:0]}]);
+    end
+    wire [43:0] total = (terms[0] + terms[1]) + (terms[2] + terms[3]);
     wire [31:0] value = total[43:12];
     wire [31:0] result_word = state == RESTORE ? stack_q[31:0] : value;
     // All computed matrices arrive in order. The first fifteen words
@@ -143,7 +148,7 @@ module nds_video_matrix (
             default: ;
         endcase
     end
-    matrix_t incoming;
+    logic [15:0][31:0] incoming;
     logic [3:0] entry;
     wire [3:0] short_index = arg[3:0] + arg[3:0]/4'd3;
     always_comb begin

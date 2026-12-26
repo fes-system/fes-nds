@@ -112,9 +112,12 @@ module nds_video (
         result = 0;
         vram_data = 0;
         for (int b = 0; b < 9; b++) begin
-            result = result | bank_data[b];
+            result[10:0] = result[10:0] | bank_data[b][10:0];
             vram_data = vram_data | cpu_data[b];
         end
+        // Only E, F and G can drive the GX texture palette. Keep the
+        // unrelated large A-D memories off the interpolation path.
+        result[11] = bank_data[4][11] | bank_data[5][11] | bank_data[6][11];
     end
 
     logic [2:0] phase;

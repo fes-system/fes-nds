@@ -162,8 +162,14 @@ MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
 	select -assert-count 2 nds_ipc/t:$$mem_v2; \
 	select -assert-min 26 *nds_video*/t:$$mem_v2;
 
+# Look through sign extension. One-bit array indexing in the matrix
+# frontend can otherwise pass all memory and connectivity checks.
+DOT_CHECK := wreduce nds_video_matrix; select -assert-count 4 nds_video_matrix/t:$$mul \
+	nds_video_matrix/r:A_WIDTH=32 %i nds_video_matrix/r:B_WIDTH=32 %i \
+	nds_video_matrix/r:A_SIGNED=1 %i nds_video_matrix/r:B_SIGNED=1 %i;
+
 synth: build/fes_hps_ddr_guard.v
-	$(YOSYS) -Q -p 'read_verilog -sv $(WINDOW_INCLUDE) $(GUARD_RESET) $(SESSION); hierarchy -check -top nds_session; proc; opt; memory -nomap; check -assert; $(MEM_CHECKS) stat'
+	$(YOSYS) -Q -p 'read_verilog -sv $(WINDOW_INCLUDE) $(GUARD_RESET) $(SESSION); hierarchy -check -top nds_session; proc; opt; memory -nomap; check -assert; $(MEM_CHECKS) $(DOT_CHECK) stat'
 
 .PHONY: session-sources
 session-sources: build/fes_hps_ddr_guard.v

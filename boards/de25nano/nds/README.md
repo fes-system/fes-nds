@@ -175,6 +175,14 @@ fails the experiment. The script never invokes the assembler or creates a
 programming file. A successful internal run leaves all board signoff gates
 open, including real clock, reset, memory interfaces, I/O and timing.
 
+On timing failure the tool spends up to ten additional minutes within
+the lease to collect [setup paths](setup_paths.tcl). The tab-separated
+`output_files/nds_session.setup_paths.rpt` lists negative slack for up to
+4,096 endpoints per setup corner, one path per destination. This sample
+helps find other slow units when the standard report shows ten bits of
+one word. Use the standard STA report for the total failing count. The
+trial still fails.
+
 The original fitter reached its one-hour limit after a 37 minute, 49 second
 routing stage and before producing a final database. The internal trial now
 allows up to 30 minutes for synthesis, 90 minutes for the fitter including
