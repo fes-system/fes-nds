@@ -59,8 +59,8 @@ module nds_video_obj #(
         end
         if (pending) cpu_hold <= entries_q;
     end
-    (* ramstyle = "M20K, no_rw_check" *) logic [31:0] entries_lo [0:127];
-    (* ramstyle = "M20K, no_rw_check" *) logic [31:0] entries_hi [0:127];
+    (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] entries_lo [0:127];
+    (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] entries_hi [0:127];
     wire [31:0] old_word = cpu_addr[2] ? hi_q : lo_q;
     wire [31:0] merged = {lanes[1] ? data[31:16] : old_word[31:16],
                           lanes[0] ? data[15:0] : old_word[15:0]};

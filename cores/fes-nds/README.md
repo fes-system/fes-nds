@@ -124,9 +124,16 @@ capture and CPU writes share an entry, both changes are merged. Capture
 wins a collision on the same halfword. Bank tests cover both collisions
 and unrelated halfwords sharing the high-bit array.
 
-The bank, sprite and raster interfaces require at least one free master edge
-between bus enables. The machine supplies this spacing through its phase
-divider. Each sprite engine shares one RAM between its current scanline
+The bank, palette, sprite and raster interfaces require at least one free
+master edge between bus enables. The machine supplies this spacing through
+its phase divider. Each [palette](rtl/nds_video_palette.sv) reads a CPU
+word on the enabled edge and reads the pixel word on the next edge.
+Halfword stores merge with the previous CPU word on that second edge.
+A matching renderer address selects the saved word, so the old colour
+survives a simultaneous write and any further pause. The [palette test](sim/video_palette.cpp)
+checks both response times and all four write masks.
+
+Each sprite engine shares one RAM between its current scanline
 and the one under construction. OAM fetches concurrent with a CPU write
 consume the original entry. The rasterizer uses free edges for horizontal
 neighbor reads so each rolling row has one read port and one write port.

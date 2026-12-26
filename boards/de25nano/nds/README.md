@@ -132,7 +132,7 @@ delay for the virtual data paths. This can reveal block memory pressure and
 long internal paths before integrating the board.
 
 For local work on uncommitted sources, add `--internal-fit` to the Python
-command above and set the lease cap to 95 minutes. Use the same tool lock,
+command above and set the lease cap to 150 minutes. Use the same tool lock,
 a new output directory and Yosys on PATH. The tool records the sources and
 project inputs in `sources.sha256`. Inspect the utilization by entity in
 `output_files/nds_session.fit.rpt` and the timing rows in
@@ -140,6 +140,12 @@ project inputs in `sources.sha256`. Inspect the utilization by entity in
 fails the experiment. The script never invokes the assembler or creates a
 programming file. A successful internal run leaves all board signoff gates
 open, including real clock, reset, memory interfaces, I/O and timing.
+
+The original fitter reached its one-hour limit after a 37 minute, 49 second
+routing stage and before producing a final database. The internal trial now
+allows up to 30 minutes for synthesis, 90 minutes for the fitter including
+finalization and 30 minutes for timing analysis. The 100 MHz clock and
+nonnegative slack requirement apply throughout.
 
 ### Reading the placement report
 
@@ -164,3 +170,13 @@ Use the RAM Summary in the synthesis report to check the inferred types.
 Check the physical block counts in the fitter's Resource Usage Summary
 and RAM allocation reports. The synthesis bit count alone cannot show
 how many blocks remain for the shell.
+
+With those nine arrays moved, placement at `90073465fd` used 44,081 ALMs
+and 345 M20Ks. That measurement predates the register port. Two engine
+palettes occupied eight blocks, four rolling raster rows used eight more,
+and sprite attributes occupied four. The revised engines share each
+palette read port across CPU and pixel reads, store the upper ten bits
+of each raster row in MLABs and request MLABs for the four sprite
+attribute arrays. The lower 40 bits of each raster row still use M20Ks.
+Retest placement and timing with the complete board before budgeting
+the remaining space for scanout and the host bridges.

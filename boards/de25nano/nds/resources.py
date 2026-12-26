@@ -115,9 +115,12 @@ set_global_assignment -name SDC_FILE user.sdc
                    cwd=output, check=True, timeout=1800)
     if args.internal_fit:
         print("Internal 100 MHz trial with virtual I/O. No board shell or programming file.", flush=True)
-        for tool in ("quartus_fit", "quartus_sta"):
+        # A dense placement and route alone took 59 minutes in the
+        # initial trial. Budget separately for fitter finalization and
+        # STA, within the outer Quartus job deadline.
+        for tool, minutes in (("quartus_fit", 90), ("quartus_sta", 30)):
             subprocess.run([shell.with_name(tool), "nds_session"],
-                           cwd=output, check=True, timeout=3600)
+                           cwd=output, check=True, timeout=minutes * 60)
         check_slacks((output / "output_files/nds_session.sta.summary").read_text())
 
 

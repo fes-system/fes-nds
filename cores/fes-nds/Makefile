@@ -16,7 +16,7 @@ SESSION := $(RTL) $(ARM) $(DISPLAY) $(HOST_PORT) ../../boards/de25nano/nds/nds_s
 	build/fes_hps_ddr_guard.v
 VFLAGS := -Wall
 COMMON := --cc --exe --build -j $(JOBS)
-BLOCKS := aux audio video video_matrix card wifi bus backing
+BLOCKS := aux audio video video_matrix video_palette card wifi bus backing
 IO := rtl/nds_io.sv rtl/nds_ipc.sv rtl/nds_lcd.sv $(wildcard rtl/nds_aux*.sv rtl/nds_video*.sv)
 SIM := build/machine/Vnds_machine
 SDL_FLAGS := $(shell sdl2-config --cflags 2>/dev/null)
@@ -83,6 +83,7 @@ $(eval $(call block,wifi))
 $(eval $(call block,backing))
 $(eval $(call block,video))
 $(eval $(call block,video_matrix))
+$(eval $(call block,video_palette))
 build/bus/Vnds_bus: $(filter-out rtl/nds_machine.sv rtl/nds_loader.sv rtl/nds_system.sv rtl/nds_backing.sv,$(RTL))
 $(eval $(call block,bus))
 $(eval $(call block,card,-GRTC_HZ=65536 -CFLAGS -DTEST_RTC_HZ=65536))
@@ -146,7 +147,9 @@ MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
 	select -assert-count 36 *nds_video_bank*/t:*nds_video_bank_ram*; \
 	select -assert-count 8 *nds_video_bank_ram*/t:$$mem_v2; \
 	select -assert-count 4 nds_video_raster/t:nds_video_raster_row; \
-	select -assert-count 1 nds_video_raster_row/t:$$mem_v2; \
+	select -assert-count 2 nds_video_raster_row/t:$$mem_v2; \
+	select -assert-count 1 nds_video_palette/t:$$mem_v2; \
+	select -assert-count 2 *nds_video_engine*/t:nds_video_palette; \
 	select -assert-count 6 *nds_video_obj*/t:$$mem_v2; \
 	select -assert-count 1 nds_video_fifo/t:$$mem_v2; \
 	select -assert-count 1 nds_video_matrix/t:$$mem_v2; \

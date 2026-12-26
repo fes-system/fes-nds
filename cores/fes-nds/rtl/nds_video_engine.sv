@@ -149,23 +149,17 @@ module nds_video_engine #(
         .rdata(attrs), .obj_addr, .obj_data, .pixel(obj)
     );
 
-    logic [31:0] palette [0:255];
     logic [31:0] pal_read, colors;
     wire object = phase == 5;
     wire backdrop = phase == 3;
     wire [7:0] color_index = object ? obj[7:0] : backdrop ? 0 : index;
     assign ext_bg_addr = {4'd0,slot,bank,index[7:1]};
     assign ext_obj_addr = {6'd0,obj[19:16],obj[7:1]};
-    always_ff @(posedge clk) begin
-        if (ce) begin
-            if (pal && powered && write) begin
-                if (half_en[0]) palette[addr][15:0] <= wdata[15:0];
-                if (half_en[1]) palette[addr][31:16] <= wdata[31:16];
-            end
-            pal_read <= palette[addr];
-            colors <= palette[{object,color_index[7:1]}];
-        end
-    end
+    nds_video_palette palette_store (
+        .clk, .ce, .cpu_addr(addr), .pixel_addr({object,color_index[7:1]}), .wdata,
+        .half_en(pal && powered && write ? half_en : 2'b00),
+        .cpu_data(pal_read), .pixel_data(colors)
+    );
     always_comb begin
         rdata = 0;
         if (oam) rdata = attrs;
