@@ -1,6 +1,6 @@
 # Original DS machine
 
-[nds_machine](rtl/nds_machine.sv) instantiates two [shared FES processors](https://github.com/fes-system/fes/blob/6b20acf1450957da417ee4d1d890429a060eb24c/sources/misteross/cores/fes-common/rtl/arm/README.md).
+[nds_machine](rtl/nds_machine.sv) instantiates two [shared FES processors](https://github.com/fes-system/fes/blob/c377ee9909cad46720a96c18b19d192b68789b2f/sources/misteross/cores/fes-common/rtl/arm/README.md).
 Port 0 runs the ARMv5TE subset for ARM9. Port 1 runs ARMv4T for ARM7. All
 RAM mapping, clock enables, arbitration, device state and rendering belong to
 this family. Register definitions follow the published [GBATEK hardware descriptions](https://mgba-emu.github.io/gbatek/#ds-technical-data).
@@ -206,7 +206,7 @@ remain open. Textured shadows need further comparison.
 
 ## DE25 integration
 
-The [DE25 memory budget](https://github.com/fes-system/fes/blob/6b20acf1450957da417ee4d1d890429a060eb24c/sources/misteross/boards/de25nano/dreamcast/README.md#L435)
+The [DE25 memory budget](https://github.com/fes-system/fes/blob/c377ee9909cad46720a96c18b19d192b68789b2f/sources/misteross/boards/de25nano/dreamcast/README.md#L435)
 is 358 M20Ks before shell use. The DS has 656 KiB of VRAM alone. Main RAM,
 WRAM, BIOS, card, save and firmware are external interfaces here.
 The [Bank B bridge](backing.md) and [host loader](loader.md) connect

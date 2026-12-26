@@ -25,7 +25,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: fes-system/fes
-          ref: 6b20acf1450957da417ee4d1d890429a060eb24c
+          ref: c377ee9909cad46720a96c18b19d192b68789b2f
           path: fes
           sparse-checkout: |
             sources/misteross/cores/fes-common/rtl/arm
