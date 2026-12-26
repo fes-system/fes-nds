@@ -86,7 +86,7 @@ module nds_wifi (
     // does not attempt to reproduce analog startup or wire timing.
     logic [15:0] bb_mode, bb_power, rf_control;
     logic [7:0] bb_write, bb_read, bb_q;
-    logic [7:0] bb [0:127];
+    (* ramstyle = "MLAB" *) logic [7:0] bb [0:127];
     logic [127:0] bb_valid;
     logic [2:0] bb_busy;
     logic [5:0] rf_busy;

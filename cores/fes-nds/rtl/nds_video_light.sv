@@ -76,7 +76,7 @@ module nds_video_light (
     logic [14:0] light0, light1;
     logic [8:0] diffuse1, diffuse2, linear2;
     logic [17:0] square1;
-    logic [31:0] shine_ram [0:31];
+    (* ramstyle = "MLAB" *) logic [31:0] shine_ram [0:31];
     logic [31:0] shine_word;
     logic [1:0] lane;
     wire [8:0] shine2 = !use_table ? linear2 :
