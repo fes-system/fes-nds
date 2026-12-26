@@ -15,7 +15,7 @@ module nds_video_fx_order (
     // index breaks ties and is the only key for manual translucent lists.
     wire [17:0] y_key = translucent && manual ? 0 : {bottom_y,top_y};
     logic [34:0] groups [0:511];
-    logic [7:0] ordered [0:255];
+    (* ramstyle = "MLAB" *) logic [7:0] ordered [0:255];
     logic [34:0] item, best;
     logic [26:0] previous;
     logic [8:0] count, total, scan, produced;

@@ -16,7 +16,7 @@ module nds_ipc (
 
     for (genvar i = 0; i < 2; i++) begin : endpoint
         localparam int PEER = 1-i;
-        logic [31:0] words [0:15];
+        (* ramstyle = "MLAB" *) logic [31:0] words [0:15];
         logic [31:0] last_word;
         logic [3:0] head, tail;
         logic [4:0] count, next_count;

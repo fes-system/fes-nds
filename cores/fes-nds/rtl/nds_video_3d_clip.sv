@@ -28,7 +28,8 @@ module nds_video_3d_clip (
     logic flip, joined, reuse_pair;
     logic [3:0][174:0] source;
     vertex_t previous, tail, head, intersection;
-    vertex_t queue [0:15];
+    // At only 16 entries, the full vertex width would occupy five M20Ks.
+    (* ramstyle = "MLAB" *) vertex_t queue [0:15];
     wire [3:0] size = wr - rd;
     wire [1:0] load_index = position[1:0] ^ {1'b0,position[1] ? kind == 3 : flip};
     wire [174:0] incoming = source[load_index];

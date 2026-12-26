@@ -52,7 +52,7 @@ module nds_video_capture (
     end
 
     // Dot pairs share one FIFO word. Display and capture share the same tap.
-    logic [3:0][31:0] fifo;
+    (* ramstyle = "MLAB" *) logic [3:0][31:0] fifo;
     logic [1:0] head, tail;
     logic [2:0] count;
     wire pop = draw && dot[0] && count != 0 && (mode == 3 ||

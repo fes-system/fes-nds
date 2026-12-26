@@ -41,7 +41,7 @@ module nds_video_bg #(
         end
     endfunction
 
-    logic [15:0] row_cache [0:127];
+    (* ramstyle = "MLAB" *) logic [15:0] row_cache [0:127];
     logic [15:0] cached;
     wire preload = line_cycle >= 1920 && line_cycle < 2048;
     wire [1:0] preload_layer = {1'b0, line_cycle[6]};
