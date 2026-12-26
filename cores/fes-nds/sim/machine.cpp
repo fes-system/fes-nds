@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "Vnds_machine.h"
+#include "image.h"
+#include "storage.h"
+#include "panels.h"
+#include <array>
+#include <charconv>
+#include <ctime>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <set>
+#include <SDL.h>
+
+static constexpr int dots = 256*192;
+using Panels = std::array<uint16_t, dots*2>;
+
+static void capture(const Panels& pixels, const std::string& path) {
+    std::ofstream out(path, std::ios::binary);
+    out << "P6\n256 384\n255\n";
+    for (unsigned rgb : pixels)
+        for (unsigned shift : {0, 5, 10}) out.put(char(((rgb >> shift) & 31)*255/31));
+    out.close();
+    check(bool(out), "could not save raw panel capture");
+}
+
+static uint64_t wall_clock() {
+    auto t = std::time(nullptr);
+    auto now = std::localtime(&t);
+    check(now != nullptr, "cannot read local clock");
+    uint64_t bcd = 0;
+    for (int v : {now->tm_year % 100, now->tm_mon + 1, now->tm_mday, now->tm_wday,
+                  now->tm_hour, now->tm_min, now->tm_sec})
+        bcd = bcd*256 + 16*(v/10) + v%10;
+    return bcd;
+}
+
+struct Machine {
+    Vnds_machine dut;
+    Image image;
+    Bytes flash, save;
+    Panels pixels{};
+    std::vector<int16_t> sound;
+    uint64_t ticks = 0, waits = 0;
+    unsigned frames = 0, count = 0;
+    bool dirty = false, stalls = false;
+    std::map<uint32_t, unsigned> misses;
+    bool trace = false;
+    std::map<uint32_t, unsigned> accesses[2];
+    uint64_t first_fault = 0;
+    unsigned thumb_seen = 0;
+
+    Machine(const std::string& path, const std::string& system, const std::string& backup,
+            unsigned capacity)
+        : image(read_file(path, 512u << 20)) {
+        if (!system.empty()) {
+            image.bios(false, system+"/bios9.bin");
+            image.bios(true, system+"/bios7.bin");
+            flash = read_file(system+"/firmware.bin", 0x40000);
+            image.profile(flash);
+        }
+        constexpr unsigned capacities[] = {65536, 512, 8192, 262144, 524288, 1048576};
+        if (!backup.empty() && std::filesystem::exists(backup)) {
+            save = read_file(backup, 1048576);
+            check(!capacity || save.size() == capacity, "backup size mismatch");
+            capacity = save.size();
+        }
+        if (!capacity) capacity = 65536;
+        auto kind = std::find(std::begin(capacities), std::end(capacities), capacity);
+        check(kind != std::end(capacities), "unsupported backup size");
+        dut.save_kind = kind - std::begin(capacities);
+        if (save.empty()) save.resize(capacity, 0xff);
+        dut.entry = Image::start;
+        dut.keys = dut.pen_down = dut.lid_closed = 0;
+        dut.touch_x = dut.touch_y = 256;
+        dut.firmware_present = !flash.empty();
+        dut.firmware_data = 0;
+        dut.mem_rdata = dut.rom_rdata = dut.save_rdata = 0;
+        dut.mem_ready = dut.rom_ready = dut.save_ready = 1;
+        dut.rtc_bcd = wall_clock();
+        dut.ce = 1;
+        dut.reset = 1;
+        dut.clk = 0;
+        dut.eval();
+        dut.clk = 1;
+        dut.eval();
+        dut.reset = 0;
+    }
+
+    void frame() {
+        sound.clear();
+        for (auto& cpu : accesses) cpu.clear();
+        count = 0;
+        for (int i = 0; i < 2*2130*263; ++i) {
+            dut.clk = 0;
+            dut.mem_ready = !stalls || ((ticks*37u % 19) > 4);
+            dut.eval();
+            if (dut.bus_ce) {
+                if (dut.mem_valid) {
+                    check(!(dut.mem_addr & 3), "unaligned RAM request");
+                    dut.mem_rdata = word(image.ram, dut.mem_addr);
+                    if (!dut.mem_ready) ++waits;
+                    else if (dut.mem_wstrb)
+                        store(image.ram, dut.mem_addr, dut.mem_wdata, dut.mem_wstrb);
+                }
+                if (dut.rom_valid) {
+                    size_t a = dut.rom_addr;
+                    dut.rom_rdata = a+4 <= image.rom.size() ? word(image.rom, a) : 0xffffffff;
+                }
+                if (dut.save_valid) {
+                    dut.save_rdata = save.at(dut.save_addr);
+                    if (dut.save_write) {
+                        save[dut.save_addr] = dut.save_wdata;
+                        dirty = true;
+                    }
+                }
+                if (dut.firmware_present) dut.firmware_data = flash.at(dut.firmware_addr);
+                for (int port = 0; port < 2; ++port) {
+                    if (!((dut.transaction_valid >> port) & 1)) continue;
+                    auto addr = uint32_t(dut.transaction_addr >> (port*32));
+                    if (trace && (addr >> 24) == 4 && accesses[port].size() < 1024)
+                        ++accesses[port][addr | ((dut.transaction_write >> port) & 1)];
+                    if ((dut.unmapped >> port) & 1) {
+                        if (misses.size() < 32 || misses.count(addr)) ++misses[addr];
+                    }
+                }
+            }
+            dut.clk = 1;
+            dut.eval();
+            ++ticks;
+            thumb_seen |= dut.thumb;
+            if (dut.fault && !first_fault) {
+                first_fault = ticks;
+                std::cerr << "undefined instruction on ARM" << (dut.fault & 1 ? 9 : 7)
+                          << " at tick " << ticks << "\n";
+            }
+            if (dut.pixel_valid) {
+                check(count < dots && count == unsigned(dut.pixel_y*256 + dut.pixel_x), "raster order");
+                pixels[count] = dut.top_rgb;
+                pixels[count+dots] = dut.bottom_rgb;
+                ++count;
+            }
+            if (dut.sample_valid) {
+                sound.push_back(int16_t(dut.left));
+                sound.push_back(int16_t(dut.right));
+            }
+        }
+        ++frames;
+        check(count == dots, "short frame");
+    }
+
+    void report() const {
+        std::cout << "frame " << frames << " pc9=0x" << std::hex << uint32_t(dut.pc)
+                  << " pc7=0x" << uint32_t(dut.pc >> 32) << std::dec
+                  << " colors=" << std::set<uint16_t>(pixels.begin(), pixels.end()).size()
+                  << " audio=" << sound.size()/2 << " waits=" << waits << "\n";
+        if (trace) for (int port = 0; port < 2; ++port) {
+            std::cout << (port ? "ARM7" : "ARM9");
+            for (const auto& [key, count] : accesses[port])
+                std::cout << " " << std::hex << (key & ~1u) << (key & 1 ? "W" : "R")
+                          << std::dec << count;
+            std::cout << "\n";
+        }
+        for (const auto& [addr, n] : misses)
+            std::cout << "unmapped 0x" << std::hex << addr << std::dec << " x" << n << "\n";
+    }
+};
+
+static void panels(Machine& m, const std::string& path) {
+    m.stalls = true;
+    for (unsigned input = 0; input < 8; ++input) {
+        // The new input takes effect in VBlank after the checked scanout.
+        unsigned next = input == 7 ? 7 : input+1;
+        if (input == 0) m.frame();
+        m.dut.keys = (next & 1) | ((next & 2) << 9);
+        m.dut.pen_down = next >> 2;
+        m.frame();
+        m.report();
+        check(!m.first_fault && m.misses.empty() && (m.thumb_seen & 2) && m.waits,
+              "unexpected bus or CPU state");
+        for (unsigned i = 0; i < m.pixels.size(); ++i) {
+            unsigned ref = expected(i/dots, i%256/8, (i%dots)/2048, input);
+            check(m.pixels[i] == ref, "wrong panel pixel " + std::to_string(i) +
+                  " expected " + std::to_string(ref) + " got " + std::to_string(m.pixels[i]));
+        }
+        if (input == 5 && !path.empty()) capture(m.pixels, path);
+    }
+    std::cout << "PASS dual RTL ARM and Thumb, 8 A/X/pen combinations, 786432 pixels\n";
+}
+
+#include "beacon.h"
+#include "cube.h"
+
+static void play(Machine& m, unsigned limit);
+
+int main(int argc, char** argv) try {
+    check(argc >= 2, "usage: Vnds_machine image.nds [--frames n] [--play] [--capture file.ppm]"
+                     " [--system dir] [--save file] [--save-size bytes] [--stalls] [--trace] [--panels|--beacon|--probe|--cube]");
+    std::string system, backup, path;
+    unsigned frames = 0, capacity = 0;
+    bool trace = false, geometry = false, test = false, probe = false, touch = false, window = false, stalls = false;
+    for (int i = 2; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--panels") test = true;
+        else if (arg == "--trace") trace = true;
+        else if (arg == "--cube") geometry = true;
+        else if (arg == "--probe") probe = true;
+        else if (arg == "--beacon") touch = true;
+        else if (arg == "--play") window = true;
+        else if (arg == "--stalls") stalls = true;
+        else {
+            check(++i < argc, "missing value for " + arg);
+            std::string value = argv[i];
+            if (arg == "--capture") path = value;
+            else if (arg == "--system") system = value;
+            else if (arg == "--save") backup = value;
+            else if (arg == "--frames" || arg == "--save-size") {
+                auto& n = arg == "--frames" ? frames : capacity;
+                auto end = value.data()+value.size();
+                auto parsed = std::from_chars(value.data(), end, n);
+                check(parsed.ec == std::errc{} && parsed.ptr == end && n, "invalid value for " + arg);
+            } else throw std::runtime_error("unknown option " + arg);
+        }
+    }
+
+    check(int(test) + geometry + probe + touch + window <= 1, "select one test or play mode");
+    check_paths(path, backup, argv[1], system);
+    auto machine = std::make_unique<Machine>(argv[1], system, backup, capacity);
+    auto& m = *machine;
+    m.trace = trace;
+    m.stalls = stalls;
+    if (geometry) {
+        cube(m, path);
+        return 0;
+    }
+    if (probe) {
+        check(system.empty(), "the IRQ fixture supplies its own ARM7 vector");
+        store(m.image.ram, 0x430018, word(m.image.ram, 0x400004));
+        m.frame();
+        m.report();
+        uint32_t a = word(m.image.ram, 0x10000), b = word(m.image.ram, 0x10004);
+        std::cout << "probe ARM9=0x" << std::hex << a << " ARM7=0x" << b << std::dec << "\n";
+        check(a == 0x39534150 && b == 0x37534150 && !m.first_fault && m.misses.empty(),
+              "guest probe failure, see diagnostic/probe.md");
+        std::cout << "PASS ITCM, DTCM, HALT, WFI, DMA and both IRQ stacks\n";
+        return 0;
+    }
+    if (touch) {
+        beacon(m, path);
+        return 0;
+    }
+    if (test) {
+        panels(m, path);
+        return 0;
+    }
+    if (window) play(m, frames);
+    else for (unsigned i = 0; i < (frames ? frames : 2); ++i) {
+        m.frame();
+        m.report();
+    }
+    if (!path.empty()) capture(m.pixels, path);
+    if (!backup.empty() && m.dirty && !m.first_fault) commit_save(backup, m.save);
+    return m.first_fault ? 2 : 0;
+} catch (const std::exception& e) {
+    std::cerr << "FAIL " << e.what() << '\n';
+    return 1;
+}
+
+static void play(Machine& m, unsigned limit) {
+    check(SDL_Init(SDL_INIT_VIDEO) == 0, "could not initialize SDL video");
+    std::atexit(SDL_Quit);
+    auto window = std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)>(
+        SDL_CreateWindow("FES DS", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 512, 768, 0),
+        SDL_DestroyWindow);
+    check(bool(window), SDL_GetError());
+    auto renderer = std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)>(
+        SDL_CreateRenderer(window.get(), -1, SDL_RENDERER_SOFTWARE), SDL_DestroyRenderer);
+    check(bool(renderer), SDL_GetError());
+    auto texture = std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)>(
+        SDL_CreateTexture(renderer.get(), SDL_PIXELFORMAT_BGR555, SDL_TEXTUREACCESS_STREAMING,
+                          256, 384), SDL_DestroyTexture);
+    check(bool(texture), SDL_GetError());
+    SDL_AudioSpec format{};
+    format.freq = 32728;
+    format.channels = 2;
+    format.format = AUDIO_S16SYS;
+    format.samples = 512;
+    SDL_AudioDeviceID audio = 0;
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0)
+        audio = SDL_OpenAudioDevice(nullptr, 0, &format, nullptr, 0);
+    if (audio) SDL_PauseAudioDevice(audio, 0);
+    else std::cerr << "no audio output: " << SDL_GetError() << "\n";
+
+    constexpr SDL_Scancode keys[] = {
+        SDL_SCANCODE_Z, SDL_SCANCODE_X, SDL_SCANCODE_BACKSPACE, SDL_SCANCODE_RETURN,
+        SDL_SCANCODE_RIGHT, SDL_SCANCODE_LEFT, SDL_SCANCODE_UP, SDL_SCANCODE_DOWN,
+        SDL_SCANCODE_W, SDL_SCANCODE_Q, SDL_SCANCODE_A, SDL_SCANCODE_S
+    };
+    bool quit = false;
+    while (!quit && (!limit || m.frames < limit)) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) quit |= event.type == SDL_QUIT;
+        auto pressed = SDL_GetKeyboardState(nullptr);
+        if (quit || pressed[SDL_SCANCODE_ESCAPE]) break;
+        m.dut.keys = 0;
+        for (int i = 0; i < 12; ++i) m.dut.keys |= pressed[keys[i]] << i;
+        m.dut.lid_closed = pressed[SDL_SCANCODE_L];
+        int x, y;
+        auto buttons = SDL_GetMouseState(&x, &y);
+        m.dut.pen_down = (buttons & SDL_BUTTON_LMASK) && x >= 0 && x < 512 && y >= 384 && y < 768;
+        if (m.dut.pen_down) {
+            m.dut.touch_x = m.image.adc(0, x/2);
+            m.dut.touch_y = m.image.adc(1, y/2-192);
+        }
+        m.frame();
+        if (audio) SDL_QueueAudio(audio, m.sound.data(), m.sound.size()*sizeof(int16_t));
+        check(SDL_UpdateTexture(texture.get(), nullptr, m.pixels.data(), 512) == 0, SDL_GetError());
+        check(SDL_RenderCopy(renderer.get(), texture.get(), nullptr, nullptr) == 0, SDL_GetError());
+        SDL_RenderPresent(renderer.get());
+        if (m.first_fault) break;
+    }
+    if (audio) SDL_CloseAudioDevice(audio);
+    m.report();
+}

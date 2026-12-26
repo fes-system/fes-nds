@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// GBATEK DS 3D Geometry Commands. Translate packed command bytes and
+// direct writes to the same 40-bit queue. A zero-argument command takes
+// a queue slot without consuming a parameter word from the guest.
+module nds_video_fifo (
+    input  logic clk, reset, ce,
+    input  logic write,
+    input  logic [9:2] port,
+    input  logic [31:0] wdata,
+    output logic ready, expanding,
+    output logic [8:0] count,
+    input  logic consume,
+    output logic [7:0] opcode,
+    output logic [31:0] param,
+    output logic [4:0] arg,
+    output logic last
+);
+    function automatic [5:0] words(input logic [7:0] op);
+        case (op)
+            'h00,'h11,'h15,'h41: words = 0;
+            'h16,'h18: words = 16;
+            'h17,'h19: words = 12;
+            'h1a: words = 9;
+            'h1b,'h1c,'h70: words = 3;
+            'h23,'h71: words = 2;
+            'h34: words = 32;
+            default: words = 1;
+        endcase
+    endfunction
+    logic [31:0] packet;
+    logic [4:0] pos;
+    logic [7:0] head, tail;
+    logic [39:0] fifo [0:255];
+    logic [39:0] output_q;
+    wire [5:0] length = words(packet[7:0]);
+    wire direct = port >= 'h10;
+    wire auto_word = packet != 0 && length == 0;
+    wire issue = write && ready;
+    wire push = auto_word ? packet[7:0] != 0 && !count[8] :
+                           issue && (direct || packet != 0);
+    wire [39:0] next_word = {direct && !auto_word ? port : packet[7:0], wdata};
+    wire [7:0] read_addr = consume ? head+8'd1 : head;
+
+    assign ready = !auto_word && !count[8];
+    assign expanding = auto_word;
+    assign {opcode,param} = output_q;
+    assign last = {1'b0,arg}+6'd1 >= words(opcode);
+
+    always_ff @(posedge clk) begin
+        if (reset) begin
+            head <= 0;
+            tail <= 0;
+            packet <= 0;
+            count <= 0;
+            pos <= 0;
+            arg <= 0;
+        end else if (ce) begin
+            if (auto_word && !count[8]) packet <= packet >> 8;
+            else if (issue && !direct) begin
+                if (packet == 0) packet <= wdata;
+                else if ({1'b0,pos}+6'd1 == length) begin
+                    packet <= packet >> 8;
+                    pos <= 0;
+                end else pos <= pos + 1'b1;
+            end
+            if (push) begin
+                fifo[tail] <= next_word;
+                tail <= tail + 1'b1;
+            end
+            if (consume) begin
+                head <= read_addr;
+                arg <= last ? 5'd0 : arg + 1'b1;
+            end
+            if (push && !consume) count <= count + 1'b1;
+            if (consume && !push) count <= count - 1'b1;
+            if (push && read_addr == tail) output_q <= next_word;
+            else output_q <= fifo[read_addr];
+        end
+    end
+endmodule

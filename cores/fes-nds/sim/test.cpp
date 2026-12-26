@@ -63,6 +63,8 @@ static void inputs(Bench& b) {
     b.dut.lid_closed = b.dut.pen_down = 0;
     b.step({}, {}, false);
     check(b.step({}, {0x04000134})[1] == 0x7f0000, "released input");
+    b.step({}, {0x04000134, 0xffff, 3});
+    check(b.step({}, {0x04000134})[1] == 0x7fc1ff, "RCNT and EXTKEYIN");
     auto flags = b.step({FLAGS}, {FLAGS});
     check(flags[0] == 0 && flags[1] == 0x400000, "ARM7 lid-open edge");
     b.step({}, {FLAGS, 0x400000, 4});

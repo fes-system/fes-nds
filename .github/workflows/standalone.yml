@@ -11,15 +11,23 @@ jobs:
   simulation:
     runs-on: ubuntu-24.04
     container: debian:trixie-slim
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Install build tools
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates git make g++ verilator \
-            pkg-config libunicorn-dev binutils-arm-none-eabi yosys
+            python3 libsdl2-dev binutils-arm-none-eabi yosys
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Run peripheral and dual-program tests and check the synthesized memories
-        run: make -C cores/fes-nds test diagnostic synth
+      - name: Get the shared FES processor
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: fes-system/fes
+          ref: 1338a23e4b88e21b76cc8f1ad7959a2e0a6f0b08
+          path: fes
+          sparse-checkout: sources/misteross/cores/fes-common/rtl/arm
+          persist-credentials: false
+      - name: Exercise standalone blocks, boot both processors and check generic synthesis
+        run: make -C cores/fes-nds FES_ROOT="$GITHUB_WORKSPACE/fes" test diagnostic synth

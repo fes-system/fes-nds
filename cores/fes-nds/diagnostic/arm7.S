@@ -1,5 +1,5 @@
 @ SPDX-License-Identifier: GPL-3.0-or-later
-@ ARM7 answers one ARM9 poll. The Thumb routine packs A, X and pen-down.
+@ ARM7 answers each ARM9 poll. The Thumb routine packs A, X and pen-down.
 .syntax unified
 .cpu arm7tdmi
 .arm
@@ -21,7 +21,7 @@ wait:
 reply:
     eor r0, r0, r6
     str r0, [r4, #4]
-    bx lr
+    b _start
 
 .thumb
 .balign 4

@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Board-independent DS peripherals. Port 0 is ARM9, port 1 ARM7. Each port
 // presents at most one aligned word access per bus enable, with byte lanes
-// for writes. Read data is sampled before the accepting edge (ce && hit).
+// for writes. Read data is sampled before the accepting edge (ce && hit && !stall).
 module nds_io (
+    input logic firmware_present,
+    input logic [7:0] firmware_data,
+    output logic [17:0] firmware_addr,
     input  logic clk, reset, ce,
     input  logic [1:0] valid,
     input  logic [1:0][31:0] addr, wdata,
     input  logic [1:0][3:0] wstrb,
     output logic [1:0][31:0] rdata,
-    output logic [1:0] hit, irq,
+    output logic [1:0] hit, stall, irq, wake,
+    input  logic [1:0][31:0] external_events,
+    output logic [1:0] wramcnt,
+    output logic vblank_start, hblank_start, gx_request,
+    input  logic [11:0] touch_x, touch_y,
 
     input  logic [11:0] keys, // active high, KEYINPUT[9:0], X, Y
     input  logic pen_down, lid_closed,
@@ -16,7 +23,7 @@ module nds_io (
     output logic [7:0] pixel_x, pixel_y,
     output logic [14:0] top_rgb, bottom_rgb
 );
-    localparam logic [31:0] STAT = 32'h0400_0004, KEYS = 32'h0400_0130,
+    localparam logic [31:0] STAT = 32'h0400_0004,
         EXT = 32'h0400_0134, SYNC = 32'h0400_0180, FIFO = 32'h0400_0184,
         SEND = 32'h0400_0188, RECV = 32'h0410_0000, IME = 32'h0400_0208,
         IE = 32'h0400_0210, FLAGS = 32'h0400_0214;
@@ -28,23 +35,71 @@ module nds_io (
     logic [1:0][2:0] ipc_events, lcd_events;
     logic [11:0] line_cycle;
     logic [8:0] line;
-    logic video_hit;
+    logic gx_irq, video_hit, video_ready, video_owner, video_locked, round_robin;
+    logic [1:0] video_req, aux_hit;
+    logic [1:0][31:0] aux_data, aux_events;
     logic [31:0] video_data;
 
     nds_lcd lcd (
         .clk, .reset, .ce, .write_stat, .byte_en, .wdata(low_data),
         .dispstat, .events(lcd_events), .line_cycle, .line
     );
+    assign hblank_start = line < 192 && line_cycle == 1605;
+    assign vblank_start = line == 191 && line_cycle == 2129;
+
+    nds_aux aux (
+        .firmware_present, .firmware_data, .firmware_addr,
+        .clk, .reset, .ce, .valid(request), .addr, .wdata, .wstrb,
+        .keys, .pen_down, .touch_x, .touch_y,
+        .hit(aux_hit), .rdata(aux_data), .events(aux_events)
+    );
+
+    // A video RAM read owns the port for its address and data cycles.
+    // Other peripherals continue to accept both CPUs in parallel.
+    assign video_req[0] = request[0] && (addr[0][31:24] == 5 || addr[0][31:24] == 6 ||
+        addr[0][31:24] == 7 || addr[0][31:8] == 24'h040010 ||
+        (addr[0][31:8] == 24'h040000 && addr[0] != STAT && addr[0][7:0] < 8'h70) ||
+        addr[0][31:4] == 28'h0400024 || addr[0] == 32'h04000304 ||
+        (addr[0] >= 32'h04000320 && addr[0] <= 32'h040006a0));
+    assign video_req[1] = request[1] && (addr[1][31:24] == 6 || addr[1] == 32'h04000240);
+    wire chosen = video_locked ? video_owner :
+                  (video_req[1] && (!video_req[0] || round_robin));
+    always_ff @(posedge clk) begin
+        if (reset) begin
+            video_locked <= 0;
+            video_owner <= 0;
+            round_robin <= 0;
+            wramcnt <= 3;
+        end else if (ce && |video_req) begin
+            video_locked <= video_hit && !video_ready;
+            video_owner <= chosen;
+            if (video_ready || !video_hit) round_robin <= !chosen;
+            if (!chosen && addr[0] == 32'h04000244 && wstrb[0][3])
+                wramcnt <= wdata[0][25:24];
+        end
+    end
     nds_video video (
         .clk, .reset, .ce, .line_cycle, .line,
-        .valid(request[0]), .addr(addr[0]), .wdata(wdata[0]), .wstrb(wstrb[0]),
-        .hit(video_hit), .rdata(video_data),
+        .valid(|video_req), .arm7(chosen), .addr(addr[chosen]),
+        .wdata(wdata[chosen]), .wstrb(wstrb[chosen]),
+        .gx_irq, .gx_request, .hit(video_hit), .ready(video_ready), .rdata(video_data),
         .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb
     );
     nds_ipc ipc (
         .clk, .reset, .ce, .sync_write, .send_word, .read_word, .control_write,
         .wdata, .sync_value, .control, .receive, .events(ipc_events)
     );
+
+    // ARM7 RCNT shares an aligned word with the read-only extended keys.
+    // Retain the GPIO mode and output latches. No link peer is attached.
+    logic [15:0] rcnt;
+    always_ff @(posedge clk) begin
+        if (reset) rcnt <= 0;
+        else if (ce && request[1] && addr[1] == EXT) begin
+            if (wstrb[1][0]) rcnt[7:0] <= wdata[1][7:0];
+            if (wstrb[1][1]) rcnt[15:8] <= wdata[1][15:8] & 8'hc1;
+        end
+    end
 
     logic lid_was_closed;
     always_ff @(posedge clk) begin
@@ -61,7 +116,8 @@ module nds_io (
         wire [31:0] mask = {{8{strobe[3]}}, {8{strobe[2]}}, {8{strobe[1]}}, {8{strobe[0]}}};
         wire [31:0] acknowledge = request[i] && a == FLAGS ? mask & wdata[i] : 0;
         wire unfold = i == 1 && lid_was_closed && !lid_closed;
-        wire [31:0] raised = {9'd0, unfold, 3'd0, ipc_events[i], 13'd0, lcd_events[i]};
+        wire [31:0] raised = aux_events[i] | external_events[i] |
+                             {9'd0, unfold, (i == 0 && gx_irq), 2'd0, ipc_events[i], 13'd0, lcd_events[i]};
 
         assign request[i] = valid[i] && !reset && a[1:0] == 0;
         assign byte_en[i] = strobe[1:0];
@@ -74,7 +130,8 @@ module nds_io (
 
         // Both interrupt controllers latch events even while delivery is
         // masked. A new event wins over simultaneous acknowledgement.
-        assign irq[i] = master && |(pending & enable);
+        assign wake[i] = |(pending & enable);
+        assign irq[i] = master && wake[i];
         always_ff @(posedge clk) begin
             if (reset) begin
                 master <= 0;
@@ -87,6 +144,7 @@ module nds_io (
             end
         end
 
+        assign stall[i] = video_req[i] && (chosen != i || (video_hit && !video_ready));
         always_comb begin
             hit[i] = request[i];
             rdata[i] = 0;
@@ -95,14 +153,10 @@ module nds_io (
                     rdata[i] = {7'd0, line, dispstat[i]};
                     hit[i] = request[i] && (reading || |strobe[1:0]);
                 end
-                KEYS: begin
-                    rdata[i] = {22'd0, ~keys[9:0]};
-                    hit[i] = request[i] && reading;
-                end
                 EXT: begin
-                    hit[i] = i == 1 && request[i] && reading;
+                    hit[i] = i == 1 && request[i] && (reading || |strobe[1:0]);
                     if (i == 1)
-                        rdata[i] = {8'd0, lid_closed, !pen_down, 4'hf, ~keys[11:10], 16'd0};
+                        rdata[i] = {8'd0, lid_closed, !pen_down, 4'hf, ~keys[11:10], rcnt};
                 end
                 SYNC, FIFO: begin
                     rdata[i] = {16'd0, a == SYNC ? sync_value[i] : control[i]};
@@ -117,8 +171,10 @@ module nds_io (
                 IE: rdata[i] = enable;
                 FLAGS: rdata[i] = pending;
                 default: begin
-                    hit[i] = i == 0 && video_hit;
-                    if (i == 0) rdata[i] = video_data;
+                    hit[i] = aux_hit[i] || (chosen == i && video_hit);
+                    rdata[i] = aux_hit[i] ? aux_data[i] : video_data;
+                    if (i == 0 && a == 32'h04000244) rdata[i][31:24] = {6'd0, wramcnt};
+                    if (i == 1 && a == 32'h04000240) rdata[i][15:8] = {6'd0, wramcnt};
                 end
             endcase
         end

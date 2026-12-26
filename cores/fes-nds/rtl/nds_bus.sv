@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// One bus enable per system tick. Port 0 is ARM9, port 1 ARM7. DMA can
+// preempt a CPU between requests, but never takes over a stalled request.
+module nds_bus (
+    output logic rom_valid,
+    output logic [31:0] rom_addr,
+    input  logic rom_ready,
+    input  logic [31:0] rom_rdata,
+    output logic save_valid, save_write,
+    input logic [2:0] save_kind,
+    output logic [19:0] save_addr,
+    output logic [7:0] save_wdata,
+    input  logic save_ready,
+    input  logic [7:0] save_rdata,
+    input  logic [55:0] rtc_bcd,
+    input logic firmware_present,
+    input logic [7:0] firmware_data,
+    output logic [17:0] firmware_addr,
+    input logic clk, reset, ce,
+    input logic [1:0] valid, fetch,
+    input logic [1:0][31:0] addr, wdata,
+    input logic [1:0][3:0] wstrb,
+    output logic [1:0] ready, irq, unmapped, hold_cpu,
+    output logic [1:0][31:0] rdata, transaction_addr,
+    output logic [1:0] transaction_valid, transaction_write,
+    input logic dtcm_enable, itcm_enable,
+    input logic [31:0] cp15_dtcm, cp15_itcm,
+    output logic mem_valid,
+    output logic [22:0] mem_addr,
+    output logic [3:0] mem_wstrb,
+    output logic [31:0] mem_wdata,
+    input logic mem_ready,
+    input logic [31:0] mem_rdata,
+    input logic [11:0] keys, touch_x, touch_y,
+    input logic pen_down, lid_closed,
+    output logic sample_valid,
+    output logic signed [15:0] left, right,
+    output logic pixel_valid,
+    output logic [7:0] pixel_x, pixel_y,
+    output logic [14:0] top_rgb, bottom_rgb
+);
+    logic [1:0] dma_active, queued, use_dma, cpu_wait, req, done;
+    logic [1:0] io_sel, io_hit, io_stall, dma_hit, unused_wake, post, wramcnt;
+    logic [1:0][31:0] a, d, events, dma_addr, dma_data, dma_read, io_data;
+    logic [1:0][3:0] lanes, dma_lanes, dma_irq;
+    logic vblank, hblank, sleep7, gx_request;
+    logic [1:0] mem_req;
+    logic [1:0][22:0] offset;
+    logic locked, turn;
+    logic [1:0] owner, grant;
+    logic [1:0] card_hit, card_dma;
+    logic [1:0][31:0] card_data, card_events;
+    logic audio_hit, audio_req, audio_mapped, unused_audio_ro;
+    logic [22:0] audio_offset;
+    logic [31:0] audio_data, audio_addr;
+    logic [22:0] saved_addr;
+
+    logic wifi_hit, wifi_irq, wifi_power;
+    logic [31:0] wifi_data;
+    nds_wifi wifi (
+        .clk, .reset, .ce, .power(wifi_power), .valid(io_sel[1]), .addr(a[1]),
+        .wdata(d[1]), .wstrb(lanes[1]), .hit(wifi_hit), .irq(wifi_irq), .rdata(wifi_data)
+    );
+    nds_card card (
+        .wifi_power,
+        .rom_valid, .rom_addr, .rom_ready, .rom_rdata,
+        .save_kind, .save_valid, .save_write, .save_addr, .save_wdata, .save_ready, .save_rdata, .rtc_bcd,
+        .clk, .reset, .ce, .valid(io_sel), .addr(a), .wdata(d), .wstrb(lanes),
+        .hit(card_hit), .dma_req(card_dma), .rdata(card_data), .events(card_events)
+    );
+
+    nds_audio sound (
+        .clk, .reset, .ce, .valid(io_sel[1]), .addr(a[1]), .wdata(d[1]), .wstrb(lanes[1]),
+        .hit(audio_hit), .rdata(audio_data), .mem_valid(audio_req), .mem_addr(audio_addr),
+        .mem_ready(!audio_mapped || (grant == 2 && mem_ready)),
+        .mem_rdata(audio_mapped ? mem_rdata : 0), .sample_valid, .left, .right
+    );
+    nds_memory #(.ARM7(1)) audio_memory (
+        .addr(audio_addr), .fetch(1'b0), .dma(1'b1), .wramcnt,
+        .dtcm_enable(1'b0), .itcm_enable(1'b0), .cp15_dtcm(0), .cp15_itcm(0),
+        .mapped(audio_mapped), .readonly(unused_audio_ro), .offset(audio_offset)
+    );
+
+    nds_io peripherals (
+        .firmware_present, .firmware_data, .firmware_addr,
+        .clk, .reset, .ce, .valid(io_sel), .addr(a), .wdata(d), .wstrb(lanes),
+        .rdata(io_data), .hit(io_hit), .stall(io_stall), .irq, .wake(unused_wake),
+        .external_events(events), .wramcnt, .gx_request, .vblank_start(vblank), .hblank_start(hblank),
+        .keys, .pen_down, .lid_closed, .touch_x, .touch_y,
+        .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb
+    );
+
+    always_ff @(posedge clk) begin
+        if (reset) sleep7 <= 0;
+        else if (ce) begin
+            if (unused_wake[1]) sleep7 <= 0;
+            else if (io_sel[1] && a[1] == 32'h04000300 && lanes[1][1] && d[1][15:14] == 2)
+                sleep7 <= 1;
+        end
+    end
+
+    for (genvar i = 0; i < 2; i++) begin : port
+        logic mapped, readonly;
+        wire boot_flag = a[i] == 32'h04000300;
+        assign use_dma[i] = dma_active[i] && !cpu_wait[i];
+        assign hold_cpu[i] = (!cpu_wait[i] && (dma_active[i] || queued[i])) || (i == 1 && sleep7);
+        assign req[i] = !reset && (use_dma[i] || (valid[i] && !hold_cpu[i]));
+        assign a[i] = use_dma[i] ? dma_addr[i] : addr[i];
+        assign d[i] = use_dma[i] ? dma_data[i] : wdata[i];
+        assign lanes[i] = use_dma[i] ? dma_lanes[i] : wstrb[i];
+
+        always_ff @(posedge clk) begin
+            if (reset) begin
+                cpu_wait[i] <= 0;
+                post[i] <= 1;
+            end else if (ce) begin
+                cpu_wait[i] <= !use_dma[i] && req[i] && !done[i];
+                if (io_sel[i] && boot_flag && lanes[i][0]) post[i] <= d[i][0];
+            end
+        end
+        nds_dma #(.ARM7(i==1)) dma (
+            .clk, .reset, .ce, .vblank, .hblank, .gx_request, .card(card_dma[i]),
+            .sel(io_sel[i]), .addr(a[i]), .wdata(d[i]), .wstrb(lanes[i]),
+            .hit(dma_hit[i]), .rdata(dma_read[i]), .events(dma_irq[i]),
+            .busy(dma_active[i]), .queued(queued[i]), .bus_addr(dma_addr[i]),
+            .bus_wdata(dma_data[i]), .bus_wstrb(dma_lanes[i]),
+            .ack(use_dma[i] && done[i]), .bus_rdata(rdata[i])
+        );
+        assign events[i] = card_events[i] | {7'd0, (i == 1 && wifi_irq), 12'd0, dma_irq[i], 8'd0};
+        nds_memory #(.ARM7(i==1)) memory (
+            .addr(a[i]), .fetch(fetch[i]), .dma(use_dma[i]), .wramcnt,
+            .dtcm_enable, .itcm_enable, .cp15_dtcm, .cp15_itcm,
+            .mapped, .readonly, .offset(offset[i])
+        );
+        // WRAMCNT may change on the other port during a memory wait.
+        wire ram = mapped || (locked && owner == i);
+        assign mem_req[i] = req[i] && ram && !(readonly && |lanes[i]);
+        assign io_sel[i] = req[i] && !ram;
+        assign done[i] = req[i] && (mem_req[i] ? (grant == i && mem_ready) : !io_stall[i]);
+        assign ready[i] = done[i] && !use_dma[i];
+        assign rdata[i] = ram ? mem_rdata : io_hit[i] ? io_data[i] : dma_hit[i] ?
+                          dma_read[i] : card_hit[i] ? card_data[i] : i == 1 && audio_hit ?
+                          audio_data : i == 1 && wifi_hit ? wifi_data : boot_flag ? {31'd0, post[i]} : 0;
+        assign transaction_addr[i] = a[i];
+        assign transaction_valid[i] = done[i] && io_sel[i];
+        assign transaction_write[i] = |lanes[i];
+        assign unmapped[i] = io_sel[i] && done[i] && !io_hit[i] && !dma_hit[i] &&
+                             !card_hit[i] && !(i == 1 && (audio_hit || wifi_hit)) && !boot_flag;
+    end
+
+    // A voice requests at most every other cycle. Use the other slots
+    // round-robin for CPU/DMA traffic, and lock the grant through waits.
+    wire sound_read = audio_req && audio_mapped;
+    assign grant = locked ? owner : sound_read ? 2 : mem_req[1] && (!mem_req[0] || turn) ? 1 : 0;
+    assign mem_valid = !reset && (locked || sound_read || |mem_req);
+    assign mem_addr = locked ? saved_addr : grant == 2 ? audio_offset : offset[grant[0]];
+    assign mem_wstrb = grant == 2 ? 0 : lanes[grant[0]];
+    assign mem_wdata = grant == 2 ? 0 : d[grant[0]];
+
+    always_ff @(posedge clk) begin
+        if (reset) begin
+            turn <= 0;
+            owner <= 0;
+            locked <= 0;
+            saved_addr <= 0;
+        end else if (ce && mem_valid) begin
+            owner <= grant;
+            locked <= !mem_ready;
+            if (!locked) saved_addr <= mem_addr;
+            if (mem_ready && grant != 2) turn <= !grant[0];
+        end
+    end
+endmodule

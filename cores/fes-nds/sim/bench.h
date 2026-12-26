@@ -25,6 +25,9 @@ struct Bench {
         dut.ce = 0;
         dut.reset = 1;
         dut.keys = dut.lid_closed = dut.pen_down = 0;
+        dut.touch_x = dut.touch_y = 0;
+        dut.firmware_data = dut.firmware_present = 0;
+        dut.external_events = 0;
         dut.addr = dut.wdata = 0;
         dut.valid = dut.wstrb = 0;
         dut.eval();
@@ -42,6 +45,7 @@ struct Bench {
         dut.wdata = a.data | (uint64_t(b.data) << 32);
         dut.wstrb = a.strobe | (b.strobe << 4);
         dut.eval();
+        check(!dut.stall, "single-beat bench stalled");
         if (dut.hit != dut.valid) {
             uint32_t bad = ((dut.hit ^ dut.valid) & 1) ? a.addr : b.addr;
             throw std::runtime_error("unexpected address decode at " + std::to_string(bad));

@@ -1,0 +1,160 @@
+@ SPDX-License-Identifier: GPL-3.0-or-later
+@ ARM9 guest-side interrupt, TCM, card DMA and IPC checks.
+.syntax unified
+.cpu arm946e-s
+.arm
+.global _start
+_start:
+    ldr r4, =0x02010000
+    mov r5, sp
+    mov r6, lr
+    mov r7, #0                     @ IRQ sources observed by the handler
+    mov r8, #0x04000000
+    ldr r9, =0x03003f80            @ bootstrap IRQ stack
+    ldr r10, =irq9
+    mov r12, #1
+    str r12, [r4]
+
+    @ Move vectors to ITCM. Read the vector back through its 32 KiB alias.
+    mrc p15, 0, r0, c1, c0, 0
+    bic r0, #0x2000
+    mcr p15, 0, r0, c1, c0, 0
+    mov r1, #0
+    ldr r0, vector
+    str r0, [r1, #0x18]
+    mov r1, #0x8000
+    ldr r2, [r1, #0x18]
+    cmp r0, r2
+    bne fail9
+    mov r1, #0x03000000           @ DTCM independent of ITCM and main RAM
+    str r10, [r1]
+    ldr r2, [r1]
+    cmp r2, r10
+    bne fail9
+
+    mov r12, #2
+    str r12, [r4]
+    mov r0, #0x8000
+    str r0, [r8, #0x184]          @ enable IPC FIFO
+    mov r0, #8
+    strh r0, [r8, #4]             @ VBlank IRQ
+    ldr r0, =0x80009              @ gamecard, timer 0 and VBlank
+    str r0, [r8, #0x210]
+    mov r0, #1
+    str r0, [r8, #0x208]
+    ldr r0, =0x00c0f800
+    str r0, [r8, #0x100]
+    mcr p15, 0, r0, c7, c0, 4     @ wait for timer 0
+    tst r7, #8
+    beq fail9
+
+    mov r12, #3
+    str r12, [r4]
+    ldr r0, =0x04100010
+    str r0, [r8, #0xb0]
+    ldr r11, =0x02011000
+    str r11, [r8, #0xb4]
+    ldr r0, =0xaf000001           @ DMA0, fixed card port, repeat one word per DRQ
+    str r0, [r8, #0xb8]
+    mov r0, #0xc000
+    str r0, [r8, #0x1a0]
+    ldr r0, =0x000100b7           @ B7 00 01 00 00 00 00 00
+    str r0, [r8, #0x1a8]
+    mov r0, #0
+    str r0, [r8, #0x1ac]
+    ldr r0, =0xa1000000           @ 512-byte block
+    str r0, [r8, #0x1a4]
+wait_card:
+    tst r7, #0x80000
+    beq wait_card
+    mov r0, #0
+    str r0, [r8, #0xb8]
+    mov r12, #4
+    str r12, [r4]
+    mov r0, r11
+    ldr r1, =0x91ed0000
+    mov r2, #128
+check_block:
+    ldr r3, [r0], #4
+    cmp r3, r1
+    bne fail9
+    add r1, #1
+    subs r2, #1
+    bne check_block
+    ldr r3, [r0]                  @ one-past-end sentinel was initially zero
+    cmp r3, #0
+    bne fail9
+
+    mov r12, #5
+    str r12, [r4]
+    str r11, [r8, #0x188]         @ request ARM7 copy of the first eight words
+wait_reply:
+    ldr r0, [r8, #0x184]
+    tst r0, #0x100
+    bne wait_reply
+    ldr r0, =0x04100000
+    ldr r0, [r0]
+    ldr r1, =0xe1ed0000
+    cmp r0, r1
+    bne fail9
+    mov r12, #6
+    str r12, [r4]
+wait_blank:
+    tst r7, #1
+    beq wait_blank
+    mov r0, #0
+    str r0, [r8, #0x208]
+    cmp r5, sp
+    cmpeq r6, lr
+    bne fail9
+    mrs r0, cpsr
+    and r0, #0xbf
+    cmp r0, #0x1f
+    bne fail9
+    ldr r0, =0x39534150
+    str r0, [r4]
+done9:
+    b done9
+
+vector:
+    bx r10
+irq9:
+    cmp sp, r9
+    bne bad_irq9
+    stmdb sp!, {r0-r2,lr}
+    mrs r0, cpsr
+    and r0, #0xbf
+    cmp r0, #0x92
+    bne bad_irq9
+    mrs r0, spsr
+    and r0, #0xbf
+    cmp r0, #0x1f
+    bne bad_irq9
+    ldr r1, [r8, #0x214]
+    ldr r2, [r8, #0x210]
+    ands r1, r1, r2
+    beq bad_irq9
+    tst r1, #8
+    movne r0, #0
+    strne r0, [r8, #0x100]
+    str r1, [r8, #0x214]
+    orr r7, r7, r1
+    ldmia sp!, {r0-r2,lr}
+    subs pc, lr, #4
+bad_irq9:
+    mov r12, #0xff
+fail9:
+    ldr r0, =0xbad90000
+    orr r0, r0, r12
+    str r0, [r4]
+    b done9
+.ltorg
+
+@ image.py places this section at file offset 0x4000. The plain card
+@ source block therefore starts at 0x10000, away from executable code.
+.org 0xc000
+.set index, 0
+.rept 128
+    .word 0x91ed0000 + index
+    .set index, index + 1
+.endr

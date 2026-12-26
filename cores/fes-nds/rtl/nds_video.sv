@@ -1,62 +1,151 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// ARM9 mode 0, 4bpp text BG0 on both LCDs. See GBATEK, DS Video,
-// DS Memory Control - VRAM, DS Power Control and LCD VRAM BG Screen Data.
+// DS dual-panel video. CPU reads of video memory take two enabled cycles.
+// Keep the request stable through ce && ready. GX writes also stall when full.
 module nds_video (
     input  logic         clk, reset, ce,
     input  logic [11:0]  line_cycle,
     input  logic [8:0]   line,
-    input  logic         valid,
+    input  logic         valid, arm7,
     input  logic [31:0]  addr, wdata,
     input  logic [3:0]   wstrb,
-    output logic         hit,
+    output logic         hit, ready, gx_irq, gx_request,
     output logic [31:0]  rdata,
     output logic         pixel_valid,
     output logic [7:0]   pixel_x, pixel_y,
     output logic [14:0]  top_rgb, bottom_rgb
 );
-    logic [31:0] word_addr, mask;
-    logic [1:0] mapped, powered, engine_hit;
+    logic lcd_on, a_upper, wait_read;
+    logic [1:0] powered, gx_power;
+    logic [1:0][8:0] gx_scroll;
+    logic [19:0] gx_pixel;
+    logic [31:0] gx_data;
+    logic gx_ready, compressed;
+    wire gx_sel = !arm7 && (addr == 32'h0400_0060 ||
+        (addr >= 32'h0400_0320 && addr <= 32'h0400_06a0));
+    logic [8:0][7:0] banks;
     logic [1:0][31:0] engine_read;
     logic [1:0][14:0] rgb;
-    logic lcd_on, a_upper, power_sel, bank_sel, write, wide;
+    logic [1:0] engine_hit;
+    logic [14:0] direct_rgb;
+    logic [1:0][3:0] mode_block;
+    logic [1:0][14:0] frame_color;
+    logic [31:0] cap_control;
+    logic capture;
+    logic [18:1] dest;
+    logic [15:0] sample;
+    wire cap_sel = !arm7 && addr == 32'h0400_0064;
+    wire fifo_sel = !arm7 && addr == 32'h0400_0068;
+    logic [11:0][18:2] fetch;
+    logic [11:0][31:0] result;
+    logic [8:0][11:0][31:0] bank_data;
+    logic [8:0][31:0] cpu_data;
+    logic [31:0] vram_data;
+    wire vram = addr[31:24] == 8'h06;
+    wire pal = !arm7 && addr[31:24] == 8'h05;
+    wire oam = !arm7 && addr[31:24] == 8'h07;
+    wire mem_read = valid && !reset && (vram || pal || oam) && wstrb == 0;
+    wire write = ce && !reset && valid && addr[1:0] == 0 && |wstrb;
+    wire [1:0] half_en = {&wstrb[3:2], &wstrb[1:0]};
+    wire config_a = addr == 32'h0400_0240;
+    wire config_e = !arm7 && addr == 32'h0400_0244;
+    wire config_h = !arm7 && addr == 32'h0400_0248;
+    wire power_sel = !arm7 && addr == 32'h0400_0304;
+    wire [1:0] vramstat = {(banks[3] & 8'h87) == 8'h82, (banks[2] & 8'h87) == 8'h82};
 
-    assign word_addr = addr & 32'hffff_fffc;
-    assign mask = {{8{wstrb[3]}}, {8{wstrb[2]}}, {8{wstrb[1]}}, {8{wstrb[0]}}};
-    assign power_sel = word_addr == 32'h0400_0304 && (wstrb == 0 || |wstrb[1:0]);
-    assign bank_sel = word_addr == 32'h0400_0240 && (wstrb[0] || wstrb[2]);
-    assign hit = valid && (power_sel || bank_sel || |engine_hit);
-    assign rdata = power_sel ? {16'd0, a_upper, 5'd0, powered[1], 7'd0,
-                                powered[0], lcd_on} : engine_read[0] | engine_read[1];
-    assign write = ce && !reset && valid && |wstrb;
-    assign wide = wstrb == 4'h3 || wstrb == 4'hc || wstrb == 4'hf;
+    assign hit = valid && !reset && addr[1:0] == 0 &&
+                 (vram || pal || oam || cap_sel || fifo_sel || power_sel || config_a || config_e ||
+                  config_h || gx_sel || |engine_hit);
+    assign ready = (!mem_read || wait_read) && gx_ready;
+    always_comb begin
+        rdata = engine_read[0] | engine_read[1];
+        if (gx_sel) rdata = gx_data;
+        if (cap_sel) rdata = cap_control;
+        if (vram) rdata = vram_data;
+        if (power_sel) rdata = {16'd0, a_upper, 5'd0, powered[1], 5'd0, gx_power, powered[0], lcd_on};
+        if (config_a) rdata = arm7 ? {30'd0, vramstat} : banks[3:0];
+        if (config_e) rdata = {8'd0, banks[6:4]};
+        if (config_h) rdata = {16'd0, banks[8:7]};
+    end
 
     always_ff @(posedge clk) begin
         if (reset) begin
-            mapped <= '0;
-            powered <= '0;
+            banks <= 0;
+            powered <= 0;
+            gx_power <= 0;
             a_upper <= 0;
             lcd_on <= 0;
-        end else if (write) begin
-            if (bank_sel && wstrb[0]) mapped[0] <= (wdata[7:0] & 8'h9b) == 8'h81;
-            if (bank_sel && wstrb[2]) mapped[1] <= (wdata[23:16] & 8'h87) == 8'h84;
-            if (power_sel && wstrb[0]) {powered[0], lcd_on} <= wdata[1:0];
-            if (power_sel && wstrb[1]) {a_upper, powered[1]} <= {wdata[15], wdata[9]};
+            wait_read <= 0;
+        end else if (ce) begin
+            wait_read <= mem_read && !wait_read;
+            if (write && !arm7) begin
+                if (power_sel && wstrb[0]) {gx_power, powered[0], lcd_on} <= wdata[3:0];
+                if (power_sel && wstrb[1]) {a_upper, powered[1]} <= {wdata[15], wdata[9]};
+                if (config_a) begin
+                    if (wstrb[0]) banks[0] <= wdata[7:0]   & 8'h9b;
+                    if (wstrb[1]) banks[1] <= wdata[15:8]  & 8'h9b;
+                    if (wstrb[2]) banks[2] <= wdata[23:16] & 8'h9f;
+                    if (wstrb[3]) banks[3] <= wdata[31:24] & 8'h9f;
+                end
+                if (config_e) begin
+                    if (wstrb[0]) banks[4] <= wdata[7:0]   & 8'h87;
+                    if (wstrb[1]) banks[5] <= wdata[15:8]  & 8'h9f;
+                    if (wstrb[2]) banks[6] <= wdata[23:16] & 8'h9f;
+                end
+                if (config_h) begin
+                    if (wstrb[0]) banks[7] <= wdata[7:0]   & 8'h83;
+                    if (wstrb[1]) banks[8] <= wdata[15:8]  & 8'h83;
+                end
+            end
         end
     end
 
-    // Six bus cycles per dot. Restart in blanking so no divider is needed.
+    for (genvar b = 0; b < 9; b++) begin : g_bank
+        nds_video_bank #(.ID(b)) bank (
+            .clk, .ce(ce && !reset), .control({banks[b][7], banks[b][4:0]}),
+            .arm7, .cpu_access(vram && valid && addr[1:0] == 0),
+            .addr(addr[23:2]), .wdata, .half_en, .rdata(cpu_data[b]),
+            .fetch, .result(bank_data[b]), .capture, .compressed, .dest, .sample
+        );
+    end
+    // Overlapping banks see the same writes. Reads combine active drivers.
+    always_comb begin
+        result = 0;
+        vram_data = 0;
+        for (int b = 0; b < 9; b++) begin
+            result = result | bank_data[b];
+            vram_data = vram_data | cpu_data[b];
+        end
+    end
+
     logic [2:0] phase;
     logic [7:0] dot;
-    logic visible;
-    assign visible = line < 192 && line_cycle < 1536;
+    wire visible = line < 192 && line_cycle < 1536;
+    wire [7:0] ahead = line_cycle >= 2124 ? 8'd0 : dot + 8'd1;
+    // BG0 needs the next dot at phase 1. Capture uses the unscrolled
+    // current dot at phase 5.
+    nds_video_gx geometry (
+        .clk, .reset, .ce, .power(gx_power), .valid(valid && gx_sel),
+        .write, .addr(addr[11:2]), .wdata, .wstrb, .ready(gx_ready),
+        .irq(gx_irq), .request(gx_request), .rdata(gx_data), .line, .line_cycle,
+        .read_x(phase == 0 ? gx_scroll[0]+{1'b0,ahead} : {1'b0,dot}),
+        .compressed, .tex_addr(fetch[11:9]), .tex_data(result[11:9]), .pixel(gx_pixel)
+    );
+    nds_video_capture capture_unit (
+        .clk, .reset, .ce, .line_cycle, .line, .dot, .draw(visible && phase == 5),
+        .write_config(write && cap_sel), .write_fifo(write && fifo_sel),
+        .wdata, .wstrb, .control(cap_control), .mode_block(mode_block[0]),
+        .composed(frame_color[0]), .lcdc(dot[0] ? result[4][31:16] : result[4][15:0]),
+        .geometry({|gx_pixel[19:15],gx_pixel[14:0]}), .direct_rgb, .lcdc_addr(fetch[4]), .capture, .dest, .sample
+    );
     always_ff @(posedge clk) begin
         pixel_valid <= !reset && ce && visible && phase == 5;
-        if (reset || (ce && !visible)) begin
+        if (reset) begin
             phase <= 0;
             dot <= 0;
         end else if (ce) begin
             phase <= phase == 5 ? 3'd0 : phase + 1'b1;
-            if (phase == 5) begin
+            if (!visible) dot <= 0;
+            else if (phase == 5) begin
                 dot <= dot + 1'b1;
                 pixel_x <= dot;
                 pixel_y <= line[7:0];
@@ -66,101 +155,20 @@ module nds_video (
         end
     end
 
+    wire unused = &{1'b0,mode_block[1],frame_color[1],gx_scroll[1]};
     for (genvar i = 0; i < 2; i++) begin : g_engine
-        localparam logic [31:0] IO = i == 0 ? 32'h0400_0000 : 32'h0400_1000;
-        localparam logic [31:0] BG = i == 0 ? 32'h0600_0000 : 32'h0620_0000;
-        localparam logic [31:0] PAL = i == 0 ? 32'h0500_0000 : 32'h0500_0400;
-        localparam logic [31:0] DISPLAY_MASK = i == 0 ? 32'hffff_ffff : 32'hc0b1_fff7;
-        logic [31:0] display;
-        logic [15:0] bg0;
-        logic [7:0] hofs, vofs;
-        logic disp_sel, bg_sel, scroll_sel, vram_sel, pal_sel;
-        assign disp_sel = word_addr == IO;
-        assign bg_sel = word_addr == IO + 8 && (wstrb == 0 || |wstrb[1:0]);
-        assign scroll_sel = word_addr == IO + 16 && |wstrb;
-        assign vram_sel = mapped[i] && (word_addr & 32'hfffe_0000) == BG;
-        assign pal_sel = powered[i] && (word_addr & 32'hffff_fe00) == PAL;
-        assign engine_hit[i] = disp_sel || bg_sel || scroll_sel || (wide && (vram_sel || pal_sel));
-        assign engine_read[i] = disp_sel ? display : bg_sel ? {16'd0, bg0} : 32'd0;
-
-        always_ff @(posedge clk) begin
-            if (reset) begin
-                display <= 0;
-                bg0 <= 0;
-                hofs <= 0;
-                vofs <= 0;
-            end else if (write) begin
-                if (disp_sel) display <= (display & ~mask) | (wdata & mask & DISPLAY_MASK);
-                if (powered[i] && bg_sel)
-                    bg0 <= (bg0 & ~mask[15:0]) | (wdata[15:0] & mask[15:0]);
-                // A 32x32 map wraps at 256 pixels.
-                if (powered[i] && scroll_sel && wstrb[0]) hofs <= wdata[7:0];
-                if (powered[i] && scroll_sel && wstrb[2]) vofs <= wdata[23:16];
-            end
-        end
-
-        // One 128 KiB bank, one synchronous read port shared by map and
-        // character fetches. Software initializes VRAM and palette contents.
-        logic [31:0] vram [0:32767];
-        logic [29:0] palette [0:127];
-        logic [31:0] data;
-        logic [29:0] colors;
-        logic [7:0] x, y, index;
-        logic [3:0] map_x, bank, color;
-        logic [2:0] row, nibble;
-        logic [15:0] entry;
-        logic [14:0] map_addr, tile_addr;
-        logic [17:0] tile_base, tile;
-        logic blank, show_bg;
-
-        assign x = dot + hofs;
-        assign y = line[7:0] + vofs;
-        assign map_addr = {i == 0 && display[27], bg0[12:8], y[7:3], x[7:4]};
-        assign entry = map_x[3] ? data[31:16] : data[15:0];
-        // Word offsets. Engine A adds DISPCNT's 64 KiB base offsets.
-        assign tile_base = {1'b0, i == 0 ? display[26:24] : 3'd0, 14'd0}
-                         + {2'd0, bg0[5:2], 12'd0};
-        assign tile = tile_base + {5'd0, entry[9:0], row ^ {3{entry[11]}}};
-        assign color = data[{nibble, 2'b00} +: 4];
-        assign rgb[i] = blank ? 15'h7fff : index[0] ? colors[29:15] : colors[14:0];
-
-        always_ff @(posedge clk) begin
-            if (write && wide && vram_sel) begin
-                if (wstrb[0]) vram[addr[16:2]][15:0] <= wdata[15:0];
-                if (wstrb[2]) vram[addr[16:2]][31:16] <= wdata[31:16];
-            end
-            if (write && wide && pal_sel) begin
-                if (wstrb[0]) palette[addr[8:2]][14:0] <= wdata[14:0];
-                if (wstrb[2]) palette[addr[8:2]][29:15] <= wdata[30:16];
-            end
-            if (ce && visible && (phase == 0 || phase == 2))
-                data <= vram[phase == 0 ? map_addr : tile_addr];
-            if (ce && visible && phase == 4)
-                colors <= palette[index[7:1]];
-        end
-
-        always_ff @(posedge clk) begin
-            if (ce && visible) begin
-                case (phase)
-                    0: begin
-                        map_x <= x[3:0];
-                        row <= y[2:0];
-                        blank <= !lcd_on || !powered[i] || display[7] || display[17:16] != 1;
-                        show_bg <= mapped[i] && display[8] && display[2:0] == 0 &&
-                                   (i == 1 || (!display[3] && display[29:28] == 0)) &&
-                                   bg0[15:14] == 0 && !bg0[7];
-                    end
-                    1: begin
-                        tile_addr <= tile[14:0];
-                        if (tile[17:15] != 0) show_bg <= 0;
-                        bank <= entry[15:12];
-                        nibble <= map_x[2:0] ^ {3{entry[10]}};
-                    end
-                    // Color zero selects the backdrop regardless of tile bank.
-                    3: index <= show_bg && color != 0 ? {bank, color} : 8'd0;
-                    default: ;
-                endcase
-            end
-        end
+        nds_video_engine #(.SUB(i)) engine (
+            .clk, .reset, .ce, .phase, .dot, .line, .line_cycle, .lcd_on,
+            .powered(powered[i]), .rgb(rgb[i]), .mode_block(mode_block[i]),
+            .frame_color(frame_color[i]), .direct_rgb, .gx_pixel, .gx_scroll(gx_scroll[i]),
+            .io(!arm7 && addr[31:7] == (25'h0080000 + i*25'h20)),
+            .pal(pal && addr[10] == i), .oam(oam && addr[10] == i),
+            .addr(addr[9:2]), .write, .wstrb, .half_en, .wdata,
+            .hit(engine_hit[i]), .rdata(engine_read[i]),
+            .bg_addr(fetch[i]), .bg_data(result[i]),
+            .obj_addr(fetch[2+i]), .obj_data(result[2+i]),
+            .ext_bg_addr(fetch[5+i]), .ext_bg_data(result[5+i]),
+            .ext_obj_addr(fetch[7+i]), .ext_obj_data(result[7+i])
+        );
     end
 endmodule

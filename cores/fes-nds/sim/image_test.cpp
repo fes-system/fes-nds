@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "storage.h"
+#include <iostream>
+
+static void rejected(Bytes rom) {
+    try {
+        Image invalid(std::move(rom));
+    } catch (const std::runtime_error&) {
+        return;
+    }
+    throw std::runtime_error("invalid header was accepted");
+}
+
+int main() try {
+    Bytes rom(0x210);
+    store(rom, 0x20, 0x200);
+    store(rom, 0x24, 0x02000000);
+    store(rom, 0x28, 0x02000000);
+    store(rom, 0x2c, 8);
+    store(rom, 0x30, 0x208);
+    store(rom, 0x34, 0x037ffffd);
+    store(rom, 0x38, 0x037ffffc);
+    store(rom, 0x3c, 8);
+    store(rom, 0x200, 0x12345678);
+    store(rom, 0x208, 0x87654321);
+    store(rom, 0x20c, 0x11112222);
+    Image valid(rom);
+    check(word(valid.ram, 0) == 0x12345678, "ARM9 segment");
+    check(word(valid.ram, 0x417ffc) == 0x87654321, "ARM7 shared WRAM");
+    check(word(valid.ram, 0x400000) == 0x11112222, "ARM7 private WRAM");
+    check(word(valid.ram, 0x3ffe34) == 0x037ffffd, "Thumb entry");
+    check(word(valid.ram, 0x3ff800) == 0x1fc2 && word(valid.ram, 0x3ffc04) == 0x1fc2,
+          "boot record must not overlap the entry stubs");
+    check(valid.adc(0, 64) == 1152 && valid.adc(1, 128) == 2560, "touch calibration");
+    rejected(Bytes(511));
+    for (unsigned field : {0x20, 0x30}) {
+        for (auto offset : {0, 4, 8, 12}) {
+            Bytes bad(rom);
+            store(bad, field+offset, 0xfffffffcu);
+            rejected(bad);
+        }
+        Bytes bad(rom);
+        store(bad, field+12, 0);
+        rejected(bad);
+        store(bad, field+12, 8);
+        store(bad, field+4, word(rom, field+8)+8);
+        rejected(bad);
+        store(bad, field+4, word(rom, field+8)+2);
+        rejected(bad);
+    }
+    for (unsigned overlap : {0x02400004, 0x027ff800, 0x0380fffc}) {
+        Bytes bad(rom);
+        store(bad, 0x34, overlap);
+        store(bad, 0x38, overlap);
+        rejected(bad);
+    }
+    Bytes profile(0x40000);
+    store(profile, 0x20, 0x7fc0);
+    profile[0x3fe70] = 127;
+    profile[0x3ff06] = 42;
+    valid.profile(profile);
+    check(valid.ram[0x3ffc86] == 42, "profile generation wrap");
+    bool refused = false;
+    try {
+        check_paths("boot.nds", "", "./boot.nds", "");
+    } catch (const std::runtime_error&) {
+        refused = true;
+    }
+    check(refused, "capture must not overwrite ROM");
+    Bytes save(65536, 0xff);
+    save[0x1234] = 0x55;
+    commit_save("build/test.sav", save);
+    check(read_file("build/test.sav", 65536) == save, "EEPROM save round trip");
+    std::cout << "PASS direct loader, RAM boundaries, Thumb, malformed headers, profile\n";
+} catch (const std::exception& e) {
+    std::cerr << "FAIL " << e.what() << "\n";
+    return 1;
+}
