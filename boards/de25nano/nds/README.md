@@ -181,6 +181,31 @@ allows up to 30 minutes for synthesis, 90 minutes for the fitter including
 finalization and 30 minutes for timing analysis. The 100 MHz clock and
 nonnegative slack requirement apply throughout.
 
+### Pushed revisions on the FES pool
+
+Run from `$FES_ROOT/sources/misteross` with both heads pushed. Set `NDS_ROOT`
+to this family checkout and `RESULTS` to a new directory in an existing
+local parent. The dispatcher checks out FES and runs the helper from the
+selected DS commit under the same lease.
+
+```sh
+set -e
+fes=$(git rev-parse HEAD)
+nds=$(git -C "$NDS_ROOT" rev-parse HEAD)
+worker=$(git -C "$NDS_ROOT" show "$nds:boards/de25nano/nds/pool_fit.py")
+python3 scripts/quartus_jobs.py remote --edition pro --host auto --commit "$fes" \
+  --label nds-internal-fit --cap-minutes 180 --fetch "$RESULTS" -- \
+  python3 -B -c "$worker" "$fes" "$nds"
+```
+
+The helper verifies both clean checkouts, checks the staged files against
+the manifest after a successful trial and uses Yosys on PATH or the
+verified FES toolchain cache. It installs nothing. The cap includes queue
+time. On normal completion, including a failed timing check, `--fetch`
+copies the revisions, Yosys version, job exit code, available source
+manifest, summaries and gzipped reports from `{run}/package`. A hard timeout
+or cancellation can interrupt collection. These are internal trial reports.
+
 ### Reading the placement report
 
 The first internal placement with the narrow matrix stack used every
