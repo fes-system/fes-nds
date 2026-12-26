@@ -33,7 +33,7 @@ module nds_host_port (
     wire indirect = avs_address == 'h1c;
     wire forward = avs_address <= 'h14 || indirect;
     wire malformed = avs_read == avs_write || !avs_burstcount || |avs_address[1:0] ||
-                     !|avs_byteenable || (indirect && cursor[31:30] != 2'b01);
+                     avs_byteenable == 0 || (indirect && cursor[31:30] != 2'b01);
     wire fail = host_error || host_readdatavalid != reading;
     assign avs_waitrequest = reset || state != IDLE;
     assign host_read = !reset && state == ISSUE && reading;
@@ -68,7 +68,7 @@ module nds_host_port (
             default: local_data = '1;
         endcase
     end
-    wire local_error = avs_write && (!writable || !&avs_byteenable);
+    wire local_error = avs_write && (!writable || avs_byteenable != 4'hf);
     always_ff @(posedge clk) begin
         avs_readdatavalid <= 0;
         avs_writeresponsevalid <= 0;
