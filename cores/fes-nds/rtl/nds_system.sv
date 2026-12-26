@@ -3,7 +3,7 @@
 // memory before releasing reset. The AXI interface keeps running while the
 // DS is paused, including while a firmware line is being fetched.
 module nds_system (
-    input  logic clk, reset, axi_reset, ce,
+    input  logic clk, running, backing_reset, axi_reset, ce,
     input  logic [1:0][31:0] entry,
     input  logic [29:0] rom_bytes,
     input  logic [2:0] save_kind,
@@ -43,9 +43,12 @@ module nds_system (
     logic [1:0] thumb, transaction_valid, transaction_write;
     logic [1:0][31:0] fault_op, transaction_addr, cp15_control, cp15_dtcm, cp15_itcm;
 
-    assign guest_ce = ce && firmware_ready && !memory_fault;
+    // The backing port withdraws firmware_ready as soon as reset,
+    // STOP or a memory fault inhibits new transfers. Only the registered
+    // run bit fans out to the processors, bus and peripheral resets.
+    assign guest_ce = ce && firmware_ready;
     nds_machine machine (
-        .clk, .reset(reset || axi_reset), .ce(guest_ce), .entry,
+        .clk, .reset(!running), .ce(guest_ce), .entry,
         .rom_valid, .rom_addr, .rom_ready, .rom_rdata,
         .save_valid, .save_write, .save_erasing, .save_kind, .save_addr, .save_wdata, .save_ready, .save_rdata,
         .firmware_present, .firmware_addr, .firmware_data, .rtc_bcd,
@@ -56,7 +59,7 @@ module nds_system (
         .transaction_addr, .cp15_control, .cp15_dtcm, .cp15_itcm
     );
     nds_backing backing (
-        .clk, .reset, .axi_reset, .bus_ce,
+        .clk, .reset(backing_reset), .axi_reset, .bus_ce,
         .mem_valid, .mem_addr, .mem_wstrb, .mem_wdata, .mem_ready, .mem_rdata,
         .rom_valid, .rom_addr, .rom_bytes, .rom_ready, .rom_rdata,
         .save_valid, .save_write, .save_addr, .save_wdata, .save_ready, .save_rdata,

@@ -50,7 +50,9 @@ module nds_loader (
     // must lose its first enable on STOP, even if the reply needs to wait.
     wire stop = !active && host_stop;
     wire hold = reset || axi_reset || !memory_ready;
-    wire guest_reset = !running || stop || hold || guest_fault;
+    // Revoke new transfers and enables immediately. The registered run
+    // bit resets the guest on the following edge, before STOP replies.
+    wire backing_reset = !running || stop || hold || guest_fault;
     assign drained = !active && guest_drained && !running;
     wire stopped = drained && !hold;
     assign loaded = stopped && loading && !memory_fault && &boot_bytes && progress == rom_bytes;
@@ -63,7 +65,7 @@ module nds_loader (
     logic [255:0] g_wdata;
     logic [31:0] g_wstrb;
     nds_system guest (
-        .clk, .reset(guest_reset), .axi_reset, .ce, .entry(64'h027ffa00_027ff900),
+        .clk, .running, .backing_reset, .axi_reset, .ce, .entry(64'h027ffa00_027ff900),
         .rom_bytes, .save_kind, .firmware_present, .rtc_bcd,
         .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
         .sample_valid, .left, .right, .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,
@@ -139,7 +141,7 @@ module nds_loader (
     wire take_r = active && axi_rready && axi_rvalid;
     wire finish = (take_r && axi_rlast) || (active && axi_bready && axi_bvalid);
     wire failed = write ? |axi_bresp : bad_read || |axi_rresp;
-    // STOP resets the guest before it drains. Observe the shared AXI
+    // STOP freezes the guest before it drains. Observe the shared AXI
     // handshakes here too, including a failed response on the STOP edge.
     wire response_fault = (axi_bvalid && axi_bready && |axi_bresp) ||
                           (axi_rvalid && axi_rready && (!axi_rlast || |axi_rresp));
@@ -171,7 +173,7 @@ module nds_loader (
         end
     end
 
-    // Avalon-style host response. STOP first resets the guest, then waits
+    // Avalon-style host response. STOP first freezes the guest, then waits
     // until ownership can return to the host before acknowledging the word.
     assign host_waitrequest = reset || axi_reset || (!running && !guest_drained) ||
                               (active ? !finish || reject : start || (stop && running));
@@ -225,7 +227,7 @@ module nds_loader (
             if (launch) running <= 1;
             // A flash erase is a sequence of byte stores. AXI drain alone
             // cannot prove the whole sector reached the save window.
-            if (guest_fault || response_fault || (stop && save_erasing)) memory_fault <= 1;
+            if (guest_fault || response_fault || (stop && running && save_erasing)) memory_fault <= 1;
         end
         if (hold || begin_load || config_write || stop || guest_fault || launch ||
             reject || (accept && error && (active || (host_write && host_address != 8)))) begin

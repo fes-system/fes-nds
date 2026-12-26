@@ -63,9 +63,10 @@ Only one transaction can be outstanding, so a subsequent read cannot pass
 a pending write.
 
 * Assert `axi_reset` at startup and when resetting both AXI endpoints.
-  It abandons outstanding traffic. Hold guest `reset` through calibration,
-  controller readiness and loading.
-* For guest restart, assert `reset` for at least one rising edge. This clears
+  It abandons outstanding traffic. The loader keeps `running` low and
+  `backing_reset` high through calibration, controller readiness and loading.
+* For guest restart the loader asserts the backing port's `reset` for at
+  least one rising edge and clears its registered run bit. This clears
   cache validity and guest replies. A launched write still completes, even
   if only its address or data had been accepted. Read replies are discarded.
   Keep `reset` high and wait for `drained` before changing the memory owner

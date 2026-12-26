@@ -162,12 +162,6 @@ and kit tests need the complete shell and board design.
 
 ## Internal placement and timing experiment
 
-The internal trial keeps the two ARM register files at the writeback
-boundary during retiming. In the first graphics trial the critical path
-crossed a bypassed register between multiply writeback and the next
-instruction's register select, shifter and PC adder. These two instance
-assignments are local to the DE25 trial.
-
 The optional `--internal-fit` argument adds a placement, routing and timing
 trial for the session alone. Yosys enumerates the RTL ports. Quartus assigns
 a real clock input and treats the other ports as virtual I/O. The trial

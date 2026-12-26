@@ -38,7 +38,7 @@ struct Test {
 
     bool step(unsigned allow=all) {
         d.clk=0;
-        d.ce=(rng()&15)!=0 || d.host_stop;
+        d.ce=(rng()&15)!=0 || d.host_stop || d.reset || d.axi_reset || !d.memory_ready;
         d.axi_arready=bool(allow&AR);
         d.axi_awready=bool(allow&AW);
         d.axi_wready=bool(allow&W);
@@ -47,7 +47,10 @@ struct Test {
         if (d.axi_rvalid) for (int i=0; i<8; ++i) d.axi_rdata[i]=bank[addr+4*i];
         d.eval();
         bool accepted=(d.host_read || d.host_write || d.host_stop) && !d.host_waitrequest;
-        if (d.host_stop) check(!d.guest_ce,"guest enabled on STOP");
+        const bool revoke=d.host_stop || d.reset || d.axi_reset || !d.memory_ready;
+        const bool running=d.running;
+        const auto pc=d.pc;
+        if (revoke) check(!d.guest_ce,"guest enabled during revocation");
         if (d.guest_ce) {
             check(d.running && !d.memory_fault && !d.fault && !d.unmapped,"guest fault");
             ++guest_cycles;
@@ -84,6 +87,12 @@ struct Test {
         }
         d.clk=1;
         d.eval();
+        if (running && revoke)
+            check(!d.running && d.pc==pc,"guest advanced on the revoking edge");
+        if (!running && !d.axi_reset)
+            check(d.pc==Image::start,"processors missed the registered reset");
+        if (d.host_stop && accepted)
+            check(!d.running && d.drained && d.pc==Image::start,"early STOP reply");
         check(bool(d.host_readdatavalid)==(accepted && d.host_read),"stale host read reply");
         return accepted;
     }
@@ -276,6 +285,37 @@ struct Test {
         request(card+0x10000,false);
         check(!step(AR) && !d.drained,"guest reset exposed readback too early");
         check(finish()==0x91ed0000 && !d.running,"stale instruction response");
+        // Lose calibration, reset both ends, or fail a read after the
+        // processors have left their reset vectors. No further guest
+        // enable may escape. Only the joint reset may drop a pending AR.
+        for (int mode=0; mode<3; ++mode) {
+            upload(image);
+            for (int i=0; i<2000 && !(ar && d.pc!=Image::start); ++i) step();
+            check(ar && d.pc!=Image::start,"no live instruction to interrupt");
+            unsigned before=guest_cycles;
+            if (mode==0) {
+                d.memory_ready=0;
+                step(0);
+                d.memory_ready=1;
+                check(!d.drained && ar,"calibration loss abandoned pending read");
+                step(R);
+            } else if (mode==1) {
+                d.axi_reset=1;
+                step(0);
+                ar=false; // controller also reset
+                d.axi_reset=0;
+                step();
+            } else {
+                d.axi_rresp=2;
+                step(R);
+                d.axi_rresp=0;
+                before=guest_cycles; // the error takes effect after the response edge
+                step();
+                step();
+            }
+            check(guest_cycles==before && !d.running && d.drained && d.pc==Image::start &&
+                  bool(d.memory_fault)==(mode==2),"reset or read failure lost CPU/port ownership");
+        }
         // A failed B must reach the host both on the STOP edge and later
         // during the drain of a split AW/W. Also check a successful split.
         for (int mode=0; mode<3; ++mode) {

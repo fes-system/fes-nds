@@ -15,7 +15,7 @@ The register and memory layout below belongs to this family.
 All signals use `clk`. The Avalon [host port](../../boards/de25nano/nds/nds_host_port.sv)
 registers each accepted request as one of `host_read`, `host_write` or
 `host_stop`. Only a full-word STOP write to offset `08` produces
-`host_stop`. This lets the loader reset the machine and inhibit new AXI
+`host_stop`. This lets the loader freeze the machine and inhibit new AXI
 requests on the first request edge. The reply is still a write response.
 For reads and writes supply an aligned byte address on `host_address` and write data on
 `host_writedata`. Lane zero of `host_byteenable` selects the low byte.
@@ -84,6 +84,12 @@ if the other write channel has already transferred. Wait for `drained`
 before handing off the port. Only `axi_reset` shared with the controller
 can abandon an AXI transaction.
 
+On STOP, reset or calibration loss the backing port immediately withdraws
+guest enables and blocks new requests. The registered `running` flag drops
+on that edge. Both CPUs and the peripherals reset on the following edge,
+even during a pause. A failed guest memory response inhibits execution
+after the response edge. STOP completes only after reset and drain.
+
 A withdrawn host transfer drains without returning a reply to the next
 request. An interrupted upload, invalid staging write or failed AXI
 response requires a new LOAD. Memory faults remain visible until LOAD
@@ -101,7 +107,9 @@ Run `make build/loader/Vnds_loader build/probe.nds` then
 `build/loader/Vnds_loader build/probe.nds` in `cores/fes-nds`.
 The [test](sim/loader.cpp) checks staging bounds, partial masks, early
 launch rejection, canceled reads, split writes, response errors and
-reset during the first guest instruction fetch. It exercises completed and
+reset during the first guest instruction fetch. It interrupts later
+instruction reads with calibration loss, a joint AXI reset and a response
+error, checking both CPU addresses through reset. It exercises completed and
 interrupted flash erases and failed writes during STOP. It stops during a guest
 store, relaunches the [Probe](diagnostic/probe.md) after upload and
 reads both success words through the host port. Its sparse AXI model
