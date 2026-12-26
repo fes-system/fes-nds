@@ -124,9 +124,16 @@ capture and CPU writes share an entry, both changes are merged. Capture
 wins a collision on the same halfword. Bank tests cover both collisions
 and unrelated halfwords sharing the high-bit array.
 
-The bank, sprite and raster interfaces require at least one free master edge
-between bus enables. The machine supplies this spacing through its phase
-divider. Each sprite engine shares one RAM between its current scanline
+The bank, palette, sprite and raster interfaces require at least one free
+master edge between bus enables. The machine supplies this spacing through
+its phase divider. Each [palette](rtl/nds_video_palette.sv) reads a CPU
+word on the enabled edge and reads the pixel word on the next edge.
+Halfword stores merge with the previous CPU word on that second edge.
+A matching renderer address selects the saved word, so the old colour
+survives a simultaneous write and any further pause. The [palette test](sim/video_palette.cpp)
+checks both response times and all four write masks.
+
+Each sprite engine shares one RAM between its current scanline
 and the one under construction. OAM fetches concurrent with a CPU write
 consume the original entry. The rasterizer uses free edges for horizontal
 neighbor reads so each rolling row has one read port and one write port.
@@ -165,6 +172,21 @@ use the programmable color table. Pixel tests drive the registers and
 check raw colors, ordering, fog interpolation, silhouettes and shadows.
 
 The prototype holds 256 triangles per list and has a bounded scanline budget.
+The [rasterizer](rtl/nds_video_raster.sv) evaluates the three edge functions
+at the center of each sample. It advances eight columns when an increasing
+edge is still negative eight columns ahead. It ends the span when a failed
+edge cannot recover. All three interpolation weights use the same new X.
+The last allowed sample enters the pipeline on line cycle 2104 and writes
+the row on cycle 2121.
+
+The [video bench](sim/video.cpp) places 20 full-width wedges ahead of a
+final triangle. It checks every pixel on the first 24 rows, distinguishes
+an exact deadline from a miss by one column and verifies that triangle 257
+cannot corrupt the stored list. [Overload](diagnostic/overload9.S) exercises
+both limits from ARM9. Run it with `--trace` to see which frame incurred the
+loss. Since rendering leads scanout by two lines, the first two deadlines
+of a new list fall in the preceding frame's vertical blank.
+
 Clipping, projection, perspective, Z, lighting and color use fixed-point
 approximations. W buffering, antialiasing and accurate memory contention
 remain open. Textured shadows need further comparison.
@@ -176,8 +198,10 @@ is 358 M20Ks before shell use. The DS has 656 KiB of VRAM alone. Main RAM,
 WRAM, BIOS, card, save and firmware are external interfaces here.
 The [Bank B bridge](backing.md) and [host loader](loader.md) connect
 these ports to the [DE25 session](../../boards/de25nano/nds/README.md).
-The session also publishes paired panel frames and stereo samples to
-the FES host window. Physical memory bandwidth, fit, clock integration,
+Its [64-byte register port](../../boards/de25nano/nds/README.md#host-registers)
+controls the loader, clock seed, input and pause. The session publishes
+paired panel frames and stereo samples to the FES host window.
+Physical memory bandwidth, fit, clock integration,
 pen mapping, runtime launch and a producer for
 [fes.core 2.0 and format 6](https://github.com/fes-system/fes/blob/main/docs/adr/0016-unified-core-abi-and-declarative-slots.md)
 remain open. Replace standalone CI with the family assembly workflow

@@ -4,12 +4,15 @@
 // and check the published HPS capture and host readback after STOP.
 #include "Vnds_session.h"
 #include "image.h"
+#include "panels.h"
 #include <array>
 #include <iostream>
 #include <memory>
 #include <random>
 
 struct Session {
+    enum class Guest { Probe, Save, Cube, Panels };
+    const Guest guest;
     Vnds_session dut;
     Bytes ram = Bytes(0x435000), rom;
     static constexpr uint32_t grant = 0x30000000, slot = 0x200000;
@@ -27,18 +30,16 @@ struct Session {
     unsigned response = 0;
     static constexpr unsigned frame = 2*2130*263;
 
-    explicit Session(const std::string& path, bool probe) {
+    Session(const std::string& path, Guest program) : guest(program) {
         Image image(read_file(path, Image::max_size));
-        if (probe) store(image.ram, 0x430018, word(image.ram, 0x400004));
+        if (guest == Guest::Probe) store(image.ram, 0x430018, word(image.ram, 0x400004));
         check(!(image.rom.size() & 3), "diagnostic alignment");
         rom.resize(image.rom.size());
-        dut.rtc_bcd = 0x24010101000000ull;
-        dut.pen_down = dut.keys = dut.lid_closed = dut.mic_sample = 0;
-        dut.touch_x = dut.touch_y = 256;
+        dut.avs_burstcount = 1;
         dut.axi_rresp = dut.axi_bresp = 0;
         dut.axi_rlast = 1;
         dut.window_reset_n = dut.grant_valid = 0;
-        dut.host_read = dut.host_write = dut.beacon_valid = dut.fault_clear = 0;
+        dut.avs_read = dut.avs_write = dut.beacon_valid = dut.fault_clear = 0;
         dut.memory_ready = 1;
         dut.reset = dut.axi_reset = 1;
         step();
@@ -46,6 +47,12 @@ struct Session {
         dut.axi_reset = 0;
         step();
         dut.reset = 0;
+        check(host(0,0,false) == 0x4e445331, "loader ID");
+        access(8,0x52554e21,true,true); // not loaded, must propagate the error
+        access(0x30,0x01000000,true);
+        access(0x34,0x240101,true);
+        access(0x20,0x2000,true); // keep paused across launch and grant setup
+        access(0x24,0x01000100,true);
         host(12, image.rom.size());
         host(16, 8); // 64 KiB EEPROM and erased, synthetic firmware
         host(8, 0x4c4f4144);
@@ -57,7 +64,10 @@ struct Session {
         }
         for (size_t i = 0; i < rom.size(); i += 4) host(0x60000000+i, word(image.rom,i));
         check(dut.loaded && rom == image.rom && ram == image.ram, "host upload failed");
-        writes = 0;
+        check(host(20,0,false) == rom.size() &&
+              host(0x60000000,0,false) == word(image.rom,0), "upload readback");
+        // Exclude host verification reads from the guest card count.
+        reads = card = writes = 0;
         host(8, 0x52554e21);
         for (int i = 0; i < 50; ++i) step();
         check(dut.running && !cycles && !dut.win_write, "guest ran before HPS grant");
@@ -74,21 +84,40 @@ struct Session {
         check(dut.window_idle && !dut.win_write && !cycles, "guard held stale HPS traffic");
         dut.grant_valid = 1;
         restarting = false;
+        for (int i = 0; i < 80; ++i) step();
+        check(!cycles && access(0x2c,0,false) == 12, "host pause or grant status");
+        if (guest == Guest::Panels) {
+            access(0x24,0x81000100,true); // hold pen and A at startup
+            access(0x20,1,true);
+        } else access(0x20,0,true);
     }
 
-    uint32_t host(uint32_t addr, uint32_t data = 0, bool write = true) {
-        dut.host_address = addr;
-        dut.host_write = write;
-        dut.host_read = !write;
-        dut.host_byteenable = 15;
-        dut.host_writedata = data;
+    uint32_t access(uint32_t addr, uint32_t data, bool write, bool error = false) {
+        dut.avs_address = addr;
+        dut.avs_write = write;
+        dut.avs_read = !write;
+        dut.avs_byteenable = 15;
+        dut.avs_writedata = data;
         for (int i = 0; i < 200; ++i) {
             step();
             if (accepted) break;
         }
-        dut.host_read = dut.host_write = 0;
-        check(accepted && !dut.host_error && (write || dut.host_readdatavalid), "host port failed");
-        return dut.host_readdata;
+        check(accepted, "Avalon request stalled");
+        dut.avs_read = dut.avs_write = 0;
+        for (int i = 0; i < 200 && !dut.avs_readdatavalid && !dut.avs_writeresponsevalid; ++i)
+            step();
+        check(dut.avs_readdatavalid == !write && dut.avs_writeresponsevalid == write &&
+              dut.avs_response == (error ? 2 : 0), "Avalon response");
+        return dut.avs_readdata;
+    }
+
+    uint32_t cursor = 0;
+    uint32_t host(uint32_t addr, uint32_t data = 0, bool write = true) {
+        if (addr < 0x18) return access(addr,data,write);
+        if (cursor != addr) access(0x18,addr,true);
+        const auto value = access(0x1c,data,write);
+        cursor = addr + 4;
+        return value;
     }
 
     void capture() {
@@ -148,7 +177,7 @@ struct Session {
         if (dut.axi_rvalid)
             for (int i = 0; i < 8; ++i) dut.axi_rdata[i] = read(address+4*i);
         dut.eval();
-        accepted = (dut.host_write || dut.host_read) && !dut.host_waitrequest;
+        accepted = (dut.avs_write || dut.avs_read) && !dut.avs_waitrequest;
         capture();
         if (dut.guest_ce) ++cycles;
         if (dut.axi_arvalid && dut.axi_arready) {
@@ -184,23 +213,42 @@ struct Session {
         samples += dut.sample_valid;
         if (dut.pixel_valid) {
             check(pixels%(256*192) == unsigned(dut.pixel_y*256+dut.pixel_x), "raster order");
-            if (cycles > frame)
+            if (guest == Guest::Save && cycles > frame)
                 check(dut.top_rgb == 0x3e0 && dut.bottom_rgb == 0x3e0, "guest did not verify save");
+            if (guest == Guest::Panels && cycles > frame) {
+                unsigned x = dut.pixel_x/8, y = dut.pixel_y/8;
+                unsigned keys = cycles > 2*frame ? 2 : 5;
+                check(dut.top_rgb == expected(0,x,y,keys) && dut.bottom_rgb == expected(1,x,y,keys),
+                      "host A, X or pen state missed the guest");
+            }
             ++pixels;
         }
     }
 
-    void run(bool probe) {
-        unsigned frames = probe ? 1 : 2;
+    void run() {
+        const unsigned frames = guest == Guest::Probe ? 1 : guest == Guest::Save ? 2 : 3;
         clocks = 0;
-        while (cycles < frame*frames && clocks < 2*frame*frames) step();
-        std::cout << (probe ? "Probe" : "Save") << " AXI clocks=" << clocks
+        bool switched = false;
+        while (cycles < frame*frames && clocks < 2*frame*frames) {
+            if (guest == Guest::Panels && !switched && cycles >= frame) {
+                // The first blank has latched A + pen. Switch to X alone
+                // early in the second visible frame for the next poll.
+                access(0x20,0x400,true);
+                access(0x24,0,true);
+                switched = true;
+            }
+            step();
+        }
+        std::cout << (guest == Guest::Probe ? "Probe" : guest == Guest::Save ? "Save" :
+                      guest == Guest::Cube ? "Cube" : "Panels")
+                  << " AXI clocks=" << clocks
                   << " CPU enables=" << cycles << " pixels=" << pixels << " samples=" << samples
                   << " line reads=" << reads << " writes=" << writes << " card lines=" << card
                   << " save bytes=" << programmed << " firmware lines=" << firmware << "\n";
         check(cycles == frame*frames && pixels == 256*192*frames && samples == (560190*frames)/1024,
               "wrong guest or output cadence");
-        check(reads && writes && firmware == 1, "cold firmware or RAM path skipped");
+        check(reads && (writes || guest == Guest::Panels) && firmware == 1,
+              "cold firmware or RAM path skipped");
         const unsigned header = 0xa00000 + frames*slot - 64;
         check(word(hps,header) == frames && word(hps,header+4) == (192<<16 | 512) &&
               word(hps,header+44) == 0x36355646 && word(hps,header+40) == frames,
@@ -211,11 +259,12 @@ struct Session {
         for (int i = 0; i < 500 && !dut.window_idle; ++i) step();
         check(dut.window_idle && dut.drained && !beats && !responses, "stop did not drain");
         dut.grant_valid = 0;
-        if (probe) {
+        check(access(0x2c,0,false) == 3, "host status after STOP");
+        if (guest == Guest::Probe) {
             auto a = host(0x40010000,0,false), b = host(0x40010004,0,false);
             std::cout << "probe ARM9=0x" << std::hex << a << " ARM7=0x" << b << std::dec << "\n";
             check(a == 0x39534150 && b == 0x37534150 && card >= 16, "guest probe failure");
-        } else {
+        } else if (guest == Guest::Save) {
             for (unsigned y = 0; y < 192; ++y) for (unsigned x = 0; x < 512; x += 2)
                 check(word(hps,0xc00000+1600*y+2*x) == 0x07e007e0, "bad RGB565 guest pixels");
             check(programmed == 256, "incorrect number of save writes");
@@ -224,15 +273,42 @@ struct Session {
             for (unsigned i = 0; i < save.size(); ++i)
                 check(save[i] == (i >= 0x7f80 && i < 0x8080 ?
                       uint8_t(0x53 + 37*(i-0x7f80)) : 0xff), "wrong backup content");
+        } else if (guest == Guest::Cube) {
+            check(host(0x40010000,0,false) == 3 && host(0x4001001c,0,false) == 0,
+                  "missing Cube guest commits or geometry loss");
+        }
+    }
+
+    // Compare the third committed FV56 slot with the direct machine's
+    // unscaled capture of the same guest. PPM stacks the panels vertically.
+    void check_cube(const std::string& path) const {
+        const std::string header = "P6\n256 384\n255\n";
+        const auto size = header.size() + 256*384*3;
+        const Bytes raw = read_file(path, size);
+        check(raw.size() == size && std::equal(header.begin(), header.end(), raw.begin()),
+              "expected a raw 256x384 machine capture");
+        for (unsigned y = 0; y < 192; ++y) for (unsigned x = 0; x < 512; ++x) {
+            const auto idx = header.size() + 3*((y + 192*(x/256))*256 + x%256);
+            const unsigned r = raw[idx]>>3, g = raw[idx+1]>>3, b = raw[idx+2]>>3;
+            const unsigned expected = (r<<11) | (g<<6) | ((g>>4)<<5) | b;
+            const auto addr = 0xa00000 + 2*slot + 1600*y + 2*x;
+            const unsigned actual = hps[addr] | (hps[addr+1]<<8);
+            check(actual == expected, "Cube FV56 pixel mismatch at " +
+                  std::to_string(x) + "," + std::to_string(y));
         }
     }
 };
 
 int main(int argc, char** argv) try {
-    check(argc == 3, "usage: Vnds_session probe.nds save.nds");
-    std::make_unique<Session>(argv[1], true)->run(true);
-    std::make_unique<Session>(argv[2], false)->run(false);
-    std::cout << "PASS host upload, AXI guest boot, IRQ, card DMA, EEPROM readback, FV56, PCM2 and drain\n";
+    check(argc == 6, "usage: Vnds_session probe.nds save.nds cube.nds cube.ppm panels.nds");
+    std::make_unique<Session>(argv[5], Session::Guest::Panels)->run();
+    std::make_unique<Session>(argv[1], Session::Guest::Probe)->run();
+    std::make_unique<Session>(argv[2], Session::Guest::Save)->run();
+    auto cube = std::make_unique<Session>(argv[3], Session::Guest::Cube);
+    cube->run();
+    cube->check_cube(argv[4]);
+    std::cout << "PASS Avalon upload, A/X/pen, AXI guest boot, IRQ, card DMA, EEPROM readback, "
+                 "98304 Cube pixels via FV56, PCM2 and drain\n";
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << "\n";
     return 1;

@@ -10,20 +10,22 @@ DE25 := $(FES_ROOT)/sources/misteross/boards/de25nano
 DISPLAY := ../../boards/de25nano/nds/nds_display.sv $(DE25)/shared-rtl/fes_de25_raw_capture_dyn.v
 GUARD := $(FES_ROOT)/sources/misteross/cores/fes-common/rtl/fes_hps_ddr_guard.v
 GUARD_RESET := -DFES_HPS_DDR_GUARD_RESET=1
-SESSION := $(RTL) $(ARM) $(DISPLAY) ../../boards/de25nano/nds/nds_session.sv \
+HOST_PORT := ../../boards/de25nano/nds/nds_host_port.sv
+SESSION := $(RTL) $(ARM) $(DISPLAY) $(HOST_PORT) ../../boards/de25nano/nds/nds_session.sv \
 	$(DE25)/shared-rtl/fes_de25_pcm_capture.v $(DE25)/shared-rtl/fes_de25_hps_window_capture.v \
 	build/fes_hps_ddr_guard.v
 VFLAGS := -Wall
 COMMON := --cc --exe --build -j $(JOBS)
-BLOCKS := aux audio video video_matrix card wifi bus backing
+BLOCKS := aux audio video video_matrix video_palette card wifi bus backing
 IO := rtl/nds_io.sv rtl/nds_ipc.sv rtl/nds_lcd.sv $(wildcard rtl/nds_aux*.sv rtl/nds_video*.sv)
 SIM := build/machine/Vnds_machine
 SDL_FLAGS := $(shell sdl2-config --cflags 2>/dev/null)
 SDL_LIBS := $(shell sdl2-config --libs 2>/dev/null)
 
 .PHONY: test lint diagnostic synth machine
-test: lint build/bank/Vnds_video_bank build/geometry_fifo/Vnds_video_fifo build/display/Vnds_display build/controls build/image_test build/test/Vnds_io $(foreach b,$(BLOCKS),build/$(b)/Vnds_$(b))
+test: lint build/host_port/Vnds_host_port build/bank/Vnds_video_bank build/geometry_fifo/Vnds_video_fifo build/display/Vnds_display build/controls build/image_test build/test/Vnds_io $(foreach b,$(BLOCKS),build/$(b)/Vnds_$(b))
 	python3 -B ../../boards/de25nano/nds/test_resources.py
+	build/host_port/Vnds_host_port
 	build/controls
 	build/bank/Vnds_video_bank
 	build/geometry_fifo/Vnds_video_fifo
@@ -31,6 +33,10 @@ test: lint build/bank/Vnds_video_bank build/geometry_fifo/Vnds_video_fifo build/
 	build/image_test
 	build/test/Vnds_io
 	$(foreach b,$(BLOCKS),build/$(b)/Vnds_$(b) && ) true
+
+build/host_port/Vnds_host_port: $(HOST_PORT) sim/host_port.cpp Makefile | build/OWNER
+	$(VERILATOR) $(VFLAGS) --top-module nds_host_port $(COMMON) --Mdir $(@D) \
+		-CFLAGS "-std=c++17" $(HOST_PORT) $(abspath sim/host_port.cpp)
 
 build/geometry_fifo/Vnds_video_fifo: rtl/nds_video_fifo.sv sim/geometry_fifo.cpp Makefile | build/OWNER
 	$(VERILATOR) $(VFLAGS) --top-module nds_video_fifo $(COMMON) --Mdir $(@D) \
@@ -77,6 +83,7 @@ $(eval $(call block,wifi))
 $(eval $(call block,backing))
 $(eval $(call block,video))
 $(eval $(call block,video_matrix))
+$(eval $(call block,video_palette))
 build/bus/Vnds_bus: $(filter-out rtl/nds_machine.sv rtl/nds_loader.sv rtl/nds_system.sv rtl/nds_backing.sv,$(RTL))
 $(eval $(call block,bus))
 $(eval $(call block,card,-GRTC_HZ=65536 -CFLAGS -DTEST_RTC_HZ=65536))
@@ -100,7 +107,7 @@ build/bootstrap.h: build/boot9.bin build/boot7.bin
 build/panels.nds: build/arm9.bin build/arm7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/arm7.bin $@
 
-build/cube.nds: build/cube9.bin build/arm7.bin diagnostic/image.py
+build/cube.nds build/overload.nds: build/%.nds: build/%9.bin build/arm7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/arm7.bin $@
 
 build/%.nds: build/%9.bin build/%7.bin diagnostic/image.py
@@ -111,9 +118,9 @@ $(SIM): $(RTL) $(ARM) sim/machine.cpp sim/panels.h sim/beacon.h sim/cube.h sim/i
 		-CFLAGS "-std=c++17 -I$(abspath build) $(SDL_FLAGS)" -LDFLAGS "$(SDL_LIBS)" \
 		$(RTL) $(ARM) $(abspath sim/machine.cpp)
 
-machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/clock.nds
+machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/clock.nds build/overload.nds
 
-build/session/Vnds_session: $(SESSION) sim/session.vlt sim/session.cpp sim/image.h build/bootstrap.h Makefile | build/OWNER
+build/session/Vnds_session: $(SESSION) sim/session.vlt sim/session.cpp sim/image.h sim/panels.h build/bootstrap.h Makefile | build/OWNER
 	$(VERILATOR) $(VFLAGS) $(GUARD_RESET) --top-module nds_session $(COMMON) --Mdir $(@D) \
 		-CFLAGS "-std=c++17 -I$(abspath build)" sim/session.vlt $(SESSION) $(abspath sim/session.cpp)
 
@@ -123,12 +130,13 @@ build/loader/Vnds_loader: $(RTL) $(ARM) sim/loader.cpp sim/image.h build/bootstr
 
 diagnostic: machine build/session/Vnds_session build/loader/Vnds_loader
 	build/loader/Vnds_loader build/probe.nds
-	build/session/Vnds_session build/probe.nds build/save.nds
+	$(SIM) build/cube.nds --cube --capture build/cube.ppm
+	build/session/Vnds_session build/probe.nds build/save.nds build/cube.nds build/cube.ppm build/panels.nds
 	build/inspect build
 	python3 sim/save.py $(SIM) build/save.nds
 	$(SIM) build/probe.nds --probe --stalls --trace
 	$(SIM) build/clock.nds --clock --stalls
-	$(SIM) build/cube.nds --cube --capture build/cube.ppm
+	python3 sim/overload.py $(SIM) build/overload.nds
 	$(SIM) build/panels.nds --panels --capture build/panels.ppm
 	$(SIM) build/touch.nds --beacon --capture build/beacon.ppm
 	python3 sim/replay.py $(SIM) build/touch.nds
@@ -139,7 +147,9 @@ MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
 	select -assert-count 36 *nds_video_bank*/t:*nds_video_bank_ram*; \
 	select -assert-count 8 *nds_video_bank_ram*/t:$$mem_v2; \
 	select -assert-count 4 nds_video_raster/t:nds_video_raster_row; \
-	select -assert-count 1 nds_video_raster_row/t:$$mem_v2; \
+	select -assert-count 2 nds_video_raster_row/t:$$mem_v2; \
+	select -assert-count 1 nds_video_palette/t:$$mem_v2; \
+	select -assert-count 2 *nds_video_engine*/t:nds_video_palette; \
 	select -assert-count 6 *nds_video_obj*/t:$$mem_v2; \
 	select -assert-count 1 nds_video_fifo/t:$$mem_v2; \
 	select -assert-count 1 nds_video_matrix/t:$$mem_v2; \

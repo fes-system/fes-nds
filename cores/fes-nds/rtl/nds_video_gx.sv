@@ -149,6 +149,11 @@ module nds_video_gx (
     wire [101:0] third  = area < 0 ? b : c;
     wire store = state == RECIP && bit_no == 24;
     wire skip = state == AREA && (!visible || length == 256);
+    wire rejected = state == AREA && visible && length == 256;
+`ifdef VERILATOR
+    // Sample on each bus enable, before the two DISP3DCNT flags latch.
+    wire [10:0] gx_trace /* verilator public_flat_rd */ = {late,rejected,front_length};
+`endif
 
     // Classification happens when the polygon is submitted, including
     // A3I5/A5I3 textures unless decal mode ignores their alpha.
@@ -212,7 +217,7 @@ module nds_video_gx (
                 endcase
             end
             if (late) ctrl[12] <= 1;
-            if (state == AREA && visible && length == 256) ctrl[13] <= 1;
+            if (rejected) ctrl[13] <= 1;
             if (consume) begin
                 case (opcode)
                     'h29: attr_pending <= param;

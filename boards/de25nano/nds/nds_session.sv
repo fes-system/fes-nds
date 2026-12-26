@@ -4,17 +4,15 @@
 // independent. Addresses on both external ports here are byte addresses.
 module nds_session (
     input  logic clk, reset, axi_reset, memory_ready, pause,
-    input  logic host_read, host_write,
-    input  logic [31:0] host_address, host_writedata,
-    input  logic [3:0] host_byteenable,
-    output logic host_waitrequest, host_readdatavalid, host_error,
-    output logic [31:0] host_readdata,
+    input  logic avs_read, avs_write, avs_burstcount,
+    input  logic [5:0] avs_address,
+    input  logic [31:0] avs_writedata,
+    input  logic [3:0] avs_byteenable,
+    output logic avs_waitrequest, avs_readdatavalid, avs_writeresponsevalid,
+    output logic [1:0] avs_response,
+    output logic [31:0] avs_readdata,
     output logic running, loaded, drained, memory_fault,
 
-    input  logic [55:0] rtc_bcd,
-    input  logic signed [11:0] mic_sample,
-    input  logic [11:0] keys, touch_x, touch_y,
-    input  logic pen_down, lid_closed,
     output logic sample_valid,
     output logic signed [15:0] left, right,
     output logic pixel_valid,
@@ -53,8 +51,26 @@ module nds_session (
     logic [26:0] fraction;
     logic [63:0] clocks;
     logic p0_reset, p0_drained, idle;
+    logic host_read, host_write, host_waitrequest, host_readdatavalid, host_error;
+    logic [31:0] host_address, host_writedata, host_readdata;
+    logic [3:0] host_byteenable;
+    logic [55:0] rtc_bcd;
+    logic signed [11:0] mic_sample;
+    logic [11:0] keys, touch_x, touch_y;
+    logic pen_down, lid_closed, user_pause;
+    nds_host_port port (
+        .clk, .reset(reset || axi_reset),
+        .avs_read, .avs_write, .avs_burstcount, .avs_address, .avs_writedata,
+        .avs_byteenable, .avs_waitrequest, .avs_readdatavalid, .avs_writeresponsevalid,
+        .avs_response, .avs_readdata,
+        .host_read, .host_write, .host_address, .host_writedata, .host_byteenable,
+        .host_waitrequest, .host_readdatavalid, .host_error, .host_readdata,
+        .rtc_bcd, .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
+        .pause(user_pause), .drained, .window_idle, .grant_valid, .running,
+        .memory_fault, .pc
+    );
     wire hold = reset || axi_reset || !running || !memory_ready || !grant_valid || memory_fault;
-    wire active = !hold && !p0_reset && !pause;
+    wire active = !hold && !p0_reset && !pause && !user_pause;
     wire tick = fraction >= 27'd32972036;
     wire ce = active && tick;
     always_ff @(posedge clk) begin

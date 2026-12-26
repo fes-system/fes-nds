@@ -42,7 +42,9 @@ module nds_video_raster (
     wire [8:0] y_min = minimum(vertex[0][38:30], vertex[1][38:30], vertex[2][38:30]);
     wire [8:0] y_max = maximum(vertex[0][38:30], vertex[1][38:30], vertex[2][38:30]);
     logic [8:0] x;
-    logic [2:0] covered, on_edge;
+    logic [2:0] covered, on_edge, past_edge, far_edge;
+    wire jump = |far_edge;
+    wire [9:0] next_x = {1'b0,x} + (jump ? 10'd8 : 10'd1);
     logic [2:0][15:0] weight_q;
     logic [1:0][15:0] weights;
     logic [2:0][29:0] attrib, attrib_q;
@@ -58,6 +60,8 @@ module nds_video_raster (
         wire signed [10:0] v = $signed({1'b0,target,1'b1}) - $signed({1'b0,vertex[P][38:30],1'b0});
         logic signed [20:0] delta;
         logic signed [10:0] stride;
+        wire signed [20:0] step = {{10{stride[10]}},stride};
+        wire signed [20:0] ahead = delta + (step <<< 3);
         logic inclusive;
         // The largest single step toward the outside of this edge is
         // twice max(abs(dx),abs(dy)). Only boundary pixels can be marked.
@@ -72,9 +76,14 @@ module nds_video_raster (
                 radius <= {ax > ay ? ax : ay,1'b0};
                 attrib[n] <= vertex[n][29:0];
             end else if (ce && state == DRAW)
-                delta <= delta + {{10{stride[10]}},stride};
+                delta <= jump ? ahead : delta + step;
         end
         assign covered[n] = delta > 0 || (delta == 0 && inclusive);
+        // Edge functions are affine in X. One failed non-increasing
+        // edge rules out the remaining span. An increasing edge still
+        // negative eight columns ahead rules out all eight samples.
+        assign past_edge[n] = stride <= 0 && !covered[n];
+        assign far_edge[n] = stride > 0 && ahead < 0;
         assign on_edge[n] = delta < $signed({10'd0,radius}) ||
                             (delta == $signed({10'd0,radius}) && !inclusive);
         // delta is twice the triangle sub-area. Reduce to unsigned Q1.15.
@@ -101,7 +110,13 @@ module nds_video_raster (
     wire advance = (state == SETUP && !intersects) || (state == DRAIN && drain == 0);
     assign list_index = line_cycle <= 255 ? 8'd0 : position + {7'd0,advance};
     wire last = {1'b0,position}+9'd1 == list_length;
-    assign late = line_cycle == 2104 && state != IDLE && !(state == DRAIN && last);
+    wire span_end = next_x >= {1'b0,x_max} || |past_edge;
+    // The sample at 2104 can still reach the row at 2121, before the
+    // read ports switch back to scanout at 2124. No further FETCH,
+    // SETUP or DRAW is possible, but the pixel pipeline keeps running.
+    wire complete = state == DRAIN || (state == SETUP && !intersects) ||
+                    (state == DRAW && span_end);
+    assign late = line_cycle == 2104 && state != IDLE && !(last && complete);
     always_ff @(posedge clk) begin
         if (reset) begin
             state <= IDLE;
@@ -128,8 +143,8 @@ module nds_video_raster (
                     end
                 end
                 DRAW: begin
-                    x <= x + 1'b1;
-                    if (x + 1'b1 == x_max) begin
+                    x <= next_x[8:0];
+                    if (span_end) begin
                         // Finish all reads and depth updates before the
                         // next primitive can revisit this span.
                         drain <= 16;

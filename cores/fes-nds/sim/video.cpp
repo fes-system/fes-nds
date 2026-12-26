@@ -294,6 +294,30 @@ static void layers(Video& v) {
         if (x>=28 && x<36 && y>=2) return x<32 ? green : blue;
         return red;
     },6);
+
+    // In 2D mode an odd 8bpp tile number aliases the preceding even
+    // slot. In 1D mode a 32-byte boundary can select the second half.
+    v.write(io+0x50,0);
+    v.write(oam,0x2000);
+    v.write(oam+4,1);
+    v.write(oam+8,0x200);
+    for (unsigned n = 0; n < 24; ++n)
+        v.write(ob+n*4,n>=8 && n<16 ? 0x02020202 : 0x01010101);
+    v.write(io,0x11f00);
+    v.frame("2D OBJ slot alignment",[](unsigned x,unsigned y){
+        return x>=8 ? red : y<4 ? green : blue;
+    },8);
+    v.write(io,0x11f10);
+    v.frame("1D OBJ half tile",[](unsigned x,unsigned y){
+        return x>=8 ? red : y<4 ? blue : green;
+    },8);
+    v.write(oam,0); // 4bpp, still using tile 1
+    for (unsigned n = 0; n < 16; ++n)
+        v.write(ob+n*4,n<8 ? 0x11111111 : 0x22222222);
+    v.write(io,0x11f00);
+    v.frame("2D OBJ 4bpp odd tile",[](unsigned x,unsigned){
+        return x<8 ? blue : red;
+    },8);
 }
 
 static void mosaic(Video& v) {
@@ -440,6 +464,78 @@ static void box_test(Video& v) {
     v.write(io+0x470,0);
     test(5000,0,0,512,512,512,true,true);
     test(0,0,0,512,512,512,false,false);
+}
+
+static void raster_budget(Video& v) {
+    v.reset();
+    v.write(power,0x820f);
+    v.write(io,0x10108);
+    v.write(pal,blue);
+    v.write(io+0x354,0x7fff);
+    v.write(io+0x4a4,0x1f00c0);
+    v.write(io+0x500,0);
+    auto vertex = [&](uint32_t xy) {
+        v.write(io+0x48c,xy);
+        v.write(io+0x48c,0);
+    };
+    // Alternate narrow wedges at opposite ends of the top scanlines.
+    // Each bounding box spans all 256 pixels. The final triangle
+    // must reach every gap between them without a deadline miss.
+    v.write(io+0x480,red);
+    for (unsigned i=0; i<20; ++i) {
+        vertex(i%2 ? 0x1000f000 : 0x10001000);
+        vertex(0xf000f000);
+        vertex(0xf0001000);
+    }
+    v.write(io+0x480,green);
+    vertex(0x1000f000);
+    vertex(0x10001000);
+    vertex(0xf0001000);
+    v.write(io+0x504,0);
+    for (int i=0; i<4000; ++i) v.step();
+    v.expect(io+0x604,0x003f0015);
+    v.expect(io+0x60,0);
+    v.write(io+0x540,0);
+    while (v.clock%2130) v.step();
+    v.clock=191*2130;
+    while (v.clock<193*2130) v.step(); // include time for list sorting
+    v.frame("scanline budget",[](unsigned x,unsigned y) {
+        unsigned edge = x < 128 ? x : 255-x;
+        return 3*(2*edge+1)<4*(2*y+1) ? red : green;
+    },24);
+    v.expect(io+0x60,0);
+
+    // On row 0, six complete spans cost 6 * (2 + 256 + 17) enables.
+    // The next span starts at 1908. Column 196 reaches the pipeline
+    // on the last allowed DRAW edge (2104). Column 197 is too late.
+    for (unsigned width : {197u,198u}) {
+        v.reset();
+        v.write(power,0x820f);
+        v.write(io,0x10108);
+        v.write(pal,blue);
+        v.write(io+0x354,0x7fff);
+        v.write(io+0x4a4,0x1f00c0);
+        v.write(io+0x500,0);
+        for (unsigned i=0; i<7; ++i) {
+            v.write(io+0x580,0xbf000000 | ((i==6 ? width-1 : 255)<<16));
+            v.write(io+0x480,i==6 ? green : red);
+            for (auto xy : {0x1000f000u,0x10001000u,0xf0000000u}) {
+                v.write(io+0x48c,xy);
+                v.write(io+0x48c,i==6 ? 0 : 0x800);
+            }
+        }
+        v.write(io+0x504,0);
+        for (int i=0; i<1800; ++i) v.step();
+        v.expect(io+0x604,0x00150007);
+        v.write(io+0x540,0);
+        while (v.clock%2130) v.step();
+        v.clock=191*2130;
+        while (v.clock<192*2130) v.step();
+        v.frame("last raster cycle",[](unsigned x,unsigned) {
+            return x<197 ? green : red;
+        },1);
+        v.expect(io+0x60,width==197 ? 0 : 0x1000);
+    }
 }
 
 static void geometry(Video& v) {
@@ -1009,6 +1105,18 @@ static void effects(Video& v) {
     for (unsigned i=0; i<6000; i++) v.step();
     v.expect(io+0x600,0x06000000);
     v.expect(io+0x604,0x03000100);
+    // Rejection of the 257th visible triangle must not overwrite
+    // the front of the list or set the scanline deadline flag.
+    v.expect(io+0x60,0);
+    v.write(io+0x500,0);
+    v.write(io+0x480,red);
+    vertex(0,0,0x2000); vertex(0,24,0x2000); vertex(32,0,0x2000);
+    v.write(io+0x504,0);
+    for (unsigned i=0; i<500; ++i) v.step();
+    v.expect(io+0x604,0x03000100);
+    v.expect(io+0x60,0x2000);
+    v.write(io+0x60,0x2000,2);
+    v.expect(io+0x60,0);
     v.write(io+0x540,0);
     while (v.clock%2130) v.step();
     v.clock=191*2130;
@@ -1318,6 +1426,7 @@ int main() try {
     layers(v);
     mosaic(v);
     box_test(v);
+    raster_budget(v);
     geometry(v);
     lighting(v);
     effects(v);
