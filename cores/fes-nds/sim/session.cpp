@@ -10,6 +10,8 @@
 #include <random>
 
 struct Session {
+    enum class Guest { Probe, Save, Cube };
+    const Guest guest;
     Vnds_session dut;
     Bytes ram = Bytes(0x435000), rom;
     static constexpr uint32_t grant = 0x30000000, slot = 0x200000;
@@ -27,9 +29,9 @@ struct Session {
     unsigned response = 0;
     static constexpr unsigned frame = 2*2130*263;
 
-    explicit Session(const std::string& path, bool probe) {
+    Session(const std::string& path, Guest program) : guest(program) {
         Image image(read_file(path, Image::max_size));
-        if (probe) store(image.ram, 0x430018, word(image.ram, 0x400004));
+        if (guest == Guest::Probe) store(image.ram, 0x430018, word(image.ram, 0x400004));
         check(!(image.rom.size() & 3), "diagnostic alignment");
         rom.resize(image.rom.size());
         dut.rtc_bcd = 0x24010101000000ull;
@@ -184,17 +186,18 @@ struct Session {
         samples += dut.sample_valid;
         if (dut.pixel_valid) {
             check(pixels%(256*192) == unsigned(dut.pixel_y*256+dut.pixel_x), "raster order");
-            if (cycles > frame)
+            if (guest == Guest::Save && cycles > frame)
                 check(dut.top_rgb == 0x3e0 && dut.bottom_rgb == 0x3e0, "guest did not verify save");
             ++pixels;
         }
     }
 
-    void run(bool probe) {
-        unsigned frames = probe ? 1 : 2;
+    void run() {
+        const unsigned frames = guest == Guest::Probe ? 1 : guest == Guest::Save ? 2 : 3;
         clocks = 0;
         while (cycles < frame*frames && clocks < 2*frame*frames) step();
-        std::cout << (probe ? "Probe" : "Save") << " AXI clocks=" << clocks
+        std::cout << (guest == Guest::Probe ? "Probe" : guest == Guest::Save ? "Save" : "Cube")
+                  << " AXI clocks=" << clocks
                   << " CPU enables=" << cycles << " pixels=" << pixels << " samples=" << samples
                   << " line reads=" << reads << " writes=" << writes << " card lines=" << card
                   << " save bytes=" << programmed << " firmware lines=" << firmware << "\n";
@@ -211,11 +214,11 @@ struct Session {
         for (int i = 0; i < 500 && !dut.window_idle; ++i) step();
         check(dut.window_idle && dut.drained && !beats && !responses, "stop did not drain");
         dut.grant_valid = 0;
-        if (probe) {
+        if (guest == Guest::Probe) {
             auto a = host(0x40010000,0,false), b = host(0x40010004,0,false);
             std::cout << "probe ARM9=0x" << std::hex << a << " ARM7=0x" << b << std::dec << "\n";
             check(a == 0x39534150 && b == 0x37534150 && card >= 16, "guest probe failure");
-        } else {
+        } else if (guest == Guest::Save) {
             for (unsigned y = 0; y < 192; ++y) for (unsigned x = 0; x < 512; x += 2)
                 check(word(hps,0xc00000+1600*y+2*x) == 0x07e007e0, "bad RGB565 guest pixels");
             check(programmed == 256, "incorrect number of save writes");
@@ -224,15 +227,41 @@ struct Session {
             for (unsigned i = 0; i < save.size(); ++i)
                 check(save[i] == (i >= 0x7f80 && i < 0x8080 ?
                       uint8_t(0x53 + 37*(i-0x7f80)) : 0xff), "wrong backup content");
+        } else {
+            check(host(0x40010000,0,false) == 3 && host(0x4001001c,0,false) == 0,
+                  "missing Cube guest commits or geometry loss");
+        }
+    }
+
+    // Compare the third committed FV56 slot with the direct machine's
+    // unscaled capture of the same guest. PPM stacks the panels vertically.
+    void check_cube(const std::string& path) const {
+        const std::string header = "P6\n256 384\n255\n";
+        const auto size = header.size() + 256*384*3;
+        const Bytes raw = read_file(path, size);
+        check(raw.size() == size && std::equal(header.begin(), header.end(), raw.begin()),
+              "expected a raw 256x384 machine capture");
+        for (unsigned y = 0; y < 192; ++y) for (unsigned x = 0; x < 512; ++x) {
+            const auto idx = header.size() + 3*((y + 192*(x/256))*256 + x%256);
+            const unsigned r = raw[idx]>>3, g = raw[idx+1]>>3, b = raw[idx+2]>>3;
+            const unsigned expected = (r<<11) | (g<<6) | ((g>>4)<<5) | b;
+            const auto addr = 0xa00000 + 2*slot + 1600*y + 2*x;
+            const unsigned actual = hps[addr] | (hps[addr+1]<<8);
+            check(actual == expected, "Cube FV56 pixel mismatch at " +
+                  std::to_string(x) + "," + std::to_string(y));
         }
     }
 };
 
 int main(int argc, char** argv) try {
-    check(argc == 3, "usage: Vnds_session probe.nds save.nds");
-    std::make_unique<Session>(argv[1], true)->run(true);
-    std::make_unique<Session>(argv[2], false)->run(false);
-    std::cout << "PASS host upload, AXI guest boot, IRQ, card DMA, EEPROM readback, FV56, PCM2 and drain\n";
+    check(argc == 5, "usage: Vnds_session probe.nds save.nds cube.nds cube.ppm");
+    std::make_unique<Session>(argv[1], Session::Guest::Probe)->run();
+    std::make_unique<Session>(argv[2], Session::Guest::Save)->run();
+    auto cube = std::make_unique<Session>(argv[3], Session::Guest::Cube);
+    cube->run();
+    cube->check_cube(argv[4]);
+    std::cout << "PASS host upload, AXI guest boot, IRQ, card DMA, EEPROM readback, "
+                 "98304 Cube pixels via FV56, PCM2 and drain\n";
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << "\n";
     return 1;

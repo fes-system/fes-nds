@@ -123,12 +123,12 @@ build/loader/Vnds_loader: $(RTL) $(ARM) sim/loader.cpp sim/image.h build/bootstr
 
 diagnostic: machine build/session/Vnds_session build/loader/Vnds_loader
 	build/loader/Vnds_loader build/probe.nds
-	build/session/Vnds_session build/probe.nds build/save.nds
+	$(SIM) build/cube.nds --cube --capture build/cube.ppm
+	build/session/Vnds_session build/probe.nds build/save.nds build/cube.nds build/cube.ppm
 	build/inspect build
 	python3 sim/save.py $(SIM) build/save.nds
 	$(SIM) build/probe.nds --probe --stalls --trace
 	$(SIM) build/clock.nds --clock --stalls
-	$(SIM) build/cube.nds --cube --capture build/cube.ppm
 	python3 sim/overload.py $(SIM) build/overload.nds
 	$(SIM) build/panels.nds --panels --capture build/panels.ppm
 	$(SIM) build/touch.nds --beacon --capture build/beacon.ppm

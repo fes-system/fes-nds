@@ -49,12 +49,15 @@ checks with a FES checkout selected as described in the [root README](../../../R
   panel placement, memory bounds, interrupted-frame discard and recovery.
 - [Loader](../../../cores/fes-nds/sim/loader.cpp) checks address ranges,
   interrupted commands and bank ownership through reset and stop.
-- [Session](../../../cores/fes-nds/sim/session.cpp) stages two original test
+- [Session](../../../cores/fes-nds/sim/session.cpp) stages three original test
   images through the host interface. The memory models insert waits,
   independent address and data acceptance and delayed responses. Probe
   must return both pass words. Save must publish two green panels, write
-  exactly two EEPROM pages and return those bytes after STOP. Both guests
-  must publish FV56 and PCM2 descriptors and drain both memory ports.
+  exactly two EEPROM pages and return those bytes after STOP. Cube must
+  rotate across three frames. Its third FV56 slot is compared pixel by
+  pixel against the direct simulator's third raw capture after RGB565
+  conversion and panel rearrangement. All three guests must publish FV56
+  and PCM2 descriptors and drain both memory ports.
 
 ## Quartus synthesis
 
