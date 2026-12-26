@@ -1,0 +1,25 @@
+name: DS standalone checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  simulation:
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    timeout-minutes: 10
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git make g++ verilator \
+            pkg-config libunicorn-dev binutils-arm-none-eabi yosys
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run peripheral and dual-program tests and check the synthesized memories
+        run: make -C cores/fes-nds test diagnostic synth

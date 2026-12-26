@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "bench.h"
+#include "fifo_random.h"
+#include <iostream>
+
+constexpr uint32_t STAT = 0x04000004, SYNC = 0x04000180, FIFO = 0x04000184,
+    SEND = 0x04000188, RECV = 0x04100000, IME = 0x04000208, IE = 0x04000210,
+    FLAGS = 0x04000214, POWER = 0x04000304;
+
+static void ipc(Bench& b) {
+    b.reset();
+    b.step({SYNC, 0x4a00, 2}, {SYNC, 0x4500, 3});
+    auto r = b.step({SYNC}, {SYNC});
+    check(r[0] == 0x4a05 && r[1] == 0x450a, "crossed sync nibbles");
+    b.step({SYNC, 0x6100, 2}, {SYNC, 0x6200, 2}, false);
+    check(b.step({SYNC}, {FLAGS})[0] == 0x4a05, "stalled write");
+    check(b.step({FLAGS}, {FLAGS}) == std::array<uint32_t, 2>{0,0}, "stalled sync");
+    b.step({SYNC, 0x6100, 2}, {SYNC, 0x6200, 2});
+    check(b.step({FLAGS}, {FLAGS}) == std::array<uint32_t, 2>{0x10000,0x10000},
+          "both sync flags pending while masked");
+    check(!b.dut.irq, "masked IRQ");
+    b.step({IE, 0x70000, 4}, {IE, 0x70000, 4});
+    b.step({IME, 1, 1}, {IME, 1, 1});
+    check(b.dut.irq == 3, "pending interrupts reach both processors");
+    b.step({FLAGS, ~0u, 3}, {FLAGS, ~0u, 4});
+    check(b.dut.irq == 1, "IF byte strobes");
+    b.step({FLAGS, ~0u, 15}, {SYNC, 0x2000, 2});
+    check(b.dut.irq == 1, "new event wins simultaneous IF clear");
+    b.step({FLAGS, ~0u, 15}, {FIFO, 0x8400, 2});
+    b.step({FIFO, 0x8004, 3});
+    check(b.step({FLAGS})[0] == 0x20000, "enable send-empty edge");
+    b.step({FLAGS, 0x20000, 4});
+    check(!b.step({FLAGS})[0], "no repeat interrupt while empty");
+    for (unsigned i = 0; i < 16; ++i) b.step({SEND, i + 1, 15});
+    check(b.dut.irq == 2, "receive interrupt");
+    b.step({SEND, 42, 15}, {FLAGS, 0x40000, 4});
+    r = b.step({FIFO}, {FIFO});
+    check(r[0] == 0xc106 && r[1] == 0x8601 && !b.dut.irq, "full, overflow and IRQ clear");
+    b.step({FIFO, 0xc000, 2}, {RECV}, false);
+    check(b.step({FIFO}, {RECV})[1] == 1, "stalled pop");
+    b.step({FIFO, 0xc000, 2});
+    check(b.step({FIFO})[0] == 0x8104, "error W1C preserves low byte");
+    for (unsigned i = 2; i <= 16; ++i) check(b.step({}, {RECV})[1] == i, "FIFO order");
+    check(b.dut.irq == 1, "last pop raises send-empty");
+    check(b.step({}, {RECV})[1] == 16, "empty returns last word");
+    check(b.step({}, {FIFO})[1] == 0xc501, "underflow");
+    b.step({FIFO, 8, 1});
+    check(!b.step({}, {RECV})[1], "sender flush clears history");
+    b.step({SEND, 3, 15});
+    b.reset();
+    check(b.step({FIFO}, {FIFO}) == std::array<uint32_t, 2>{0x101,0x101} && !b.dut.irq,
+          "reset in flight");
+}
+
+static void inputs(Bench& b) {
+    b.reset();
+    b.dut.keys = 0xfff;
+    b.dut.lid_closed = b.dut.pen_down = 1;
+    auto keys = b.step({0x04000130}, {0x04000130});
+    check(keys[0] == 0 && keys[1] == 0, "active-low buttons");
+    check(b.step({}, {0x04000134})[1] == 0xbc0000, "lid, pen and XY");
+    b.dut.keys = 0;
+    b.dut.lid_closed = b.dut.pen_down = 0;
+    b.step({}, {}, false);
+    check(b.step({}, {0x04000134})[1] == 0x7f0000, "released input");
+    auto flags = b.step({FLAGS}, {FLAGS});
+    check(flags[0] == 0 && flags[1] == 0x400000, "ARM7 lid-open edge");
+    b.step({}, {FLAGS, 0x400000, 4});
+    check(!b.step({}, {FLAGS})[1], "held-open lid");
+}
+
+static void raster(Bench& b) {
+    b.reset();
+    b.step({STAT, 0x06b8, 3}, {STAT, 0x0138, 3});  // compare 262 and 1
+    for (unsigned i = 1; i < Bench::frame; ++i) {
+        unsigned y = i / Bench::scanline, h = i % Bench::scanline;
+        if ((i % 119) == 0) {
+            b.step({}, {}, false);
+            check(!b.dut.pixel_valid, "pixel while paused");
+        }
+        auto r = b.step({STAT}, {STAT});
+        unsigned common = (y << 16) | (y >= 192 && y < 262);
+        check(r[0] == (common | 0x06b8 | ((y == 262) << 2) | ((h >= 1606) << 1)), "ARM9 raster");
+        check(r[1] == (common | 0x0138 | ((y == 1) << 2) | ((h >= 1613) << 1)), "ARM7 raster");
+        bool dot = y < 192 && h < 1536 && h % 6 == 5;
+        check(b.dut.pixel_valid == dot, "dot enable");
+        if (dot) check(b.dut.pixel_x == h/6 && b.dut.pixel_y == y &&
+                       b.dut.top_rgb == 0x7fff && b.dut.bottom_rgb == 0x7fff, "LCD off");
+    }
+    check(b.cycle == 0 && b.step({STAT})[0] == 0x06b8, "frame wrap");
+    check(b.step({FLAGS}, {FLAGS}) == std::array<uint32_t, 2>{7,7}, "display events");
+}
+
+static void video(Bench& b) {
+    b.reset();
+    b.step({POWER, 0x8203, 3});
+    b.step({0x04000240, 0x009c0081, 5});  // Mode 4 ignores the C offset bits.
+    // One asymmetric tile, two palette banks, every combination of flips.
+    for (unsigned side = 0; side < 2; ++side) {
+        uint32_t io = 0x04000000 + 0x1000*side;
+        uint32_t vram = 0x06000000 + 0x200000*side;
+        uint32_t pal = 0x05000000 + 0x400*side;
+        for (unsigned i = 0; i < 32; ++i)
+            b.step({pal + (i & ~1u)*2, (i + side*128) << ((i&1)*16), uint8_t(i&1 ? 12 : 3)});
+        for (unsigned y = 0; y < 8; ++y) {
+            uint32_t row = 0;
+            for (unsigned x = 0; x < 8; ++x) row |= ((x + 3*y) & 15) << (x*4);
+            b.step({vram + 4*y, row, 15});
+        }
+        for (unsigned i = 0; i < 1024; i += 2) {
+            uint32_t entry = ((i & 2) << 10) | ((i & 32) << 7);
+            b.step({vram + 0x800 + i*2, entry | ((entry | 0x400) << 16), 15});
+        }
+        b.step({io + 8, 0x100, 3});
+        b.step({io + 16, side ? 0x00fe00fd : 0x00030002, 15});
+        // A-only DISPCNT bits must not blank engine B.
+        b.step({io, side ? 0x3f4f0108u : 0x10100u, 15});
+        check(b.step({io})[0] == 0x10100, "engine-specific DISPCNT");
+    }
+    for (unsigned swap = 0; swap < 2; ++swap) {
+        if (swap) b.step({POWER, 0x0203, 3});
+        b.next_frame();
+        unsigned count = 0;
+        for (unsigned i = 0; i < Bench::frame; ++i) {
+            b.step();
+            if (!b.dut.pixel_valid) continue;
+            for (unsigned s = 0; s < 2; ++s) {
+                unsigned x = (count % 256 + (s ? 253 : 2)) & 255;
+                unsigned y = (count / 256 + (s ? 254 : 3)) & 255;
+                unsigned u = (x & 7) ^ (x & 8 ? 7 : 0);
+                unsigned v = (y & 7) ^ (x & 16 ? 7 : 0);
+                unsigned c = (u + 3*v) & 15;
+                unsigned expected = 128*s + c + ((c && (y & 8)) ? 16 : 0);
+                check((s == swap ? b.dut.top_rgb : b.dut.bottom_rgb) == expected, "text BG pixel");
+            }
+            ++count;
+        }
+        check(count == 256*192, "visible pixel count");
+    }
+}
+
+int main() try {
+    Bench b;
+    ipc(b);
+    random_fifo(b);
+    std::cout << "PASS IPC, IRQ and 10000 dual-port FIFO trials\n";
+    inputs(b);
+    raster(b);
+    video(b);
+    std::cout << "PASS 263-line LCD timing, both 256x192 panels and display swap\n";
+} catch (const std::exception& e) {
+    std::cerr << "FAIL " << e.what() << '\n';
+    return 1;
+}
