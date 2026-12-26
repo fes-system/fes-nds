@@ -3,7 +3,7 @@
 // are documented in loader.md. The host supplies a validated direct image.
 module nds_loader (
     input  logic clk, reset, axi_reset, ce, memory_ready,
-    input  logic host_read, host_write,
+    input  logic host_read, host_write, host_stop,
     input  logic [31:0] host_address, host_writedata,
     input  logic [3:0] host_byteenable,
     output logic host_waitrequest, host_readdatavalid, host_error,
@@ -34,7 +34,7 @@ module nds_loader (
     input  logic [255:0] axi_rdata,
     output logic axi_bready, axi_rready
 );
-    localparam logic [31:0] LOAD=32'h4c4f4144, RUN=32'h52554e21, STOP=32'h53544f50;
+    localparam logic [31:0] LOAD=32'h4c4f4144, RUN=32'h52554e21;
     localparam logic [2:0] IDLE=0, READ_ADDR=1, READ_DATA=2, WRITE=3, WRITE_RESP=4;
     logic [2:0] state;
     logic loading, firmware_present, guest_drained, guest_fault, save_erasing;
@@ -43,10 +43,12 @@ module nds_loader (
     logic [3:0] covered;
     logic [15:0] boot_bytes;
     wire active = state != IDLE;
-    wire request = host_read || host_write;
+    wire request = host_read || host_write || host_stop;
     wire control = !active && host_write && !host_read && &host_byteenable;
     wire command = control && host_address == 8;
-    wire stop = command && host_writedata == STOP;
+    // The host port presents exactly one request type. A running guest
+    // must lose its first enable on STOP, even if the reply needs to wait.
+    wire stop = !active && host_stop;
     wire hold = reset || axi_reset || !memory_ready;
     wire guest_reset = !running || stop || hold || guest_fault;
     assign drained = !active && guest_drained && !running;

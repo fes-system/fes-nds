@@ -74,7 +74,7 @@ module nds_session (
         .machine_held(!running), .machine_drained(drained && window_idle),
         .fault_port, .fault_no_grant, .fault_outside
     );
-    logic host_read, host_write, host_waitrequest, host_readdatavalid, host_error;
+    logic host_read, host_write, host_stop, host_waitrequest, host_readdatavalid, host_error;
     logic [31:0] host_address, host_writedata, host_readdata;
     logic [3:0] host_byteenable;
     logic [55:0] rtc_bcd;
@@ -86,7 +86,7 @@ module nds_session (
         .avs_read, .avs_write, .avs_burstcount, .avs_address, .avs_writedata,
         .avs_byteenable, .avs_waitrequest, .avs_readdatavalid, .avs_writeresponsevalid,
         .avs_response, .avs_readdata,
-        .host_read, .host_write, .host_address, .host_writedata, .host_byteenable,
+        .host_read, .host_write, .host_stop, .host_address, .host_writedata, .host_byteenable,
         .host_waitrequest, .host_readdatavalid, .host_error, .host_readdata,
         .rtc_bcd, .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
         .pause(user_pause), .drained, .window_idle, .grant_valid, .running,
@@ -120,7 +120,7 @@ module nds_session (
 
     nds_loader loader (
         .clk, .reset, .axi_reset, .ce, .memory_ready,
-        .host_read, .host_write, .host_address, .host_writedata, .host_byteenable,
+        .host_read, .host_write, .host_stop, .host_address, .host_writedata, .host_byteenable,
         .host_waitrequest, .host_readdatavalid, .host_error, .host_readdata,
         .running, .loaded, .rtc_bcd, .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
         .sample_valid, .left, .right, .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,

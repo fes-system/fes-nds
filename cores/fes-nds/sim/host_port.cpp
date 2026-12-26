@@ -41,7 +41,7 @@ struct Test {
     }
 
     void quiet() {
-        check(!d.host_read && !d.host_write,"unexpected loader request");
+        check(!d.host_read && !d.host_write && !d.host_stop,"unexpected loader request");
         check(!d.avs_writeresponsevalid && !d.avs_readdatavalid,"unexpected Avalon response");
     }
 
@@ -49,7 +49,7 @@ struct Test {
         d.reset=1;
         d.host_waitrequest=0;
         drive({0x20,Write,0x3fff});
-        check(d.avs_waitrequest && !d.host_read && !d.host_write,"request during reset");
+        check(d.avs_waitrequest && !d.host_read && !d.host_write && !d.host_stop,"request during reset");
         tick();
         quiet();
         d.reset=0;
@@ -72,7 +72,7 @@ struct Test {
     }
 
     uint32_t response(Op op, bool error) {
-        check(!d.host_read && !d.host_write,"loader access during reply");
+        check(!d.host_read && !d.host_write && !d.host_stop,"loader access during reply");
         check(d.avs_readdatavalid==(op!=Write) && d.avs_writeresponsevalid==(op==Write),
               "wrong Avalon response type");
         check(d.avs_response==(error ? 2 : 0),"wrong Avalon response code");
@@ -99,7 +99,9 @@ struct Test {
             d.eval();
             check(d.avs_waitrequest && !d.avs_writeresponsevalid && !d.avs_readdatavalid,
                   "premature response or second command accepted");
-            check(d.host_read==(r.op==Read) && d.host_write==(r.op==Write) &&
+            bool stop=r.op==Write && address==8 && r.lanes==15 && r.data==0x53544f50;
+            check(d.host_read==(r.op==Read) && d.host_write==(r.op==Write && !stop) &&
+                  d.host_stop==stop &&
                   d.host_address==address && d.host_byteenable==r.lanes &&
                   d.host_writedata==r.data,"incorrect or unstable loader command");
             tick();
@@ -134,6 +136,16 @@ struct Test {
         for (unsigned i=0; i<=0x14; i+=4)
             forward({i,Read},i,base,i,i==8);
         forward({8,Write,0x53544f50},8,base,40);
+        for (unsigned lanes=1; lanes<15; ++lanes)
+            forward({8,Write,0x53544f50,lanes},8,base,1,true);
+        for (unsigned bit=0; bit<32; ++bit)
+            forward({8,Write,0x53544f50u^(1u<<bit)},8,base,1,true);
+        forward({8,Read,0x53544f50},8,base,1,true);
+        forward({0x1c,Write,0x53544f50},base,base+4,2);
+        local({0x18,Write,base});
+        local({8,Both,0x53544f50},true);
+        local({8,Write,0x53544f50,15,false},true);
+        local({8,Write,0x53544f50,0},true);
         forward({0xc,Write,0x10000,7},0xc,base,2,true);
         forward({0x1c,Write,0x13572468,5},base,base+4,17);
         forward({0x1c,Read,0,10},base+4,base+8,0);
@@ -194,6 +206,11 @@ struct Test {
         check(d.rtc_bcd==0x25010203040506ull,"second RTC commit");
 
         for (bool stalled : {true,false}) {
+            d.host_waitrequest=stalled;
+            submit({8,Write,0x53544f50});
+            check(d.host_stop,"missing pre-reset stop");
+            tick();
+            reset();
             d.host_waitrequest=stalled;
             submit({0x1c,Read});
             check(d.host_read,"missing pre-reset loader request");

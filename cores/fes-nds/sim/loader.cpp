@@ -23,7 +23,7 @@ struct Test {
     unsigned writes=0, reads=0, guest_cycles=0, card_reads=0;
 
     Test() {
-        d.host_read=d.host_write=d.memory_ready=0;
+        d.host_read=d.host_write=d.host_stop=d.memory_ready=0;
         d.keys=d.pen_down=d.lid_closed=d.mic_sample=0;
         d.touch_x=d.touch_y=256;
         d.rtc_bcd=0x24010101000000ull;
@@ -38,7 +38,7 @@ struct Test {
 
     bool step(unsigned allow=all) {
         d.clk=0;
-        d.ce=(rng()&15)!=0;
+        d.ce=(rng()&15)!=0 || d.host_stop;
         d.axi_arready=bool(allow&AR);
         d.axi_awready=bool(allow&AW);
         d.axi_wready=bool(allow&W);
@@ -46,7 +46,8 @@ struct Test {
         d.axi_bvalid=aw && w && (allow&B);
         if (d.axi_rvalid) for (int i=0; i<8; ++i) d.axi_rdata[i]=bank[addr+4*i];
         d.eval();
-        bool accepted=(d.host_read || d.host_write) && !d.host_waitrequest;
+        bool accepted=(d.host_read || d.host_write || d.host_stop) && !d.host_waitrequest;
+        if (d.host_stop) check(!d.guest_ce,"guest enabled on STOP");
         if (d.guest_ce) {
             check(d.running && !d.memory_fault && !d.fault && !d.unmapped,"guest fault");
             ++guest_cycles;
@@ -89,13 +90,14 @@ struct Test {
 
     void request(uint32_t a, bool wr, uint32_t value=0, unsigned mask=15) {
         d.host_address=a; d.host_writedata=value; d.host_byteenable=mask;
-        d.host_write=wr; d.host_read=!wr;
+        d.host_stop=wr && a==8 && value==stop && mask==15;
+        d.host_write=wr && !d.host_stop; d.host_read=!wr;
     }
     uint32_t finish(bool error=false) {
         for (int i=0; i<256; ++i) {
             if (!step(rng()&all)) continue;
             check(bool(d.host_error)==error,"host response at "+std::to_string(d.host_address));
-            d.host_read=d.host_write=0;
+            d.host_read=d.host_write=d.host_stop=0;
             return d.host_readdata;
         }
         throw std::runtime_error("host stalled");

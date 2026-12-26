@@ -43,7 +43,8 @@ module nds_video_bg #(
 
     (* ramstyle = "MLAB" *) logic [15:0] row_cache [0:127];
     logic [15:0] cached;
-    wire preload = line_cycle >= 1920 && line_cycle < 2048;
+    // Cycles 1920..2047. Keep the low address bits out of the bank select.
+    wire preload = line_cycle[11:7] == 5'd15;
     wire [1:0] preload_layer = {1'b0, line_cycle[6]};
     wire [15:0] preload_cfg = cnt[preload_layer];
     wire [8:0] preload_y = vofs[preload_layer] + {1'b0,next_y} -
@@ -107,8 +108,15 @@ module nds_video_bg #(
     wire [19:0] xmask = (20'd1 << width_log) - 1'b1;
     wire [19:0] ymask = (20'd1 << height_log) - 1'b1;
     wire within_bounds = ~|(ax & ~xmask) && ~|(ay & ~ymask);
-    wire [9:0] u = text_bg ? {1'b0, tx} : ax[9:0] & xmask[9:0];
-    wire [9:0] v = text_bg ? {1'b0, ty} : ay[9:0] & ymask[9:0];
+    // nds_machine leaves at least one master edge between bus enables.
+    // The dot, mosaic and BG registers hold through that edge. Split the
+    // affine products from the tile/bitmap address and VRAM bank muxes
+    // there, without delaying the fetch or sampling VRAM data early.
+    logic [9:0] u, v;
+    always_ff @(posedge clk) begin
+        u <= text_bg ? {1'b0, tx} : ax[9:0] & xmask[9:0];
+        v <= text_bg ? {1'b0, ty} : ay[9:0] & ymask[9:0];
+    end
 
     logic [1:0] lane;
     wire [15:0] entry = layer < 2 ? cached : (lane[1] ? bg_data[31:16] : bg_data[15:0]);
@@ -127,7 +135,7 @@ module nds_video_bg #(
         if (preload)
             request = preload_addr;
         else if (layer >= 2 && !phase[0])
-            request = text_bg ? text_map(tx[8:3], ty[8:3], cfg[15:14], cfg[12:8])
+            request = text_bg ? text_map(u[8:3], v[8:3], cfg[15:14], cfg[12:8])
                               : {display[29:27],cfg[12:8],11'd0} + (map_pos << ext_bg);
         else if (bitmap)
             request = bitmap_base + (bitmap_pos << raw);

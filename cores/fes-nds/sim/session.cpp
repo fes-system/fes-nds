@@ -110,6 +110,7 @@ struct Session {
         stage(image);
         launch(2);
         for (int i = 0; i < 80; ++i) step();
+        access(8,0x53544f51,true,true); // one bit from STOP
         check(!cycles && access(0x2c,0,false) == 12, "host pause or grant status");
         if (guest == Guest::Panels) {
             access(0x24,0x81000100,true); // hold pen and A at startup
@@ -223,8 +224,12 @@ struct Session {
         }
         check(accepted, "Avalon request stalled");
         dut.avs_read = dut.avs_write = 0;
+        const auto before = cycles;
         for (int i = 0; i < 200 && !dut.avs_readdatavalid && !dut.avs_writeresponsevalid; ++i)
             step();
+        if (addr == 8 && write && data == 0x53544f50)
+            check(cycles == before && !dut.running && dut.drained,
+                  "STOP allowed another guest enable or replied before drain");
         check(dut.avs_readdatavalid == !write && dut.avs_writeresponsevalid == write &&
               dut.avs_response == (error ? 2 : 0), "Avalon response");
         return dut.avs_readdata;

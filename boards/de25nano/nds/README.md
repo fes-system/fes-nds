@@ -90,6 +90,10 @@ stores. To complete one word in multiple stores, set its address again.
 After the final address the cursor reads `80000000` and further data
 accesses fail until it is set again. The loader still enforces the valid
 memory ranges, card upload order and stopped-state restrictions.
+The host port decodes a full-word STOP write when it accepts the request.
+The loader sees a dedicated stop signal on the next edge and suppresses
+guest execution while outstanding memory transfers finish. A data store
+through the cursor with the same value remains a memory write.
 For example, set the cursor to `40010000` after stopping Probe. Two
 successive data reads must return `39534150` and `37534150`.
 
@@ -157,6 +161,12 @@ Inspect `output_files/nds_session.syn.rpt` for synthesis estimates. The
 and kit tests need the complete shell and board design.
 
 ## Internal placement and timing experiment
+
+The internal trial keeps the two ARM register files at the writeback
+boundary during retiming. In the first graphics trial the critical path
+crossed a bypassed register between multiply writeback and the next
+instruction's register select, shifter and PC adder. These two instance
+assignments are local to the DE25 trial.
 
 The optional `--internal-fit` argument adds a placement, routing and timing
 trial for the session alone. Yosys enumerates the RTL ports. Quartus assigns

@@ -12,8 +12,12 @@ The register and memory layout below belongs to this family.
 
 ## Host contract
 
-All signals use `clk`. Supply an aligned byte address on `host_address`,
-exactly one of `host_read` or `host_write`, and write data on
+All signals use `clk`. The Avalon [host port](../../boards/de25nano/nds/nds_host_port.sv)
+registers each accepted request as one of `host_read`, `host_write` or
+`host_stop`. Only a full-word STOP write to offset `08` produces
+`host_stop`. This lets the loader reset the machine and inhibit new AXI
+requests on the first request edge. The reply is still a write response.
+For reads and writes supply an aligned byte address on `host_address` and write data on
 `host_writedata`. Lane zero of `host_byteenable` selects the low byte.
 Hold the request unchanged until a rising edge with `host_waitrequest` low.
 A successful store has received its AXI write response at that edge.

@@ -112,6 +112,12 @@ set_global_assignment -name SDC_FILE user.sdc
             stage_source((core / path).resolve(), output, qsf, manifest)
         if args.internal_fit:
             qsf.writelines(virtual_pins(output))
+            # Keep multiply writeback on the input side of the register
+            # file. Retiming through it joined the full operand select,
+            # barrel shifter and PC adder onto the same critical path.
+            for cpu in range(2):
+                target = f"loader|guest|machine|cpu[{cpu}].processor|regs[*][*]"
+                qsf.write(f"set_instance_assignment -name ALLOW_REGISTER_RETIMING OFF -to {{{target}}}\n")
         # Quartus Pro appends these device defaults even in a read-only
         # synthesis run. Include them in the project identity up front.
         qsf.write('set_global_assignment -name PWRMGT_VOLTAGE_OUTPUT_FORMAT "LINEAR FORMAT"\n'
