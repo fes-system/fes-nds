@@ -5,6 +5,9 @@ module nds_audio_mixer (
     input  logic clk, reset, ce,
     input  logic [9:0] cycle,
     input  logic [15:0][15:0] samples,
+    input  logic [3:0] source_id,
+    input  logic [1:0] addition, even_enabled,
+    output logic [1:0][15:0] mixed, direct,
     input  logic [6:0] volume, pan,
     input  logic [1:0] divider,
     input  logic [6:0] master_volume,
@@ -16,6 +19,12 @@ module nds_audio_mixer (
 );
     function automatic signed [8:0] gain(input logic [6:0] v);
         gain = &v ? 9'sd128 : $signed({2'd0, v});
+    endfunction
+
+    function automatic signed [15:0] capture_level(input logic signed [27:0] value);
+        if (value > 28'sd8388607) capture_level = 16'h7fff;
+        else if (value < -28'sd8388608) capture_level = 16'h8000;
+        else capture_level = value[23:8];
     endfunction
     function automatic signed [27:0] route(
         input logic [1:0] select_source,
@@ -39,39 +48,63 @@ module nds_audio_mixer (
     endfunction
 
     logic [15:0][15:0] snapshot;
-    wire signed [19:0] divided = $signed({snapshot[cycle[3:0]], 4'b0}) >>>
+    wire signed [19:0] divided = $signed({snapshot[source_id], 4'b0}) >>>
                                 (divider == 3 ? 3'd4 : {1'b0, divider});
-    logic signed [26:0] amplitude;
+    logic signed [26:0] amplitude, partner;
     logic signed [8:0] balance;
     wire signed [8:0] left_balance = 9'sd128 - balance;
-    logic signed [33:0] panned_l, panned_r;
+    logic signed [34:0] panned_l, panned_r;
     wire signed [27:0] voice_l = 28'(panned_l >>> 10);
     wire signed [27:0] voice_r = 28'(panned_r >>> 10);
     logic signed [27:0] sum_l, sum_r, ch1_l, ch1_r, ch3_l, ch3_r;
     logic signed [35:0] scaled_l, scaled_r;
-    wire [3:0] voice = cycle[3:0] - 4'd2;
-    wire exclude_voice = (voice == 1 && routing[12]) || (voice == 3 && routing[13]);
+    logic [3:0] pan_voice, voice;
+    logic [1:0][15:0] direct_next;
+    wire paired = pan_voice == 0 || pan_voice == 2;
+    wire pair_id = pan_voice[1];
+    wire signed [27:0] combined = amplitude + partner;
+    wire combine = paired && addition[pair_id] && even_enabled[pair_id] &&
+                   !(pair_id ? routing[13] : routing[12]);
+    wire signed [27:0] pan_input = combine ? combined : $signed({amplitude[26], amplitude});
+    wire exclude_voice = (voice == 1 && (routing[12] || addition[0])) ||
+                         (voice == 3 && (routing[13] || addition[1]));
+    wire [4:0] phase = cycle[4:0];
 
     always_ff @(posedge clk) begin
         sample_valid <= 0;
         if (reset) begin
             left <= 0;
             right <= 0;
+            mixed <= 0;
+            direct <= 0;
         end else if (ce) begin
-            if (cycle == 991) begin
+            // Capture timers can be faster than the host DAC. Refresh both
+            // sources together every 32 clocks without extra multipliers.
+            if (phase == 31) begin
                 snapshot <= samples;
                 sum_l <= 0;
                 sum_r <= 0;
             end
-            if (cycle >= 992 && cycle <= 1007) begin
+            if (phase < 16) begin
+                pan_voice <= source_id;
                 amplitude <= divided * gain(volume);
                 balance <= gain(pan);
             end
-            if (cycle >= 993 && cycle <= 1008) begin
-                panned_l <= amplitude * left_balance;
-                panned_r <= amplitude * balance;
+            if (phase >= 1 && phase <= 16) begin
+                voice <= pan_voice;
+                partner <= amplitude;
+                panned_l <= pan_input * left_balance;
+                panned_r <= pan_input * balance;
+                if (paired) begin
+                    // Hardware quirks apply only at the direct capture tap.
+                    // Addition wraps and a negative pair without addition
+                    // yields the most negative possible sample.
+                    if (addition[pair_id]) direct_next[pair_id] <= combined[26:11];
+                    else if (amplitude[26] && partner[26]) direct_next[pair_id] <= 16'h8000;
+                    else direct_next[pair_id] <= amplitude[26:11];
+                end
             end
-            if (cycle >= 994 && cycle <= 1009) begin
+            if (phase >= 2 && phase <= 17) begin
                 if (!exclude_voice) begin
                     sum_l <= sum_l + voice_l;
                     sum_r <= sum_r + voice_r;
@@ -85,7 +118,10 @@ module nds_audio_mixer (
                     ch3_r <= voice_r;
                 end
             end
-            if (cycle == 1010) begin
+            if (phase == 18 && cycle >= 32) begin
+                mixed[0] <= capture_level(sum_l);
+                mixed[1] <= capture_level(sum_r);
+                direct <= direct_next;
                 scaled_l <= route(routing[9:8], sum_l, ch1_l, ch3_l) * gain(master_volume);
                 scaled_r <= route(routing[11:10], sum_r, ch1_r, ch3_r) * gain(master_volume);
             end

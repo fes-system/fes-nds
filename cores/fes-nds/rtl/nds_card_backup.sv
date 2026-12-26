@@ -15,16 +15,23 @@ module nds_card_backup (
     input  logic [7:0] save_rdata
 );
     typedef enum logic [3:0] {COMMAND, UPPER, HIGH, LOW, DUMMY, TRANSFER, STATUS,
-                              SET_STATUS, IGNORE} phase_t;
+                              SET_STATUS, COMMIT, IGNORE} phase_t;
     phase_t phase;
     logic [9:0] ticks;
     logic [7:0] data, opcode;
-    logic hold, wel, writing, programmed;
+    logic hold, wel, writing, programmed, has_payload, release_cs, inhibit, srwd;
     logic [1:0] protect;
     logic [19:0] address, mask;
     logic [7:0] page;
     logic [15:0] erase_left;
     logic erasing;
+    // Keep byte writes on the streaming backend. At deselection, model the
+    // internal page-program / status-write interval as 8192 system cycles
+    // (~244 us) for all chips. Erase stays busy until its last byte commits.
+    // This approximates the polling interval across chip variants.
+    localparam logic [13:0] WRITE_TICKS = 14'd8192;
+    logic [13:0] write_left;
+    wire wip = erasing || write_left != 0;
     wire flash = save_kind >= 3;
     wire tiny = save_kind == 1;
     always_comb begin
@@ -63,34 +70,70 @@ module nds_card_backup (
             programmed <= 0;
             erasing <= 0;
             erase_left <= 0;
+            write_left <= 0;
+            has_payload <= 0;
+            release_cs <= 0;
+            inhibit <= 0;
+            srwd <= 0;
         end else if (ce) begin
+            if (write_left != 0) write_left <= write_left - 1'b1;
             // Erase advances independently of the serial status poll.
             if (erasing && save_ready) begin
                 erase_left <= erase_left - 1'b1;
                 address <= address + 1'b1;
                 if (erase_left == 0) erasing <= 0;
             end
+            if (!enabled) hold <= 0;
             if (!busy) begin
-                if (!enabled) begin
-                    if (phase == TRANSFER && writing) wel <= 0;
+                // A clear HOLD bit applies to the *next* byte. A completed
+                // non-held byte or disabling AUXSPI ends the transaction.
+                // Wait for any outstanding backend beat before committing.
+                if (release_cs || !enabled) begin
+                    if (phase == COMMIT) begin
+                        case (opcode)
+                            8'h06,8'h04: wel <= opcode == 8'h06;
+                            8'h01: if (wel) begin
+                                protect <= data[3:2];
+                                srwd <= data[7] && !flash && !tiny;
+                                wel <= 0;
+                                write_left <= WRITE_TICKS;
+                            end
+                            default: if (erase_command && wel) begin
+                                wel <= 0;
+                                if (!blocked) begin
+                                    erasing <= 1;
+                                    erase_left <= opcode == 8'hdb ? 16'h00ff :
+                                                  opcode == 8'h20 ? 16'h0fff : 16'hffff;
+                                end
+                            end
+                        endcase
+                    end else if (phase == TRANSFER && writing && has_payload && wel) begin
+                        wel <= 0;
+                        if (!blocked) write_left <= WRITE_TICKS;
+                    end
                     phase <= COMMAND;
-                end else if (start) begin
+                    release_cs <= 0;
+                end
+                if (enabled && start) begin
                     ticks <= 10'd64 << rate;
                     data <= tx;
                     hold <= hold_cs;
                     programmed <= 0;
+                    inhibit <= wip;
                 end
             end else if (ticks > 1) ticks <= ticks - 1'b1;
             else if (erasing || !save_valid || save_ready) begin
                 ticks <= 0;
+                release_cs <= !hold || !enabled;
                 rx <= 8'hff;
                 case (phase)
                     COMMAND: begin
                         opcode <= data;
+                        has_payload <= 0;
                         phase <= IGNORE;
                         if (data == 5) phase <= STATUS;
-                        else if (!erasing) case (data)
-                            8'h06,8'h04: wel <= data == 8'h06;
+                        else if (!inhibit && !wip) case (data)
+                            8'h06,8'h04: phase <= COMMIT;
                             8'h01: phase <= SET_STATUS;
                             8'h03,8'h02,8'h0b,8'h0a,8'hdb,8'hd8,8'h20: begin
                                 if (data == 2 || data == 3 || flash ||
@@ -103,11 +146,9 @@ module nds_card_backup (
                             default: ;
                         endcase
                     end
-                    STATUS: rx <= {{4{tiny}},protect,wel,erasing};
-                    SET_STATUS: if (wel) begin
-                        protect <= data[3:2];
-                        wel <= 0;
-                    end
+                    STATUS: rx <= {tiny || srwd, {3{tiny}}, protect, wel, wip};
+                    SET_STATUS: phase <= COMMIT;
+                    COMMIT: phase <= IGNORE; // extra bytes on a fixed-length command
                     UPPER: begin
                         address[19:16] <= data[3:0];
                         phase <= HIGH;
@@ -118,16 +159,10 @@ module nds_card_backup (
                     end
                     LOW: begin
                         if (erase_command) begin
-                            if (wel && !blocked) begin
-                                erasing <= 1;
-                                erase_left <= opcode == 8'hdb ? 16'h00ff :
-                                              opcode == 8'h20 ? 16'h0fff : 16'hffff;
-                                address[7:0] <= 0;
-                                if (opcode != 8'hdb) address[11:8] <= 0;
-                                if (opcode == 8'hd8) address[15:12] <= 0;
-                            end
-                            wel <= 0;
-                            phase <= IGNORE;
+                            address[7:0] <= 0;
+                            if (opcode != 8'hdb) address[11:8] <= 0;
+                            if (opcode == 8'hd8) address[15:12] <= 0;
+                            phase <= COMMIT;
                         end else begin
                             address[7:0] <= data;
                             phase <= flash && opcode == 11 ? DUMMY : TRANSFER;
@@ -140,9 +175,10 @@ module nds_card_backup (
                             data <= data & save_rdata;
                             programmed <= 1;
                             ticks <= 1;
+                            release_cs <= 0;
                         end else begin
+                            has_payload <= 1;
                             address[7:0] <= (address[7:0] & ~page) | ((address[7:0] + 1'b1) & page);
-                            if (!hold) wel <= 0;
                         end
                     end else begin
                         rx <= save_rdata;
@@ -150,8 +186,6 @@ module nds_card_backup (
                     end
                     default: ;
                 endcase
-                if (!hold && !(phase == TRANSFER && writing && wel && !blocked && program_read))
-                    phase <= COMMAND;
             end
         end
     end

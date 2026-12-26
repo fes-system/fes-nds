@@ -3,6 +3,7 @@
 // the destination accepts the write. Register copies survive a transfer.
 module nds_dma #(parameter bit ARM7 = 0) (
     input logic clk, reset, ce, vblank, hblank, card, gx_request,
+    input logic display_req, display_first, line_start, wifi_irq,
     input logic sel,
     input logic [31:0] addr, wdata,
     input logic [3:0] wstrb,
@@ -46,7 +47,9 @@ module nds_dma #(parameter bit ARM7 = 0) (
     always_comb begin
         rdata = 0;
         for (int i = 0; i < 4; i++) begin
-            if (addr == 32'h040000b8 + 12*i) rdata = control[i] & 32'hffff0000;
+            if (addr == 32'h040000b0 + 12*i) rdata = source[i];
+            if (addr == 32'h040000b4 + 12*i) rdata = dest[i];
+            if (addr == 32'h040000b8 + 12*i) rdata = control[i];
             if (!ARM7 && addr == 32'h040000e0 + 4*i) rdata = fill[i];
         end
     end
@@ -87,7 +90,21 @@ module nds_dma #(parameter bit ARM7 = 0) (
         wire [21:0] length = next_ctrl[21:0] & (LIMIT-1);
         wire [2:0] timing = ARM7 ? {1'b0,control[i][29:28]} : control[i][29:27];
         wire geometry = !ARM7 && timing == 7;
+        // The display FIFO takes one programmed burst (normally four
+        // words, fixed destination and repeat) per group of eight pixels.
+        // A newly enabled channel must wait until the following frame.
+        logic displaying;
+        always_ff @(posedge clk) begin
+            if (reset) displaying <= 0;
+            else if (ce) begin
+                if (vblank || !control[i][31] || timing != 4) displaying <= 0;
+                else if (display_first) displaying <= 1;
+            end
+        end
         wire trigger_start = (geometry && gx_request) ||
+                             (!ARM7 && timing == 3 && line_start) ||
+                             (!ARM7 && timing == 4 && display_req && (display_first || displaying)) ||
+                             (ARM7 && (i == 0 || i == 2) && timing == 3 && wifi_irq) ||
                              (timing == 1 && vblank) || (!ARM7 && timing == 2 && hblank) ||
                              ((ARM7 ? timing == 2 : timing == 5) && card);
         wire complete = busy && channel == i && writing && ack;
@@ -118,6 +135,11 @@ module nds_dma #(parameter bit ARM7 = 0) (
                         remaining[i] <= length == 0 ? LIMIT : length;
                         pending[i] <= next_ctrl[29:27] == 0;
                     end
+                end else if (displaying && vblank) begin
+                    // Repeat spans the groups of one framebuffer. Only
+                    // disarm a channel that actually started this frame.
+                    control[i][31] <= 0;
+                    pending[i] <= 0;
                 end else if (complete) begin
                     src[i] <= advance(src[i], control[i][24:23], word_size) & SRC_MASK;
                     dst[i] <= advance(dst[i], control[i][22:21], word_size) & DST_MASK;

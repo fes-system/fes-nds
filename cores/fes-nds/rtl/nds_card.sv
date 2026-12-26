@@ -149,6 +149,12 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
     end
 
     for (genvar i = 0; i < 2; i++) begin : port
+        // Empty GBA slot. The selected CPU sees the multiplexed halfword
+        // address on ROM reads and pull-ups on SRAM. Model the slow-bus
+        // residue deterministically. The other CPU reads zero.
+        wire [15:0] residue = timing[i][3:2] == 3 ? 16'hffff :
+                              timing[i][3:2] == 0 ? 16'hfe08 : 16'h0000;
+        wire [15:0] halfword = addr[i][16:1] | residue;
         always_comb begin
             hit[i] = valid[i] && !reset;
             rdata[i] = 0;
@@ -171,7 +177,13 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
                 CMD0: if (owner == i) rdata[i] = command_lo;
                 CMD1: if (owner == i) rdata[i] = command_hi;
                 DATA: if (owner == i && drq) rdata[i] = word_data;
-                default: hit[i] = 0;
+                default: begin
+                    if (addr[i][31:25] == 7'h04) begin
+                        if (shared[7] == i) rdata[i] = {halfword | 16'd1, halfword};
+                    end else if (addr[i][31:24] == 8'h0a) begin
+                        if (shared[7] == i) rdata[i] = '1;
+                    end else hit[i] = 0;
+                end
             endcase
         end
     end

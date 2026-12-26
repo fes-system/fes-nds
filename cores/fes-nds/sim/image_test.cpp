@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "storage.h"
+#include "input.h"
 #include <iostream>
 
 static void rejected(Bytes rom) {
@@ -12,6 +13,15 @@ static void rejected(Bytes rom) {
 }
 
 int main() try {
+    Input tap("21,1a,255,191"), up("22,0");
+    check(tap.pen && tap.frame == 21 && tap.mask == 26 && tap.x == 255 && tap.y == 191 &&
+          up.frame == 22 && !up.pen && !up.mask, "scripted input");
+    for (auto line : {"0,1", "3,4000", "2,0,1", "2,0,256,1", "3,0,1,192", "2,1,", "1z,2"}) {
+        bool rejected_input = false;
+        try { Input invalid(line); }
+        catch (const std::runtime_error&) { rejected_input = true; }
+        check(rejected_input, "bad input accepted");
+    }
     Bytes rom(0x210);
     store(rom, 0x20, 0x200);
     store(rom, 0x24, 0x02000000);
@@ -24,6 +34,14 @@ int main() try {
     store(rom, 0x200, 0x12345678);
     store(rom, 0x208, 0x87654321);
     store(rom, 0x20c, 0x11112222);
+    Bytes header(rom.begin(), rom.begin()+512);
+    Image::validate_header(header, rom.size());
+    for (size_t size : {rom.size()-1, Image::max_size+1}) {
+        bool bad = false;
+        try { Image::validate_header(header, size); }
+        catch (const std::runtime_error&) { bad = true; }
+        check(bad, "wrong library image size accepted");
+    }
     Image valid(rom);
     check(word(valid.ram, 0) == 0x12345678, "ARM9 segment");
     check(word(valid.ram, 0x417ffc) == 0x87654321, "ARM7 shared WRAM");

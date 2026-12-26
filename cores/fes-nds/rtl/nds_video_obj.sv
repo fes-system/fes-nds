@@ -8,6 +8,8 @@ module nds_video_obj #(
     input  logic [11:0] line_cycle,
     input  logic [8:0] line,
     input  logic [7:0] dot,
+    input  logic [3:0] next_my,
+    input  logic block_start, latch_dot,
     input  logic [31:0] display,
     input  logic powered, oam, write,
     input  logic [9:2] addr,
@@ -28,7 +30,8 @@ module nds_video_obj #(
     logic [3:0][15:0] matrix;
     wire [6:0] fetch_number = state == MATRIX ? {attr[29:25], matrix_step[1:0]} : number;
     wire [7:0] next_y = line == 262 ? 8'd0 : line[7:0] + 8'd1;
-    wire [7:0] row = next_y - fetched[7:0];
+    wire [7:0] sample_y = fetched[12] ? next_y - {4'd0,next_my} : next_y;
+    wire [7:0] row = sample_y - fetched[7:0];
     wire affine = attr[8];
     wire bitmap = attr[11:10] == 3;
     wire eight = attr[13];
@@ -148,7 +151,7 @@ module nds_video_obj #(
     end
 
     // Pipeline sprite metadata alongside the synchronous texel read.
-    logic draw_q, eight_q;
+    logic draw_q, eight_q, mosaic_q;
     logic [1:0] type_q, prio_q;
     logic [3:0] bank_q;
     logic [2:0] lane_q;
@@ -162,6 +165,7 @@ module nds_video_obj #(
             bank_q <= attr[47:44];
             lane_q <= {request[1:0],x[0]};
             eight_q <= eight;
+            mosaic_q <= attr[12];
             dest_q <= dest[7:0];
         end
     end
@@ -171,27 +175,43 @@ module nds_video_obj #(
     wire opaque = type_q == 3 ? raw[15] && |bank_q : (eight_q ? |idx : |idx[3:0]);
     wire build = line != 262 && !line[0];
     wire [7:0] scan_x = line_cycle >= 2124 ? 8'd0 : dot + 8'd1;
-    logic [1:0][25:0] prior;
-    logic [25:0] updated;
+    logic [1:0][27:0] prior;
+    logic [27:0] updated;
     always_comb begin
         updated = prior[build];
-        if (type_q == 2) updated[25] = 1;
-        else if (!updated[24] || prio_q < updated[23:22])
-            updated[24:0] = {1'b1, prio_q, type_q == 1, type_q == 3, bank_q, eight_q,
+        // Transparent samples still carry mosaic and priority in holes.
+        if (type_q == 2) begin
+            if (!updated[25]) {updated[27],updated[25]} = {mosaic_q,opaque};
+        end else if (!updated[24] || (opaque && prio_q < updated[23:22])) begin
+            updated[26] = mosaic_q;
+            updated[24:0] = {opaque, prio_q, type_q == 1, type_q == 3, bank_q, eight_q,
                              type_q == 3 ? raw[14:0] : {7'd0,idx}};
+        end
     end
     for (genvar n = 0; n < 2; n++) begin : g_line
-        logic [25:0] pixels [0:255];
+        logic [27:0] pixels [0:255];
         always_ff @(posedge clk) begin
             if (ce) begin
                 prior[n] <= pixels[build == n && line_cycle < 2124 ? dest[7:0] : scan_x];
                 if (build == n && line_cycle < 256)
                     pixels[line_cycle[7:0]] <= 0;
-                else if (build == n && draw_q && opaque)
+                else if (build == n && draw_q)
                     pixels[dest_q] <= updated;
             end
         end
     end
-    assign pixel = prior[line_cycle >= 2124 ? build : !build];
+    // Horizontal mosaic acts on the resolved OBJ scanline. A non-mosaic
+    // pixel or higher-priority sprite breaks the current horizontal run.
+    wire [27:0] current = prior[line_cycle >= 2124 ? build : !build];
+    logic [27:0] held;
+    wire replace_color = block_start || !current[26] || !held[26] ||
+                         current[23:22] < held[23:22];
+    wire replace_window = block_start || !current[27] || !held[27];
+    assign pixel[24:0] = replace_color ? current[24:0] : held[24:0];
+    assign pixel[25] = replace_window ? current[25] : held[25];
+    always_ff @(posedge clk) begin
+        if (reset) held <= 0;
+        else if (ce && latch_dot) held <= {current[27:26],pixel};
+    end
     wire unused = &{1'b0,display,attr,rise[0],rot_x[7:0],rot_y[7:0]};
 endmodule

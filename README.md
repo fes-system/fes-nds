@@ -15,11 +15,13 @@ slower than real time. There is no FPGA package or qualified game list yet.
 
 These are unscaled captures from original test programs. The [fourth program](cores/fes-nds/diagnostic/probe.md)
 tests both IRQ stacks, sleep, timers, TCM, card transfers, DMA and IPC.
+A [fifth program](cores/fes-nds/diagnostic/save.md) boots twice to check that
+a save made through ARM7 serial I/O survives a process restart.
 
 ## Run locally
 
 Install the tools on Debian 13. Point `FES_ROOT` at a FES checkout containing
-the [shared processor](https://github.com/fes-system/fes/tree/1338a23e4b88e21b76cc8f1ad7959a2e0a6f0b08/sources/misteross/cores/fes-common/rtl/arm).
+the [shared processor](https://github.com/fes-system/fes/tree/4c6e5119cf4ae74e873cbb19bebdf23749af3ab9/sources/misteross/cores/fes-common/rtl/arm).
 For a standalone build, the following commands fetch the revision used by CI
 from the repository root.
 
@@ -30,7 +32,7 @@ mkdir -p build
 printf 'owner: fes-nds local build\npurpose: shared CPU dependency\nwhen: after simulation\n' > build/OWNER
 git init "$FES_ROOT"
 git -C "$FES_ROOT" sparse-checkout set sources/misteross/cores/fes-common/rtl/arm
-git -C "$FES_ROOT" fetch --filter=blob:none --depth=1 https://github.com/fes-system/fes 1338a23e4b88e21b76cc8f1ad7959a2e0a6f0b08
+git -C "$FES_ROOT" fetch --filter=blob:none --depth=1 https://github.com/fes-system/fes 4c6e5119cf4ae74e873cbb19bebdf23749af3ab9
 git -C "$FES_ROOT" checkout --detach FETCH_HEAD
 cd cores/fes-nds
 make machine
@@ -48,6 +50,7 @@ mouse through a simulated frame. A short tap can fall between input polls.
 | L / R | Q / W |
 | Select / Start | Backspace / Return |
 | Pen | Left mouse button on the lower panel |
+| Simulated microphone blow | Hold M |
 | Close lid / quit | Hold L / press Escape |
 
 ## Headless checks
@@ -60,14 +63,40 @@ build/machine/Vnds_machine build/cube.nds --frames 3 --capture build/sample.ppm
 ```
 
 - `test` lints the complete machine and checks the loader, peripherals, memory arbitration, audio, video, backup devices and offline Wi-Fi registers.
-- `diagnostic` builds four images and checks guest results on both CPUs. It writes the three raw 256 × 384 PPM captures under `build/`.
+- `diagnostic` builds five images and checks guest results on both CPUs. It writes the three raw 256 × 384 PPM captures under `build/`.
 - `synth` runs generic Yosys hierarchy, memory and structural checks. Technology mapping, placement, timing, sealing and board testing remain open.
+
+## Scripted controls
+
+For repeatable headless input, supply `--frames N` and one or more
+`--at FRAME,HEXKEYS[,X,Y]` arguments in increasing frame order. Frames
+start at 1. Each argument replaces the entire state until the next change.
+Decimal X and Y press the pen on the lower panel. Omitting them lifts it.
+For example, the following run presses Beacon’s first target on frame 2,
+releases it on frame 4 and holds B to reset the score on frame 7.
+
+```sh
+build/machine/Vnds_machine build/touch.nds --frames 8 --at 2,0,64,64 --at 4,0 --at 7,2
+```
+
+The hexadecimal mask uses bits 0 through 13 for A, B, Select, Start, Right,
+Left, Up, Down, R, L, X, Y, lid closed and simulated blowing, respectively.
+The diagnostic compares the raw result of a scripted pen press with the
+guest game test.
 
 ## Private software tests
 
+After `make machine`, run `build/inspect "/path/to/library"` for a read-only
+check of the `.nds` files in one directory. The tool reads the first 512
+bytes of each file and checks the same address, length, overlap and entry
+rules as the loader. It reports aggregate counts without listing titles.
+An accepted layout says nothing about the program's ability to run.
+
 The runner takes a local image as its first argument. The default headless
 run lasts two frames. Use `--frames N` to change it, `--stalls` for deterministic
-memory waits and `--trace` to count I/O reads and writes by address. A zero
+memory waits and `--trace` to count I/O reads and writes by address. The
+trace also reports ROM words, save bytes, nonzero audio samples and the
+number of distinct colours on each raw panel for every frame. A zero
 exit status means the run ended without a detected CPU fault. A stalled or
 blank program can still exit successfully.
 

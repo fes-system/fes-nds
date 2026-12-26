@@ -32,6 +32,42 @@ _start:
     cmp r2, r10
     bne fail9
 
+    @ Start a main RAM fill from ITCM and increment a DTCM counter.
+    @ The bench observes actual overlap on the PC and memory pins.
+    adr r0, local_code
+    mov r1, #0x100
+    mov r2, #6
+copy_local:
+    ldr r3, [r0], #4
+    str r3, [r1], #4
+    subs r2, #1
+    bne copy_local
+    ldr r0, =0x02010000
+    str r0, [r8, #0xbc]
+    ldr r0, =0x02012000
+    str r0, [r8, #0xc0]
+    ldr r0, =0x85000080           @ DMA1 fixed source, 128 words
+    mov r1, #0x03000000
+    mov r3, #0x100
+    adr r11, local_return
+    bx r3
+local_code:
+    str r0, [r8, #0xc4]
+increment:
+    add r2, #1
+    str r2, [r1, #4]
+    cmp r2, #32
+    bne increment
+    bx r11
+local_return:
+    ldr r0, [r1, #4]
+    cmp r0, #32
+    bne fail9
+    ldr r1, =0x02012000
+    ldr r0, [r1, #508]
+    cmp r0, #1
+    bne fail9
+
     mov r12, #2
     str r12, [r4]
     mov r0, #0x8000

@@ -7,7 +7,7 @@ module nds_io (
     input logic [7:0] firmware_data,
     output logic [17:0] firmware_addr,
     input  logic clk, reset, ce,
-    input  logic [1:0] valid,
+    input  logic [1:0] valid, swap_read,
     input  logic [1:0][31:0] addr, wdata,
     input  logic [1:0][3:0] wstrb,
     output logic [1:0][31:0] rdata,
@@ -15,7 +15,9 @@ module nds_io (
     input  logic [1:0][31:0] external_events,
     output logic [1:0] wramcnt,
     output logic vblank_start, hblank_start, gx_request,
+    output logic display_req, display_first, line_start,
     input  logic [11:0] touch_x, touch_y,
+    input  logic signed [11:0] mic_sample,
 
     input  logic [11:0] keys, // active high, KEYINPUT[9:0], X, Y
     input  logic pen_down, lid_closed,
@@ -45,12 +47,13 @@ module nds_io (
         .dispstat, .events(lcd_events), .line_cycle, .line
     );
     assign hblank_start = line < 192 && line_cycle == 1605;
+    assign line_start = line_cycle == 2129 && (line == 262 || line < 191);
     assign vblank_start = line == 191 && line_cycle == 2129;
 
     nds_aux aux (
         .firmware_present, .firmware_data, .firmware_addr,
         .clk, .reset, .ce, .valid(request), .addr, .wdata, .wstrb,
-        .keys, .pen_down, .touch_x, .touch_y,
+        .keys, .pen_down, .touch_x, .touch_y, .mic_sample,
         .hit(aux_hit), .rdata(aux_data), .events(aux_events)
     );
 
@@ -71,7 +74,7 @@ module nds_io (
             round_robin <= 0;
             wramcnt <= 3;
         end else if (ce && |video_req) begin
-            video_locked <= video_hit && !video_ready;
+            video_locked <= video_hit && (!video_ready || swap_read[chosen]);
             video_owner <= chosen;
             if (video_ready || !video_hit) round_robin <= !chosen;
             if (!chosen && addr[0] == 32'h04000244 && wstrb[0][3])
@@ -82,7 +85,7 @@ module nds_io (
         .clk, .reset, .ce, .line_cycle, .line,
         .valid(|video_req), .arm7(chosen), .addr(addr[chosen]),
         .wdata(wdata[chosen]), .wstrb(wstrb[chosen]),
-        .gx_irq, .gx_request, .hit(video_hit), .ready(video_ready), .rdata(video_data),
+        .gx_irq, .gx_request, .display_req, .display_first, .hit(video_hit), .ready(video_ready), .rdata(video_data),
         .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb
     );
     nds_ipc ipc (

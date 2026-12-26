@@ -7,6 +7,11 @@
 _start:
 .ifdef ARM9
     .cpu arm946e-s
+    @ Direct-start software expects LCDs to be powered before it enables layers.
+    ldr r0, =0x04000304
+    ldr r1, =0x820f
+    strh r1, [r0]
+    mov r1, #0
     ldr r0, =0x0300000a
     mcr p15, 0, r0, c9, c1, 0
     mov r0, #0x20

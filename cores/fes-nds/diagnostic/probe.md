@@ -12,6 +12,10 @@ either processor, copy the **second ARM7 instruction** (`bx r10`, encoded
 as `0xe12fff1a`) from backing offset `0x400004` to `0x430018`. This places
 the guest's own branch at ARM7 vector `0x18`. ARM9 installs its own low
 vector through ITCM and checks a mirror and a separate DTCM word.
+A six-instruction routine at ITCM address `0x100` starts a 128-word DMA1
+fill at `0x02012000` and increments a private DTCM counter to 32. The
+runner counts accepted writes to that range while the ARM9 PC is in the
+loop. It requires multiple overlapping writes even with memory stalls.
 
 Both programs enable timer 0 and VBlank interrupts. ARM7 enters HALT and
 ARM9 waits through CP15. The first instruction after waking requires the

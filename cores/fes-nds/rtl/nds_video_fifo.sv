@@ -7,7 +7,7 @@ module nds_video_fifo (
     input  logic write,
     input  logic [9:2] port,
     input  logic [31:0] wdata,
-    output logic ready, expanding,
+    output logic ready, expanding, test_pending,
     output logic [8:0] count,
     input  logic consume,
     output logic [7:0] opcode,
@@ -40,6 +40,24 @@ module nds_video_fifo (
                            issue && (direct || packet != 0);
     wire [39:0] next_word = {direct && !auto_word ? port : packet[7:0], wdata};
     wire [7:0] read_addr = consume ? head+8'd1 : head;
+
+    // A processor can poll GXSTAT immediately after issuing a test,
+    // before its parameters have reached the head of the queue.
+    logic [8:0] tests;
+    logic partial_test;
+    wire insert_test = push && next_word[39:32] >= 'h70 && next_word[39:32] <= 'h72;
+    wire remove_test = consume && opcode >= 'h70 && opcode <= 'h72;
+    assign test_pending = partial_test || tests != 0;
+    always_ff @(posedge clk) begin
+        if (reset) begin
+            tests <= 0;
+            partial_test <= 0;
+        end else if (ce) begin
+            if (insert_test && !remove_test) tests <= tests + 1'b1;
+            if (remove_test && !insert_test) tests <= tests - 1'b1;
+            if (remove_test) partial_test <= !last;
+        end
+    end
 
     assign ready = !auto_word && !count[8];
     assign expanding = auto_word;

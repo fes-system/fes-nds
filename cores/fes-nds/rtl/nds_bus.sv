@@ -16,14 +16,16 @@ module nds_bus (
     input logic firmware_present,
     input logic [7:0] firmware_data,
     output logic [17:0] firmware_addr,
-    input logic clk, reset, ce,
-    input logic [1:0] valid, fetch,
+    input logic clk, reset, ce, cpu_ce,
+    output logic local9,
+    input logic [1:0] valid, lock_next,
     input logic [1:0][31:0] addr, wdata,
     input logic [1:0][3:0] wstrb,
     output logic [1:0] ready, irq, unmapped, hold_cpu,
     output logic [1:0][31:0] rdata, transaction_addr,
     output logic [1:0] transaction_valid, transaction_write,
-    input logic dtcm_enable, itcm_enable,
+    input logic fetch9,
+    input logic dtcm_enable, itcm_enable, dtcm_load, itcm_load,
     input logic [31:0] cp15_dtcm, cp15_itcm,
     output logic mem_valid,
     output logic [22:0] mem_addr,
@@ -31,6 +33,7 @@ module nds_bus (
     output logic [31:0] mem_wdata,
     input logic mem_ready,
     input logic [31:0] mem_rdata,
+    input logic signed [11:0] mic_sample,
     input logic [11:0] keys, touch_x, touch_y,
     input logic pen_down, lid_closed,
     output logic sample_valid,
@@ -43,6 +46,7 @@ module nds_bus (
     logic [1:0] io_sel, io_hit, io_stall, dma_hit, unused_wake, post, wramcnt;
     logic [1:0][31:0] a, d, events, dma_addr, dma_data, dma_read, io_data;
     logic [1:0][3:0] lanes, dma_lanes, dma_irq;
+    logic display_req, display_first, line_start;
     logic vblank, hblank, sleep7, gx_request;
     logic [1:0] mem_req;
     logic [1:0][22:0] offset;
@@ -50,11 +54,23 @@ module nds_bus (
     logic [1:0] owner, grant;
     logic [1:0] card_hit, card_dma;
     logic [1:0][31:0] card_data, card_events;
-    logic audio_hit, audio_req, audio_mapped, unused_audio_ro;
+    logic audio_hit, audio_req, audio_mapped, audio_ro;
+    logic [3:0] audio_strobe;
+    logic [31:0] audio_payload;
+    wire audio_ram = audio_mapped && !(audio_ro && |audio_strobe);
     logic [22:0] audio_offset;
     logic [31:0] audio_data, audio_addr;
     logic [22:0] saved_addr;
 
+    logic [1:0][31:0] response;
+    logic local_ready;
+    logic [31:0] local_data;
+    nds_tcm tcm (
+        .clk, .reset, .ce(cpu_ce), .valid(valid[0]), .fetch(fetch9),
+        .addr(addr[0]), .wdata(wdata[0]), .wstrb(wstrb[0]),
+        .dtcm_enable, .itcm_enable, .dtcm_load, .itcm_load, .cp15_dtcm, .cp15_itcm,
+        .hit(local9), .ready(local_ready), .rdata(local_data)
+    );
     logic wifi_hit, wifi_irq, wifi_power;
     logic [31:0] wifi_data;
     nds_wifi wifi (
@@ -72,21 +88,24 @@ module nds_bus (
     nds_audio sound (
         .clk, .reset, .ce, .valid(io_sel[1]), .addr(a[1]), .wdata(d[1]), .wstrb(lanes[1]),
         .hit(audio_hit), .rdata(audio_data), .mem_valid(audio_req), .mem_addr(audio_addr),
-        .mem_ready(!audio_mapped || (grant == 2 && mem_ready)),
+        .mem_wstrb(audio_strobe), .mem_wdata(audio_payload),
+        .mem_ready(!audio_ram || (grant == 2 && mem_ready)),
         .mem_rdata(audio_mapped ? mem_rdata : 0), .sample_valid, .left, .right
     );
     nds_memory #(.ARM7(1)) audio_memory (
-        .addr(audio_addr), .fetch(1'b0), .dma(1'b1), .wramcnt,
-        .dtcm_enable(1'b0), .itcm_enable(1'b0), .cp15_dtcm(0), .cp15_itcm(0),
-        .mapped(audio_mapped), .readonly(unused_audio_ro), .offset(audio_offset)
+        .addr(audio_addr), .wramcnt,
+        .mapped(audio_mapped), .readonly(audio_ro), .offset(audio_offset)
     );
 
+    wire [1:0] swap_ram;
+    wire [1:0] swap_read = lock_next & ~use_dma;
     nds_io peripherals (
+        .swap_read, .display_req, .display_first, .line_start,
         .firmware_present, .firmware_data, .firmware_addr,
         .clk, .reset, .ce, .valid(io_sel), .addr(a), .wdata(d), .wstrb(lanes),
         .rdata(io_data), .hit(io_hit), .stall(io_stall), .irq, .wake(unused_wake),
         .external_events(events), .wramcnt, .gx_request, .vblank_start(vblank), .hblank_start(hblank),
-        .keys, .pen_down, .lid_closed, .touch_x, .touch_y,
+        .mic_sample, .keys, .pen_down, .lid_closed, .touch_x, .touch_y,
         .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb
     );
 
@@ -101,10 +120,11 @@ module nds_bus (
 
     for (genvar i = 0; i < 2; i++) begin : port
         logic mapped, readonly;
+        wire private_access = i == 0 && local9;
         wire boot_flag = a[i] == 32'h04000300;
         assign use_dma[i] = dma_active[i] && !cpu_wait[i];
-        assign hold_cpu[i] = (!cpu_wait[i] && (dma_active[i] || queued[i])) || (i == 1 && sleep7);
-        assign req[i] = !reset && (use_dma[i] || (valid[i] && !hold_cpu[i]));
+        assign hold_cpu[i] = (!private_access && !cpu_wait[i] && (dma_active[i] || queued[i])) || (i == 1 && sleep7);
+        assign req[i] = !reset && (use_dma[i] || (valid[i] && !private_access && !hold_cpu[i]));
         assign a[i] = use_dma[i] ? dma_addr[i] : addr[i];
         assign d[i] = use_dma[i] ? dma_data[i] : wdata[i];
         assign lanes[i] = use_dma[i] ? dma_lanes[i] : wstrb[i];
@@ -114,31 +134,33 @@ module nds_bus (
                 cpu_wait[i] <= 0;
                 post[i] <= 1;
             end else if (ce) begin
-                cpu_wait[i] <= !use_dma[i] && req[i] && !done[i];
+                cpu_wait[i] <= !use_dma[i] && req[i] && (!done[i] || lock_next[i]);
                 if (io_sel[i] && boot_flag && lanes[i][0]) post[i] <= d[i][0];
             end
         end
         nds_dma #(.ARM7(i==1)) dma (
+            .display_req, .display_first, .line_start, .wifi_irq,
             .clk, .reset, .ce, .vblank, .hblank, .gx_request, .card(card_dma[i]),
             .sel(io_sel[i]), .addr(a[i]), .wdata(d[i]), .wstrb(lanes[i]),
             .hit(dma_hit[i]), .rdata(dma_read[i]), .events(dma_irq[i]),
             .busy(dma_active[i]), .queued(queued[i]), .bus_addr(dma_addr[i]),
             .bus_wdata(dma_data[i]), .bus_wstrb(dma_lanes[i]),
-            .ack(use_dma[i] && done[i]), .bus_rdata(rdata[i])
+            .ack(use_dma[i] && done[i]), .bus_rdata(response[i])
         );
         assign events[i] = card_events[i] | {7'd0, (i == 1 && wifi_irq), 12'd0, dma_irq[i], 8'd0};
         nds_memory #(.ARM7(i==1)) memory (
-            .addr(a[i]), .fetch(fetch[i]), .dma(use_dma[i]), .wramcnt,
-            .dtcm_enable, .itcm_enable, .cp15_dtcm, .cp15_itcm,
+            .addr(a[i]), .wramcnt,
             .mapped, .readonly, .offset(offset[i])
         );
         // WRAMCNT may change on the other port during a memory wait.
         wire ram = mapped || (locked && owner == i);
+        assign swap_ram[i] = swap_read[i] && !readonly;
         assign mem_req[i] = req[i] && ram && !(readonly && |lanes[i]);
         assign io_sel[i] = req[i] && !ram;
         assign done[i] = req[i] && (mem_req[i] ? (grant == i && mem_ready) : !io_stall[i]);
-        assign ready[i] = done[i] && !use_dma[i];
-        assign rdata[i] = ram ? mem_rdata : io_hit[i] ? io_data[i] : dma_hit[i] ?
+        assign ready[i] = private_access ? local_ready : done[i] && !use_dma[i];
+        assign rdata[i] = private_access ? local_data : response[i];
+        assign response[i] = ram ? mem_rdata : io_hit[i] ? io_data[i] : dma_hit[i] ?
                           dma_read[i] : card_hit[i] ? card_data[i] : i == 1 && audio_hit ?
                           audio_data : i == 1 && wifi_hit ? wifi_data : boot_flag ? {31'd0, post[i]} : 0;
         assign transaction_addr[i] = a[i];
@@ -148,14 +170,14 @@ module nds_bus (
                              !card_hit[i] && !(i == 1 && (audio_hit || wifi_hit)) && !boot_flag;
     end
 
-    // A voice requests at most every other cycle. Use the other slots
-    // round-robin for CPU/DMA traffic, and lock the grant through waits.
-    wire sound_read = audio_req && audio_mapped;
-    assign grant = locked ? owner : sound_read ? 2 : mem_req[1] && (!mem_req[0] || turn) ? 1 : 0;
-    assign mem_valid = !reset && (locked || sound_read || |mem_req);
+    // Audio has priority. Use the other slots round-robin for CPU/DMA
+    // traffic and lock the grant through waits.
+    wire sound_access = audio_req && audio_ram;
+    assign grant = locked ? owner : sound_access ? 2 : mem_req[1] && (!mem_req[0] || turn) ? 1 : 0;
+    assign mem_valid = !reset && (locked || sound_access || |mem_req);
     assign mem_addr = locked ? saved_addr : grant == 2 ? audio_offset : offset[grant[0]];
-    assign mem_wstrb = grant == 2 ? 0 : lanes[grant[0]];
-    assign mem_wdata = grant == 2 ? 0 : d[grant[0]];
+    assign mem_wstrb = grant == 2 ? audio_strobe : lanes[grant[0]];
+    assign mem_wdata = grant == 2 ? audio_payload : d[grant[0]];
 
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -165,7 +187,9 @@ module nds_bus (
             saved_addr <= 0;
         end else if (ce && mem_valid) begin
             owner <= grant;
-            locked <= !mem_ready;
+            // A successful SWP read reserves its physical word for the
+            // write beat, even if a DMA or audio request arrives meanwhile.
+            locked <= !mem_ready || (grant != 2 && swap_ram[grant[0]]);
             if (!locked) saved_addr <= mem_addr;
             if (mem_ready && grant != 2) turn <= !grant[0];
         end

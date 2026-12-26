@@ -2,7 +2,9 @@
 #include "Vnds_machine.h"
 #include "image.h"
 #include "storage.h"
+#include "input.h"
 #include "panels.h"
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <ctime>
@@ -42,8 +44,12 @@ struct Machine {
     Panels pixels{};
     std::vector<int16_t> sound;
     uint64_t ticks = 0, waits = 0;
+    unsigned rom_words = 0, save_reads = 0, save_writes = 0;
     unsigned frames = 0, count = 0;
     bool dirty = false, stalls = false;
+    bool blowing = false;
+    uint16_t noise = 0xace1;
+    unsigned local_dma_writes = 0;
     std::map<uint32_t, unsigned> misses;
     bool trace = false;
     std::map<uint32_t, unsigned> accesses[2];
@@ -52,7 +58,7 @@ struct Machine {
 
     Machine(const std::string& path, const std::string& system, const std::string& backup,
             unsigned capacity)
-        : image(read_file(path, 512u << 20)) {
+        : image(read_file(path, Image::max_size)) {
         if (!system.empty()) {
             image.bios(false, system+"/bios9.bin");
             image.bios(true, system+"/bios7.bin");
@@ -71,6 +77,7 @@ struct Machine {
         dut.save_kind = kind - std::begin(capacities);
         if (save.empty()) save.resize(capacity, 0xff);
         dut.entry = Image::start;
+        dut.mic_sample = 0;
         dut.keys = dut.pen_down = dut.lid_closed = 0;
         dut.touch_x = dut.touch_y = 256;
         dut.firmware_present = !flash.empty();
@@ -89,6 +96,7 @@ struct Machine {
 
     void frame() {
         sound.clear();
+        rom_words = save_reads = save_writes = 0;
         for (auto& cpu : accesses) cpu.clear();
         count = 0;
         for (int i = 0; i < 2*2130*263; ++i) {
@@ -100,14 +108,21 @@ struct Machine {
                     check(!(dut.mem_addr & 3), "unaligned RAM request");
                     dut.mem_rdata = word(image.ram, dut.mem_addr);
                     if (!dut.mem_ready) ++waits;
-                    else if (dut.mem_wstrb)
+                    else if (dut.mem_wstrb) {
                         store(image.ram, dut.mem_addr, dut.mem_wdata, dut.mem_wstrb);
+                        if (dut.mem_addr >= 0x12000 && dut.mem_addr < 0x12200 &&
+                            uint32_t(dut.pc) >= 0x104 && uint32_t(dut.pc) < 0x114)
+                            ++local_dma_writes;
+                    }
                 }
                 if (dut.rom_valid) {
+                    ++rom_words;
                     size_t a = dut.rom_addr;
                     dut.rom_rdata = a+4 <= image.rom.size() ? word(image.rom, a) : 0xffffffff;
                 }
                 if (dut.save_valid) {
+                    if (dut.save_write) ++save_writes;
+                    else ++save_reads;
                     dut.save_rdata = save.at(dut.save_addr);
                     if (dut.save_write) {
                         save[dut.save_addr] = dut.save_wdata;
@@ -118,8 +133,11 @@ struct Machine {
                 for (int port = 0; port < 2; ++port) {
                     if (!((dut.transaction_valid >> port) & 1)) continue;
                     auto addr = uint32_t(dut.transaction_addr >> (port*32));
-                    if (trace && (addr >> 24) == 4 && accesses[port].size() < 1024)
-                        ++accesses[port][addr | ((dut.transaction_write >> port) & 1)];
+                    if (trace && (addr >> 24) == 4) {
+                        auto key = addr | ((dut.transaction_write >> port) & 1);
+                        if (accesses[port].size() < 1024 || accesses[port].count(key))
+                            ++accesses[port][key];
+                    }
                     if ((dut.unmapped >> port) & 1) {
                         if (misses.size() < 32 || misses.count(addr)) ++misses[addr];
                     }
@@ -141,6 +159,10 @@ struct Machine {
                 ++count;
             }
             if (dut.sample_valid) {
+                // Optional synthetic blowing into the microphone. The runner
+                // never opens a host recording device.
+                noise = (noise >> 1) ^ ((noise & 1) ? 0xb400 : 0);
+                dut.mic_sample = blowing ? (noise & 0xfff) : 0;
                 sound.push_back(int16_t(dut.left));
                 sound.push_back(int16_t(dut.right));
             }
@@ -154,6 +176,14 @@ struct Machine {
                   << " pc7=0x" << uint32_t(dut.pc >> 32) << std::dec
                   << " colors=" << std::set<uint16_t>(pixels.begin(), pixels.end()).size()
                   << " audio=" << sound.size()/2 << " waits=" << waits << "\n";
+        if (trace) {
+            std::cout << "ROM words=" << rom_words << " save reads=" << save_reads
+                      << " writes=" << save_writes << " nonzero audio="
+                      << std::count_if(sound.begin(), sound.end(), [](auto v) { return v != 0; })
+                      << " top colors=" << std::set<uint16_t>(pixels.begin(), pixels.begin()+dots).size()
+                      << " bottom colors=" << std::set<uint16_t>(pixels.begin()+dots, pixels.end()).size()
+                      << "\n";
+        }
         if (trace) for (int port = 0; port < 2; ++port) {
             std::cout << (port ? "ARM7" : "ARM9");
             for (const auto& [key, count] : accesses[port])
@@ -194,10 +224,11 @@ static void panels(Machine& m, const std::string& path) {
 static void play(Machine& m, unsigned limit);
 
 int main(int argc, char** argv) try {
-    check(argc >= 2, "usage: Vnds_machine image.nds [--frames n] [--play] [--capture file.ppm]"
+    check(argc >= 2, "usage: Vnds_machine image.nds [--frames n] [--at FRAME,HEXKEYS[,X,Y]] [--play] [--capture file.ppm]"
                      " [--system dir] [--save file] [--save-size bytes] [--stalls] [--trace] [--panels|--beacon|--probe|--cube]");
     std::string system, backup, path;
     unsigned frames = 0, capacity = 0;
+    std::vector<Input> inputs;
     bool trace = false, geometry = false, test = false, probe = false, touch = false, window = false, stalls = false;
     for (int i = 2; i < argc; ++i) {
         std::string arg = argv[i];
@@ -211,7 +242,12 @@ int main(int argc, char** argv) try {
         else {
             check(++i < argc, "missing value for " + arg);
             std::string value = argv[i];
-            if (arg == "--capture") path = value;
+            if (arg == "--at") {
+                Input next(value);
+                check(inputs.empty() || inputs.back().frame < next.frame,
+                      "list --at changes in strictly increasing frame order");
+                inputs.push_back(next);
+            } else if (arg == "--capture") path = value;
             else if (arg == "--system") system = value;
             else if (arg == "--save") backup = value;
             else if (arg == "--frames" || arg == "--save-size") {
@@ -224,6 +260,10 @@ int main(int argc, char** argv) try {
     }
 
     check(int(test) + geometry + probe + touch + window <= 1, "select one test or play mode");
+    if (!inputs.empty()) {
+        check(!test && !geometry && !probe && !touch && !window, "--at requires a headless run");
+        check(frames >= inputs.back().frame, "set --frames to include all --at changes");
+    }
     check_paths(path, backup, argv[1], system);
     auto machine = std::make_unique<Machine>(argv[1], system, backup, capacity);
     auto& m = *machine;
@@ -242,7 +282,9 @@ int main(int argc, char** argv) try {
         std::cout << "probe ARM9=0x" << std::hex << a << " ARM7=0x" << b << std::dec << "\n";
         check(a == 0x39534150 && b == 0x37534150 && !m.first_fault && m.misses.empty(),
               "guest probe failure, see diagnostic/probe.md");
-        std::cout << "PASS ITCM, DTCM, HALT, WFI, DMA and both IRQ stacks\n";
+        check(m.local_dma_writes > 1, "ITCM execution stopped for main memory DMA");
+        std::cout << "PASS ITCM, DTCM, HALT, WFI, DMA and both IRQ stacks, "
+                  << m.local_dma_writes << " DMA writes during the ITCM loop\n";
         return 0;
     }
     if (touch) {
@@ -253,8 +295,20 @@ int main(int argc, char** argv) try {
         panels(m, path);
         return 0;
     }
+    auto input = inputs.begin();
     if (window) play(m, frames);
     else for (unsigned i = 0; i < (frames ? frames : 2); ++i) {
+        if (input != inputs.end() && input->frame == i+1) {
+            m.dut.keys = input->mask & 0xfff;
+            m.dut.lid_closed = (input->mask >> 12) & 1;
+            m.blowing = input->mask & 0x2000;
+            m.dut.pen_down = input->pen;
+            if (input->pen) {
+                m.dut.touch_x = m.image.adc(0, input->x);
+                m.dut.touch_y = m.image.adc(1, input->y);
+            }
+            ++input;
+        }
         m.frame();
         m.report();
     }
@@ -304,6 +358,7 @@ static void play(Machine& m, unsigned limit) {
         if (quit || pressed[SDL_SCANCODE_ESCAPE]) break;
         m.dut.keys = 0;
         for (int i = 0; i < 12; ++i) m.dut.keys |= pressed[keys[i]] << i;
+        m.blowing = pressed[SDL_SCANCODE_M];
         m.dut.lid_closed = pressed[SDL_SCANCODE_L];
         int x, y;
         auto buttons = SDL_GetMouseState(&x, &y);

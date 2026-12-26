@@ -10,6 +10,7 @@ module nds_aux_spi (
     input  logic [2:0] wstrb,
     input  logic pen_down,
     input  logic [11:0] touch_x, touch_y,
+    input  logic signed [11:0] mic_sample,
     output logic hit,
     output logic [31:0] rdata,
     output logic irq
@@ -34,7 +35,10 @@ module nds_aux_spi (
     assign irq = cycles == 1 && control[14] && config_next[15] && !new_device;
     assign rdata = {8'd0, response, control[15:8], |cycles, control[6:0]};
 
-    // Raw ADC pins, with a fixed contact pressure and quiet microphone.
+    // GBATEK DS Power Management Device, registers 2 and 3. Input is signed
+    // PCM at the lowest analog gain (20x). The four settings select gain
+    // ratios of 1, 2, 4 and 8. Saturate before converting to offset binary.
+    wire signed [14:0] amplified = $signed({{3{mic_sample[11]}},mic_sample}) <<< gain;
     logic [11:0] sample;
     always_comb begin
         case (tx[6:4])
@@ -42,7 +46,13 @@ module nds_aux_spi (
             3: sample = pen_down ? 12'h600 : 12'h000;
             4: sample = pen_down ? 12'h900 : 12'hfff;
             5: sample = pen_down ? touch_x : 12'h000;
-            6: sample = 12'h800;
+            6: begin
+                // AUX uses a single-ended conversion. Silence is midscale.
+                if (!mic || !tx[2]) sample = 12'h800;
+                else if (amplified > 15'sd2047) sample = 12'hfff;
+                else if (amplified < -15'sd2048) sample = 0;
+                else sample = {~amplified[11], amplified[10:0]};
+            end
             default: sample = 0;
         endcase
         if (tx[3]) sample[3:0] = 0;

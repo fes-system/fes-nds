@@ -20,7 +20,7 @@ test: lint build/image_test build/test/Vnds_io $(foreach b,$(BLOCKS),build/$(b)/
 	build/test/Vnds_io
 	$(foreach b,$(BLOCKS),build/$(b)/Vnds_$(b) && ) true
 
-build/image_test: sim/image_test.cpp sim/image.h sim/storage.h build/bootstrap.h Makefile | build/OWNER
+build/image_test build/inspect: build/%: sim/%.cpp sim/image.h sim/storage.h sim/input.h build/bootstrap.h Makefile | build/OWNER
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ibuild $< -o $@
 
 lint:
@@ -68,18 +68,22 @@ build/cube.nds: build/cube9.bin build/arm7.bin diagnostic/image.py
 build/%.nds: build/%9.bin build/%7.bin diagnostic/image.py
 	python3 diagnostic/image.py $(filter %.bin,$^) $@
 
-$(SIM): $(RTL) $(ARM) sim/machine.cpp sim/panels.h sim/beacon.h sim/cube.h sim/image.h sim/storage.h build/bootstrap.h Makefile | build/OWNER
+$(SIM): $(RTL) $(ARM) sim/machine.cpp sim/panels.h sim/beacon.h sim/cube.h sim/image.h sim/storage.h sim/input.h build/bootstrap.h Makefile | build/OWNER
 	$(VERILATOR) $(VFLAGS) --top-module nds_machine $(COMMON) --Mdir $(@D) \
 		-CFLAGS "-std=c++17 -I$(abspath build) $(SDL_FLAGS)" -LDFLAGS "$(SDL_LIBS)" \
 		$(RTL) $(ARM) $(abspath sim/machine.cpp)
 
-machine: $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds
+machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds
 
 diagnostic: machine
+	build/inspect build
+	python3 sim/save.py $(SIM) build/save.nds
 	$(SIM) build/probe.nds --probe --stalls
 	$(SIM) build/cube.nds --cube --capture build/cube.ppm
 	$(SIM) build/panels.nds --panels --capture build/panels.ppm
 	$(SIM) build/touch.nds --beacon --capture build/beacon.ppm
+	$(SIM) build/touch.nds --frames 3 --at 2,0,64,64 --capture build/replay.ppm
+	cmp build/beacon.ppm build/replay.ppm
 
 synth:
-	$(YOSYS) -Q -p 'read_verilog -sv $(RTL) $(ARM); hierarchy -check -top nds_machine; proc; opt; memory -nomap; check -assert; select -assert-min 26 t:$$mem_v2; stat'
+	$(YOSYS) -Q -p 'read_verilog -sv $(RTL) $(ARM); hierarchy -check -top nds_machine; proc; opt; memory -nomap; check -assert; select -assert-count 9 *nds_video_bank*/t:$$mem_v2; select -assert-count 2 nds_tcm/t:$$mem_v2; select -assert-count 2 nds_ipc/t:$$mem_v2; select -assert-min 25 *nds_video*/t:$$mem_v2; stat'

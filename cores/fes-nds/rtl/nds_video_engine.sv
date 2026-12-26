@@ -34,7 +34,7 @@ module nds_video_engine #(
     logic [1:0][31:0] ab, cd;
     logic [1:0][27:0] ref_x, ref_y;
     logic [4:0] fade;
-    logic [15:0] master;
+    logic [15:0] master, mosaic;
     wire [9:0] reg_addr = {addr,2'b0};
     wire [31:0] byte_mask = {{8{wstrb[3]}}, {8{wstrb[2]}}, {8{wstrb[1]}}, {8{wstrb[0]}}};
     logic [31:0] old;
@@ -58,6 +58,7 @@ module nds_video_engine #(
             'h40: old = win_h;
             'h44: old = win_v;
             'h48: old = windows;
+            'h4c: old = {16'd0,mosaic};
             'h50: old = blend;
             'h54: old = {27'd0,fade};
             'h6c: old = {16'd0,master};
@@ -78,6 +79,7 @@ module nds_video_engine #(
             win_h <= 0;
             win_v <= 0;
             windows <= 0;
+            mosaic <= 0;
             blend <= 0;
             fade <= 0;
             master <= 0;
@@ -97,11 +99,32 @@ module nds_video_engine #(
                 'h40: win_h <= merged;
                 'h44: win_v <= merged;
                 'h48: windows <= merged & 32'h3f3f_3f3f;
+                'h4c: mosaic <= merged[15:0];
                 'h50: blend <= merged & 32'h1f1f_3fff;
                 'h54: fade <= merged[4:0];
                 'h6c: master <= merged[15:0] & 16'hc01f;
                 default: ;
             endcase
+        end
+    end
+
+    // GBATEK LCD I/O Mosaic Function. Both grids start at screen (0,0).
+    // The counters give the distance to the block's upper left corner.
+    // Tile map preload and OBJ evaluation work ahead of the visible line.
+    logic [1:0][3:0] mx, my, next_mx, next_my;
+    for (genvar n = 0; n < 2; n++) begin : g_mosaic
+        assign next_mx[n] = line_cycle == 2123 || mx[n] >= mosaic[n*8+:4] ?
+                            0 : mx[n] + 1'b1;
+        assign next_my[n] = line == 262 || my[n] >= mosaic[n*8+4+:4] ?
+                            0 : my[n] + 1'b1;
+        always_ff @(posedge clk) begin
+            if (reset) begin
+                mx[n] <= 0;
+                my[n] <= 0;
+            end else if (ce) begin
+                if (phase == 5) mx[n] <= next_mx[n];
+                if (line_cycle == 2123) my[n] <= next_my[n];
+            end
         end
     end
 
@@ -115,12 +138,14 @@ module nds_video_engine #(
     nds_video_bg #(.SUB(SUB)) backgrounds (
         .clk, .ce, .phase, .line_cycle, .line, .dot, .display,
         .cnt, .hofs, .vofs, .ab, .cd, .ref_x, .ref_y,
+        .mx(mx[0]), .my(my[0]), .next_mx(next_mx[0]), .next_my(next_my[0]),
         .bg_addr, .bg_data, .bank, .index, .slot, .direct,
         .extended, .opaque, .rgb(bg_rgb)
     );
     nds_video_obj #(.SUB(SUB)) sprites (
         .clk, .reset, .ce, .line_cycle, .line, .dot, .display,
         .powered, .oam, .write, .addr, .wdata, .half_en,
+        .next_my(next_my[1]), .block_start(mx[1] == 0), .latch_dot(phase == 1),
         .rdata(attrs), .obj_addr, .obj_data, .pixel(obj)
     );
 

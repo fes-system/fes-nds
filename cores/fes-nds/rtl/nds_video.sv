@@ -8,7 +8,7 @@ module nds_video (
     input  logic         valid, arm7,
     input  logic [31:0]  addr, wdata,
     input  logic [3:0]   wstrb,
-    output logic         hit, ready, gx_irq, gx_request,
+    output logic         hit, ready, gx_irq, gx_request, display_req, display_first,
     output logic [31:0]  rdata,
     output logic         pixel_valid,
     output logic [7:0]   pixel_x, pixel_y,
@@ -121,6 +121,14 @@ module nds_video (
     logic [7:0] dot;
     wire visible = line < 192 && line_cycle < 1536;
     wire [7:0] ahead = line_cycle >= 2124 ? 8'd0 : dot + 8'd1;
+    // Prefill the first four words in HBlank. Subsequent bursts can
+    // write on the edge that consumes the previous group's final pair
+    // (request, channel grant, source read, destination write).
+    wire prefill = line_cycle == 2105 && (line == 262 || line < 191);
+    assign display_first = prefill && line == 262;
+    assign display_req = prefill ||
+        (visible && phase == 2 && dot[2:0] == 7 && dot != 255);
+
     // BG0 needs the next dot at phase 1. Capture uses the unscrolled
     // current dot at phase 5.
     nds_video_gx geometry (

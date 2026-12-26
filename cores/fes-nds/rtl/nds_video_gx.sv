@@ -28,31 +28,45 @@ module nds_video_gx (
     logic [7:0] opcode;
     logic [4:0] arg;
     logic [31:0] param, matrix_read;
-    logic fifo_ready, last, expanding;
-    logic matrix_busy, vertex, test_busy, stack_busy, error_flag, proj_level;
+    logic fifo_ready, last, expanding, test_pending;
+    logic box_active, box_start, box_result, face_hit;
+    logic [2:0][15:0] box_corner;
+    logic vertex, test_busy, stack_busy, error_flag, proj_level;
+    logic transforming, lighting, normal_ready, light_ready;
+    wire matrix_busy = transforming || lighting;
     logic [4:0] stack_level;
-    logic [33:0] point;
+    logic [3:0][31:0] transformed;
+    logic [31:0] viewport, texcoord;
+    logic clipping, clip_first, clip_valid;
+    logic [3:0] clip_added;
+    logic [2:0][101:0] projected;
     logic [31:0] texture;
     logic [12:0] pal_base;
-    logic [52:0] texture_vertex;
     localparam logic [1:0] IDLE=0, AREA=1, RECIP=2, SWAP=3;
     logic [1:0] state, irq_mode;
     wire empty = count == 0;
-    wire busy = expanding || matrix_busy || state != IDLE || !empty;
-    wire consume = power[1] && !empty && !matrix_busy && state == IDLE;
+    wire busy = box_active || expanding || matrix_busy || clipping || state != IDLE || !empty;
+    wire consume = !box_active && power[1] && !empty && !matrix_busy && !clipping && state == IDLE;
     assign request = power[1] && count < 128;
     assign irq = power[1] && ((irq_mode == 1 && request) || (irq_mode == 2 && empty));
     assign ready = !command || fifo_ready;
     nds_video_fifo command_fifo (
         .clk, .reset, .ce, .write(write && command), .port(addr[9:2]),
-        .wdata, .ready(fifo_ready), .expanding, .count, .consume, .opcode, .param, .arg, .last
+        .wdata, .ready(fifo_ready), .expanding, .test_pending, .count, .consume, .opcode, .param, .arg, .last
+    );
+    wire box_command = consume && opcode == 'h70;
+    nds_video_box box_test (
+        .clk, .reset, .ce, .accept(box_command), .last, .arg, .param,
+        .matrix_busy, .clipping, .face_hit, .active(box_active), .result(box_result),
+        .start(box_start), .corner(box_corner)
     );
     nds_video_matrix matrix (
+        .box_start, .box_corner,
         .clk, .reset, .ce, .accept(consume), .opcode, .param, .arg, .last,
         .clear_error(write && status && wstrb[1] && wdata[15]),
-        .addr, .rdata(matrix_read), .busy(matrix_busy), .stack_busy, .test_busy,
-        .error_flag, .stack_level, .proj_level, .vertex, .point,
-        .tex_mode(texture[31:30]), .texture_vertex
+        .addr, .rdata(matrix_read), .busy(transforming), .stack_busy, .test_busy,
+        .error_flag, .stack_level, .proj_level, .vertex, .transformed,
+        .viewport, .tex_mode(texture[31:30]), .texcoord, .normal_ready, .light_ready
     );
 
     logic [15:0] ctrl;
@@ -81,7 +95,8 @@ module nds_video_gx (
         case (reg_addr)
             'h060: rdata = {16'd0, ctrl};
             'h600: rdata = {irq_mode,2'd0,busy,empty,count < 128,count,
-                            error_flag,stack_busy,proj_level,stack_level,7'd0,test_busy};
+                            error_flag,stack_busy,proj_level,stack_level,6'd0,box_result,
+                            (test_pending || test_busy || box_active)};
             'h604: rdata = {3'd0,vertices,4'd0,polygons};
             default: ;
         endcase
@@ -90,10 +105,23 @@ module nds_video_gx (
     // A vertex carries reciprocal W, S/T, validity, projected X/Y, Z and RGB.
     logic [14:0] color;
     logic [31:0] attr_pending, attr;
-    logic [1:0] kind, n;
-    logic flip, second_half;
-    logic [101:0] p0, p1, p2, a, b, c, fourth;
-    wire [101:0] v = {texture_vertex,point,color};
+    logic [1:0] kind;
+    logic counted;
+    logic [101:0] a, b, c;
+    nds_video_light lights (
+        .clk, .reset, .ce, .accept(consume), .opcode, .param, .arg,
+        .enabled(attr[3:0]), .normal_ready, .light_ready,
+        .vector({transformed[2][12:0],transformed[1][12:0],transformed[0][12:0]}),
+        .busy(lighting), .color
+    );
+    nds_video_3d_clip clipper (
+        .clk, .reset, .ce, .box_active, .face_hit,
+        .begin_list((consume && opcode == 'h40) || (box_command && last)),
+        .vertex, .far_enable(attr[12]), .kind(box_active ? 2'd1 : kind), .transformed,
+        .texcoord, .viewport, .color, .busy(clipping), .valid(clip_valid),
+        .first(clip_first), .added(clip_added), .ready(state == IDLE),
+        .triangle(projected)
+    );
     wire signed [9:0] dx1 = $signed({1'b0,b[47:39]}) - $signed({1'b0,a[47:39]});
     wire signed [9:0] dy1 = $signed({1'b0,b[38:30]}) - $signed({1'b0,a[38:30]});
     wire signed [9:0] dx2 = $signed({1'b0,c[47:39]}) - $signed({1'b0,a[47:39]});
@@ -129,15 +157,12 @@ module nds_video_gx (
             clear_color <= 0;
             clear_depth <= 0;
             alpha_test <= 0;
-            color <= '1;
             texture <= 0;
             pal_base <= 0;
             attr_pending <= 0;
             attr <= 0;
             kind <= 0;
-            n <= 0;
-            flip <= 0;
-            second_half <= 0;
+            counted <= 0;
             front <= 0;
             length <= 0;
             front_length <= 0;
@@ -160,40 +185,21 @@ module nds_video_gx (
             if (state == AREA && visible && length == 256) ctrl[13] <= 1;
             if (consume) begin
                 case (opcode)
-                    'h20: color <= param[14:0];
-                    'h30: if (param[15]) color <= param[14:0];
                     'h29: attr_pending <= param;
                     'h2a: texture <= param;
                     'h2b: pal_base <= param[12:0];
                     'h40: begin
                         kind <= param[1:0];
                         attr <= attr_pending;
-                        n <= 0;
-                        flip <= 0;
                     end
                     'h50: state <= SWAP;
                     default: ;
                 endcase
             end
-            if (vertex) begin
-                if (vertices < 6144) vertices <= vertices + 1'b1;
-                if (n == 0) begin p0 <= v; n <= 1; end
-                else if (n == 1) begin p1 <= v; n <= 2; end
-                else if (n == 2 && kind[0]) begin p2 <= v; n <= 3; end
-                else begin
-                    a <= flip ? p1 : p0;
-                    b <= flip ? p0 : p1;
-                    c <= kind == 1 ? p2 : v;
-                    fourth <= kind == 1 ? v : p2;
-                    second_half <= kind[0];
-                    if (kind[1]) begin
-                        p0 <= kind[0] ? p2 : p1;
-                        p1 <= v;
-                        flip <= !kind[0] && !flip;
-                        n <= 2;
-                    end else n <= 0;
-                    state <= AREA;
-                end
+            if (clip_valid && state == IDLE) begin
+                {c,b,a} <= projected;
+                if (clip_first) counted <= 0;
+                state <= AREA;
             end
             if (state == AREA && !skip) begin
                 state <= RECIP;
@@ -201,7 +207,12 @@ module nds_video_gx (
                 magnitude <= area < 0 ? -area : area;
                 remainder <= 1;
                 reciprocal <= 0;
-                if (!second_half) polygons <= polygons + 1'b1;
+                // RAM_COUNT tracks one original polygon per triangle fan.
+                if (!counted) begin
+                    counted <= 1;
+                    polygons <= polygons + 1'b1;
+                    vertices <= vertices + {9'd0,clip_added};
+                end
             end
             if (state == RECIP) begin
                 remainder <= (remainder - (quotient_bit ? {1'b0,magnitude} : 0)) << 1;
@@ -209,14 +220,7 @@ module nds_video_gx (
                 bit_no <= bit_no + 1'b1;
                 if (store) length <= length + 1'b1;
             end
-            if (store || skip) begin
-                if (second_half) begin
-                    b <= c;
-                    c <= fourth;
-                    second_half <= 0;
-                    state <= AREA;
-                end else state <= IDLE;
-            end
+            if (store || skip) state <= IDLE;
             if (state == SWAP && vblank) begin
                 front <= !front;
                 front_length <= length;

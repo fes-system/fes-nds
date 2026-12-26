@@ -39,10 +39,18 @@ struct Image {
     static constexpr uint64_t start = (uint64_t(0x027ffa00) << 32) | 0x027ff900;
 
     explicit Image(Bytes bytes) : rom(std::move(bytes)) {
-        check(rom.size() >= 512, "short NTR header");
-        const auto arm9 = load_program(0x20, false);
-        const auto arm7 = load_program(0x30, true);
-        check(arm9.second <= arm7.first || arm7.second <= arm9.first, "overlapping programs");
+        validate_header(rom, rom.size());
+        for (auto field : {0x20, 0x30}) {
+            uint32_t at = word(rom, field), dest = word(rom, field+8), n = word(rom, field+12);
+            if ((dest >> 24) == 2) {
+                std::copy_n(rom.begin()+at, n, ram.begin()+(dest & 0x3fffff));
+            } else {
+                for (uint32_t i = 0; i < n; ++i) {
+                    uint32_t a = dest+i;
+                    ram.at(a < 0x03800000 ? 0x410000+(a&0x7fff) : 0x400000+(a&65535)) = rom[at+i];
+                }
+            }
+        }
         std::copy_n(rom.begin(), 0x170, ram.begin()+0x3ffe00);
         static_assert(sizeof(boot9) <= 256 && sizeof(boot7) <= 256);
         std::copy_n(boot9, sizeof(boot9), ram.begin()+0x3ff900);
@@ -95,28 +103,34 @@ struct Image {
         return std::clamp(a + (pixel-x)*(b-a)/(y-x), 0, 4095);
     }
 
+    static constexpr size_t max_size = 512u << 20;
+    // The local library check and full loader apply identical bounds.
+    static void validate_header(const Bytes& header, size_t size) {
+        check(header.size() >= 512 && size >= 512, "short NTR header");
+        check(size <= max_size, "image larger than 512 MiB");
+        const auto arm9 = program_range(header, size, 0x20, false);
+        const auto arm7 = program_range(header, size, 0x30, true);
+        check(arm9.second <= arm7.first || arm7.second <= arm9.first, "overlapping programs");
+    }
+
 private:
     // The upper 2 KiB of the main RAM mirror carry the bootstrap and header.
     // ARM7 images may span the shared/private WRAM boundary at 0x03800000.
-    std::pair<size_t,size_t> load_program(unsigned field, bool sub) {
+    static std::pair<size_t,size_t> program_range(const Bytes& rom, size_t size,
+                                                   unsigned field, bool sub) {
         uint32_t at = word(rom, field), pc = word(rom, field+4);
         uint32_t dest = word(rom, field+8), n = word(rom, field+12);
-        check(at >= 512 && at <= rom.size() && n && n <= rom.size()-at, "bad program extent");
+        check(at >= 512 && at <= size && n && n <= size-at, "bad program extent");
         unsigned width = (pc & 1) ? 2 : 4;
         check(!(dest & 3) && ((pc & 2) == 0 || width == 2) && (pc & ~1u) >= dest &&
               uint64_t(pc & ~1u)+width <= uint64_t(dest)+n, "invalid executable entry");
         if ((dest >> 24) == 2) {
             unsigned off = dest & 0x3fffff;
             check(off < 0x3ff800 && n <= 0x3ff800-off, "main RAM segment exceeds usable RAM");
-            std::copy_n(rom.begin()+at, n, ram.begin()+off);
             return {off, off+n};
         }
         check(sub && dest >= 0x037f8000 && dest < 0x03810000 && n <= 0x03810000-dest,
               "unsupported load address");
-        for (size_t i = 0; i < n; ++i) {
-            size_t a = dest+i;
-            ram.at(a < 0x03800000 ? 0x410000+(a&0x7fff) : 0x400000+(a&65535)) = rom[at+i];
-        }
         return {0x400000, 0x418000};
     }
 };

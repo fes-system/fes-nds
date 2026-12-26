@@ -10,6 +10,7 @@ module nds_video_bg #(
     input  logic [11:0] line_cycle,
     input  logic [8:0] line,
     input  logic [7:0] dot,
+    input  logic [3:0] mx, my, next_mx, next_my,
     input  logic [31:0] display,
     input  logic [3:0][15:0] cnt,
     input  logic [3:0][8:0] hofs, vofs,
@@ -44,15 +45,18 @@ module nds_video_bg #(
     logic [15:0] cached;
     wire preload = line_cycle >= 1920 && line_cycle < 2048;
     wire [1:0] preload_layer = {1'b0, line_cycle[6]};
-    wire [8:0] preload_y = vofs[preload_layer] + {1'b0,next_y};
     wire [15:0] preload_cfg = cnt[preload_layer];
+    wire [8:0] preload_y = vofs[preload_layer] + {1'b0,next_y} -
+                           (preload_cfg[6] ? {5'd0,next_my} : 9'd0);
     wire [18:0] preload_addr = text_map(line_cycle[5:0], preload_y[8:3],
                                        preload_cfg[15:14], preload_cfg[12:8]);
     logic cache_write, upper;
     logic [6:0] cache_dest;
     wire [1:0] cache_layer = {1'b0, phase == 0};
     wire [7:0] cache_x = phase == 5 ? (line_cycle == 2123 ? 0 : fx + 8'd1) : fx;
-    wire [8:0] cache_u = hofs[cache_layer] + {1'b0, cache_x};
+    wire [3:0] cache_mx = phase == 5 ? next_mx : mx;
+    wire [8:0] cache_u = hofs[cache_layer] + {1'b0, cache_x} -
+                         (cnt[cache_layer][6] ? {5'd0,cache_mx} : 9'd0);
     always_ff @(posedge clk) begin
         if (ce) begin
             cache_write <= preload;
@@ -73,8 +77,11 @@ module nds_video_bg #(
     wire bitmap = (ext_bg && cfg[7]) || large_bg;
     wire raw = bitmap && cfg[2] && !large_bg;
     wire indexed8 = !text_bg || cfg[7];
-    wire [8:0] tx = hofs[layer] + {1'b0, fx};
-    wire [8:0] ty = vofs[layer] + {1'b0, fy};
+    // Mosaic is in destination coordinates, before scroll or affine lookup.
+    wire [7:0] sample_x = cfg[6] ? fx - {4'd0,mx} : fx;
+    wire [7:0] sample_y = cfg[6] ? fy - {4'd0,my} : fy;
+    wire [8:0] tx = hofs[layer] + {1'b0, sample_x};
+    wire [8:0] ty = vofs[layer] + {1'b0, sample_y};
     wire [31:0] ab_sel = ab[layer[0]], cd_sel = cd[layer[0]];
     function automatic [19:0] affine(input logic [27:0] origin,
                                      input logic [31:0] matrix,
@@ -82,8 +89,8 @@ module nds_video_bg #(
         affine = 20'(($signed(origin) + $signed(matrix[15:0]) * $signed({1'b0,x})
                                       + $signed(matrix[31:16]) * $signed({1'b0,y})) >>> 8);
     endfunction
-    wire [19:0] ax = affine(ref_x[layer[0]], ab_sel, fx, fy);
-    wire [19:0] ay = affine(ref_y[layer[0]], cd_sel, fx, fy);
+    wire [19:0] ax = affine(ref_x[layer[0]], ab_sel, sample_x, sample_y);
+    wire [19:0] ay = affine(ref_y[layer[0]], cd_sel, sample_x, sample_y);
 
     logic [3:0] width_log, height_log;
     always_comb begin
@@ -149,5 +156,5 @@ module nds_video_bg #(
     assign index = eight ? tile8 : {bank, (hi ? tile8[7:4] : tile8[3:0])};
     assign opaque = show && (direct ? (lane[1] ? bg_data[31] : bg_data[15])
                                    : (eight ? |index : |index[3:0]));
-    wire unused = &{1'b0,cfg[6],cfg[1:0],cache_u[2:0],preload_y[2:0],preload_cfg,preload_addr[0]};
+    wire unused = &{1'b0,cfg[1:0],cache_u[2:0],preload_y[2:0],preload_cfg,preload_addr[0]};
 endmodule

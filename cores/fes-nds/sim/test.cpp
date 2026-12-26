@@ -114,7 +114,7 @@ static void video(Bench& b) {
             b.step({vram + 0x800 + i*2, entry | ((entry | 0x400) << 16), 15});
         }
         b.step({io + 8, 0x100, 3});
-        b.step({io + 16, side ? 0x00fe00fd : 0x00030002, 15});
+        b.step({io + 16, side ? 0x00fe00fdu : 0x00030002u, 15});
         // A-only DISPCNT bits must not blank engine B.
         b.step({io, side ? 0x3f4f0108u : 0x10100u, 15});
         check(b.step({io})[0] == 0x10100, "engine-specific DISPCNT");

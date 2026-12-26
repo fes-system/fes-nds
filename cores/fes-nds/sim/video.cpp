@@ -163,6 +163,12 @@ static void framebuffer(Video& v) {
     v.write(io+0x1024,0x01000000);
     v.write(io+0x1028,255*256);
     v.frame("B direct affine",[&](unsigned x,unsigned y){return sample(255-x,y);});
+    v.write(io+0x100c,0x40c4,3);
+    v.write(io+0x104c,0xff,1);
+    v.expect(io+0x104c,0); // Write-only
+    v.frame("B affine mosaic",[&](unsigned x,unsigned y) {
+        return sample(255-(x&~15u),y&~15u);
+    },33);
 }
 
 static void capture(Video& v) {
@@ -246,6 +252,152 @@ static void layers(Video& v) {
         if (x>=28 && x<36 && y>=2) return x<32 ? green : blue;
         return red;
     },6);
+}
+
+static void mosaic(Video& v) {
+    v.reset();
+    v.write(power,0x8203);
+    v.write(banks,0x84008281); // BG A, OBJ A, OBJ B
+    // A repeating 16x16 design spans four text tiles. Start near tile
+    // edges so that both tile number and texel depend on the block origin.
+    auto pattern = [](unsigned x,unsigned y) { return 1+(x%16+16*(y%16))%255; };
+    for (unsigned i=0; i<256; i+=2) v.write(pal+2*i,i | ((i+1)<<16));
+    for (unsigned i=0; i<4; i++) {
+        for (unsigned y=0; y<8; y++) for (unsigned x=0; x<8; x+=4) {
+            uint32_t data = 0;
+            for (unsigned n=0; n<4; n++)
+                data |= pattern(x+n+8*(i%2),y+8*(i/2)) << (8*n);
+            v.write(bg+i*64+y*8+x,data);
+        }
+        v.write(io+0x10+i*4,5 | (6<<16));
+    }
+    for (unsigned i=0; i<1024; i+=2)
+        v.write(bg+2048+2*i,(i&32) ? 0x30002 : 0x10000);
+    v.write(io+8,0x018001c0); // BG0 on, BG1 off for mosaic
+    v.write(io+12,0x01c001c0);
+    v.write(io+0x4c,0x24,1); // 5x3 BG blocks
+    v.write(io+0x4c,0x3200,2); // 3x4 OBJ blocks, preserve BG
+    v.write(io+0x4c,0xffff0000,12);
+    v.expect(io+0x4c,0);
+    v.write(io+0x40,128);
+    v.write(io+0x44,192);
+    v.write(io+0x48,0x00020001);
+    v.write(io,0x12300);
+    v.frame("BG0 mosaic and BG1 plain",[&](unsigned x,unsigned y) {
+        return x<128 ? pattern(x-x%5+5,y-y%3+6) : pattern(x+5,y+6);
+    },18);
+    v.write(io+8,0x01c001c0);
+    for (unsigned n=1; n<=3; n++) {
+        v.write(io,0x10000 | (0x100<<n));
+        v.frame("mosaic text",[&](unsigned x,unsigned y) {
+            return pattern(x-x%5+5,y-y%3+6);
+        },18);
+    }
+    v.write(io+0x4c,0,1);
+    v.frame("1x1 mosaic",[&](unsigned x,unsigned y) { return pattern(x+5,y+6); },10);
+
+    // Independent OBJ grids. Include a flipped sprite, an affine sprite
+    // and one with mosaic disabled. A transparent column should cause
+    // the whole corresponding mosaic block to show the backdrop.
+    auto texel = [](unsigned x,unsigned y) { return x==4 ? 0u : 1+x+8*y; };
+    for (unsigned panel=0; panel<2; panel++) {
+        unsigned entries = oam+panel*0x400;
+        unsigned colors = pal+panel*0x400;
+        unsigned tiles = ob+panel*0x200000;
+        for (unsigned i=0; i<128; ++i) {
+            v.write(entries+i*8,0x200);
+            v.write(entries+i*8+4,i==0 || i==3 ? 0x01000000 : 0);
+        }
+        v.write(entries+0,(5u<<16)|0x3000);
+        v.write(entries+8,(28u<<16)|0x10003000);
+        v.write(entries+16,(44u<<16)|0x3100);
+        v.write(entries+24,(64u<<16)|0x2000);
+        v.write(colors,0);
+        for (unsigned i=0; i<=64; i+=2)
+            v.write(colors+0x200+2*i,i | ((i+1)<<16));
+        for (unsigned i=0; i<64; i+=4) {
+            uint32_t data = 0;
+            for (unsigned n=0; n<4; n++)
+                data |= texel(i%8+n,i/8) << (8*n);
+            v.write(tiles+i,data);
+        }
+        v.write(io+panel*0x1000,0x11010);
+    }
+    v.write(io+0x104c,0x1400,2);
+    for (unsigned panel=0; panel<2; panel++) {
+        v.write(power,panel ? 0x0203 : 0x8203);
+        unsigned w = panel ? 5 : 3, h = panel ? 2 : 4;
+        v.frame("OBJ mosaic",[&](unsigned x,unsigned y) {
+            if (y>=8) return 0u;
+            if (x>=64 && x<72) return texel(x-64,y);
+            for (unsigned origin : {5u,28u,44u}) if (x>=origin && x<origin+8) {
+                unsigned u = x-x%w < origin ? 0 : x-x%w-origin;
+                return texel(origin == 28 ? 7-u : u,y-y%h);
+            }
+            return 0u;
+        },10);
+    }
+    // A higher-priority OBJ begins inside a block. Also use a mosaic
+    // sprite as a window that reveals the scrolled text through its mask.
+    v.write(power,0x8203);
+    v.write(io,0x19110);
+    v.write(io+0x48,0x01100000);
+    v.write(oam,(80u<<16)|0x3000);
+    v.write(oam+4,0x0400,3);
+    v.write(oam+8,(82u<<16)|0x3000);
+    v.write(oam+12,2,3);
+    v.write(oam+16,(95u<<16)|0x3800);
+    v.write(oam+24,0x200);
+    for (unsigned i=0; i<16; i++) v.write(ob+64+i*4,0x40404040);
+    v.frame("mosaic priority and OBJ window",[&](unsigned x,unsigned y) {
+        if (x==80 || x==81) return texel(x-80,y-y%4);
+        if (x>=82 && x<90) return 64u;
+        if ((x>=95 && x<99) || x==102) return pattern(x+5,y+6);
+        return 0u;
+    },8);
+}
+
+static void box_test(Video& v) {
+    v.reset();
+    v.write(power,0x820f);
+    v.write(io+0x4a4,0x1f30c0); // Accept far intersections and one-dot faces
+    v.write(io+0x500,1);
+    v.write(io+0x504,0);
+    auto pair = [](int x, int y) { return uint16_t(x) | (uint32_t(y) << 16); };
+    auto status = [&] {
+        v.dut.addr = io+0x600;
+        v.dut.wstrb = 0;
+        v.dut.valid = 1;
+        v.step(false);
+        auto value = v.dut.rdata;
+        v.step();
+        v.dut.valid = 0;
+        return value;
+    };
+    auto test = [&](int x, int y, int z, int w, int h, int d, bool expected, bool packed) {
+        auto port = packed ? io+0x400 : io+0x5c0;
+        if (packed) v.write(port,0x70);
+        v.write(port,pair(x,y));
+        v.write(port,pair(z,w));
+        v.write(port,pair(h,d));
+        check(status() & 1, "box test did not report busy on issue");
+        unsigned polls = 0;
+        while (status() & 1) check(++polls < 12000, "box test timeout");
+        check(polls >= 100, "test ended before all six faces");
+        v.expect(io+0x600,0x06000000u | (expected ? 2 : 0));
+        v.expect(io+0x604,0); // tests allocate no polygons
+    };
+    test(-256,-256,-256,512,512,512,true,false);
+    test(5000,0,0,512,512,512,false,true);
+    test(4000,-512,-512,512,1024,1024,true,false);
+    test(-5000,-5000,-5000,10000,10000,10000,false,true); // encloses the view
+    test(-5000,-5000,0,10000,10000,512,true,false); // no original corner inside
+    test(-64,-64,4200,128,128,128,false,false);
+    v.write(io+0x470,uint32_t(-5000)); // Translate into view
+    v.write(io+0x470,0);
+    v.write(io+0x470,0);
+    test(5000,0,0,512,512,512,true,true);
+    test(0,0,0,512,512,512,false,false);
 }
 
 static void geometry(Video& v) {
@@ -377,6 +529,271 @@ static void geometry(Video& v) {
     check(checked == 256*192, "short geometry frame");
 }
 
+static void lighting(Video& v) {
+    v.reset();
+    v.write(power,0x820f);
+    v.write(io,0x10108);
+    v.write(pal,blue);
+    v.write(io+0x354,0x7fff);
+    v.write(io+0x350,0);
+    auto rgb = [](unsigned r, unsigned g, unsigned b) { return r | (g<<5) | (b<<10); };
+    auto vec = [](int x, int y, int z) {
+        return (x&1023) | ((y&1023)<<10) | ((z&1023)<<20);
+    };
+    auto light = [&](unsigned id, unsigned direction, unsigned color) {
+        v.write(io+0x4c8,(id<<30)|direction);
+        v.write(io+0x4cc,(id<<30)|color);
+    };
+    // One 16x16 viewport per case. Check the actual RGB pixels after swap.
+    unsigned colors[16] = {}, count = 0;
+    auto begin = [&](unsigned mask) {
+        unsigned x = count*16;
+        v.write(io+0x580,0xbf00b000u|((x+15)<<16)|x);
+        v.write(io+0x4a4,0x1f00c0|mask);
+        v.write(io+0x500,1);
+    };
+    auto vertex = [&](int x, int y) {
+        v.write(io+0x48c,(uint32_t(y)<<16)|uint16_t(x));
+        v.write(io+0x48c,0);
+    };
+    auto finish = [&](unsigned color) {
+        vertex(-4096,4096); vertex(-4096,-4096);
+        vertex(4096,-4096); vertex(4096,4096);
+        v.write(io+0x504,0);
+        colors[count++] = color;
+    };
+
+    // With no enabled lights NORMAL selects emission. A material change
+    // leaves that result alone unless DIF_AMB requests an immediate color.
+    v.write(io+0x4c4,0x12340000);
+    begin(0);
+    v.write(io+0x480,red);
+    v.write(io+0x484,vec(0,0,511));
+    v.write(io+0x4c4,0);
+    finish(0x1234);
+    begin(0);
+    v.write(io+0x4c0,0x8000|green);
+    finish(green);
+
+    // Separate diffuse, ambient and specular into R,G,B. Front facing
+    // gives diffuse 1/4, specular (3/8)^2. The reverse gets ambient only.
+    light(0,vec(0,0,-256),rgb(16,16,16));
+    v.write(io+0x4c0,16|(16<<21));
+    v.write(io+0x4c4,(16<<10)|(1<<16));
+    begin(1);
+    v.write(io+0x484,vec(0,0,256));
+    finish(rgb(3,8,1));
+    begin(1);
+    v.write(io+0x484,vec(0,0,-256));
+    finish(rgb(1,8,0));
+    // Packed SHININESS followed by SPE_EMI. Entry 18 replaces (3/8)^2
+    // with 192/256. All other bytes in the lookup table are zero.
+    v.write(io+0x400,0x3134);
+    for (unsigned i=0; i<32; ++i) v.write(io+0x400,i==4 ? 0x00c00000 : 0);
+    v.write(io+0x400,(16<<10)|(1<<16)|0x8000);
+    begin(1);
+    v.write(io+0x484,vec(0,0,256));
+    finish(rgb(3,8,6));
+
+    light(0,vec(-256,0,0),rgb(8,0,0));
+    light(1,vec(0,-256,0),rgb(0,16,0));
+    light(2,vec(0,0,-256),rgb(0,0,24));
+    light(3,vec(0,0,-256),rgb(16,16,16));
+    v.write(io+0x4c0,rgb(16,16,16));
+    v.write(io+0x4c4,0);
+    begin(15);
+    v.write(io+0x4a4,0x1f00ca); // held until the next BEGIN
+    v.write(io+0x484,vec(256,256,256));
+    finish(rgb(3,4,5));
+    begin(10);
+    v.write(io+0x484,vec(256,256,-256)); // only light 1 faces the normal
+    finish(rgb(0,2,0));
+    v.write(io+0x4c0,rgb(16,16,16)<<16);
+    v.write(io+0x4c4,rgb(21,3,5)<<16);
+    begin(15);
+    v.write(io+0x484,vec(0,0,256));
+    finish(rgb(31,19,25)); // red saturates independently
+
+    // Map X to Y, with translation that must affect neither vector.
+    auto rotate = [&] {
+        v.write(io+0x440,2);
+        for (int n : {0,4096,0,-4096,0,0,0,0,4096,1024,-512,512})
+            v.write(io+0x45c,n);
+    };
+    rotate();
+    light(0,vec(-256,0,0),16);
+    v.write(io+0x454,0); // light stays in eye space after MTX_IDENTITY
+    v.write(io+0x4c0,16);
+    v.write(io+0x4c4,0);
+    begin(1);
+    v.write(io+0x484,vec(0,256,0));
+    finish(2);
+    rotate();
+    for (int i=0; i<3; ++i) v.write(io+0x46c,2048); // scale is position-only
+    v.write(io+0x440,1);
+    v.write(io+0x454,0);
+    begin(1);
+    v.write(io+0x484,vec(256,0,0));
+    finish(2);
+    begin(1);
+    v.write(io+0x484,vec(-256,0,0));
+    vertex(-4096,4096); vertex(-4096,-4096);
+    v.write(io+0x484,vec(256,0,0));
+    vertex(4096,-4096); vertex(4096,4096);
+    v.write(io+0x504,0);
+    ++count;
+    for (int i=0; i<8000; ++i) {
+        if (i%13 == 0) v.step(false);
+        v.step();
+    }
+    v.expect(io+0x600,0x06000000);
+    v.expect(io+0x604,(count*4<<16)|count);
+    v.write(io+0x540,0);
+    while (v.clock%2130) v.step();
+    v.clock = 191*2130;
+    while (v.clock < 192*2130) v.step();
+    v.frame("lighting",[&](unsigned x,unsigned y) {
+        if (x>=count*16 || y>=16) return blue;
+        if (x/16==count-1) return (2*(2*(x%16)+1)+16)/32;
+        return colors[x/16];
+    },18);
+    v.expect(io+0x60,0);
+}
+
+static void clipping(Video& v) {
+    auto scene = [&] {
+        v.reset();
+        v.write(power,0x820f);
+        v.write(io,0x10108);
+        v.write(pal,blue);
+        v.write(io+0x350,0);
+        v.write(io+0x354,0x7fff);
+        v.write(io+0x580,0xbf1fa800); // top-left 32x24 viewport
+        v.write(io+0x4a4,0x1f00c0);
+    };
+    auto vertex = [&](int x, int y, int z) {
+        v.write(io+0x48c,(uint32_t(y)<<16)|uint16_t(x));
+        v.write(io+0x48c,uint16_t(z));
+    };
+    auto draw = [&](unsigned count) {
+        v.write(io+0x504,0);
+        for (int i=0; i<1800; ++i) {
+            if (i%13 == 0) v.step(false);
+            v.step();
+        }
+        v.expect(io+0x600,0x06000000);
+        v.expect(io+0x604,count);
+        v.write(io+0x540,0);
+        while (v.clock%2130) v.step();
+        v.clock = 191*2130;
+        while (v.clock < 192*2130) v.step();
+    };
+
+    // The entire viewport lies inside a textured quad whose four original
+    // vertices all lie outside. Clipping must preserve the central 8x8 UVs.
+    scene();
+    v.write(banks,0x80);
+    for (unsigned i=0; i<64; i+=2)
+        v.write(lcdc+2*i,0x80008000 | i | ((i+1)<<16));
+    v.write(banks,0x83);
+    v.write(io+0x60,1);
+    v.write(io+0x4a8,7u<<26);
+    v.write(io+0x500,1);
+    auto corner = [&](int x,int y) {
+        v.write(io+0x488,(uint32_t((4-4*y)*16)<<16) | uint16_t((4+4*x)*16));
+        vertex(x*4096,y*4096,0);
+    };
+    corner(-2,2);
+    corner(-2,-2);
+    corner(2,-2);
+    corner(2,2);
+    draw(0x00040001);
+    v.frame("clipped textured quad",[](unsigned x,unsigned y) {
+        return x<32 && y<24 ? x/4 + 8*(y/3) : blue;
+    },26);
+
+    // Each side cuts one corner off the diamond. Six fan triangles
+    // must meet without seams, including when the queue wraps.
+    scene();
+    v.write(io+0x500,1);
+    v.write(io+0x480,red);
+    vertex(-6144,0,0);
+    vertex(0,-6144,0);
+    vertex(6144,0,0);
+    vertex(0,6144,0);
+    draw(0x00080001);
+    v.frame("clipped octagon",[](unsigned x,unsigned y) {
+        unsigned dx = x<16 ? 31-2*x : 2*x-31;
+        unsigned dy = y<12 ? 23-2*y : 2*y-23;
+        return x<32 && y<24 && 3*dx+4*dy<144 ? red : blue;
+    },26);
+
+    // Check alternating winding with one-sided triangle strips. The
+    // clipped first quad of a strip must leave its original endpoints
+    // available to the following quad, which now occupies separate RAM.
+    scene();
+    v.write(io+0x4a4,0x1f0080);
+    v.write(io+0x500,2);
+    v.write(io+0x480,green);
+    for (int x : {-4096,4096}) {
+        vertex(x,4096,0);
+        vertex(x,0,0);
+    }
+    v.write(io+0x500,3);
+    v.write(io+0x480,red);
+    for (int x : {-8192,0,4096}) {
+        vertex(x,0,0);
+        vertex(x,-4096,0);
+    }
+    draw(0x000c0004);
+    v.frame("clipped strip",[](unsigned x,unsigned y) {
+        return x>=32 || y>=24 ? blue : y<12 ? green : red;
+    },26);
+
+    // Near and far each turn a triangle into a quad. The yellow copy
+    // crossing the far plane must be dropped until POLYGON_ATTR.12 is set.
+    scene();
+    v.write(io+0x500,0);
+    v.write(io+0x480,30);
+    vertex(-4096,4096,-8192);
+    v.write(io+0x480,0);
+    vertex(-4096,-4096,0);
+    vertex(4096,4096,0);
+    for (unsigned far=0; far<2; ++far) {
+        v.write(io+0x4a4,0x1f00c0 | (far<<12));
+        v.write(io+0x500,0);
+        v.write(io+0x480,far ? green : green+red);
+        vertex(4096,-4096,8192);
+        vertex(4096,4096,0);
+        vertex(-4096,-4096,0);
+    }
+    draw(0x00080002);
+    v.frame("near and far planes",[](unsigned x,unsigned y) {
+        unsigned d = 3*(2*x+1)+4*(2*y+1);
+        if (x>=32 || y>=24 || d<96 || d>=288) return blue;
+        return d<192 ? (30*(192-d)+96)/192 : green;
+    },26);
+
+    // W=1+Z. The vertex at the eye (W=0) cannot be projected directly.
+    // Its two edges intersect the near plane at W=1/2, Y/W=-1/4.
+    scene();
+    v.write(io+0x440,0);
+    for (unsigned i=0; i<16; i++) v.write(io+0x458,(i%5==0 || i==11) ? 4096 : 0);
+    v.write(io+0x500,0);
+    v.write(io+0x480,red);
+    vertex(0,2048,-4096);
+    vertex(-8192,-8192,4096);
+    vertex(8192,-8192,4096);
+    // A separate triangle is entirely beyond the left plane.
+    vertex(-8192,0,0);
+    vertex(-8192,4096,0);
+    vertex(-6144,0,0);
+    draw(0x00040001);
+    v.frame("homogeneous near cut",[](unsigned x,unsigned y) {
+        return x<32 && y>=15 && y<24 ? red : blue;
+    },26);
+}
+
 static void textures(Video& v) {
     // All uploads go through LCDC. A is texture slot 3, B is slot 2,
     // C supplies block descriptors in slot 1, D is slot 0. E/F/G supply
@@ -390,6 +807,8 @@ static void textures(Video& v) {
         v.write(pal,blue);
         v.write(io+0x354,0x7fff);
         v.write(io+0x350,0);
+        v.write(io+8,0x40); // 3D BG0 ignores mosaic
+        v.write(io+0x4c,0xffff);
         v.write(io+0x60,5); // texture mapping and alpha test
         v.write(io+0x340,8);
         v.write(banks,0x80808080);
@@ -432,6 +851,7 @@ static void textures(Video& v) {
         v.write(io+0x580,0xbf1fa800); // upper-left 32x24 viewport
         v.write(io+0x4a4,0x1f00c0);
         v.write(io+0x480,0x7fff);
+        if (fmt == 3) v.write(io+0x4c4,0x7fff0000); // NORMAL uses emission with lights off
         v.write(io+0x4ac,pltt);
         // Mode 1 transforms explicit coordinates, modes 2 and 3 derive
         // them from normals and vertices with a TEXCOORD center offset.
@@ -537,9 +957,13 @@ int main() try {
     framebuffer(v);
     capture(v);
     layers(v);
+    mosaic(v);
+    box_test(v);
     geometry(v);
+    lighting(v);
+    clipping(v);
     textures(v);
-    std::cout << "PASS VRAM A-I, CPU read stalls, LCDC, capture, display FIFO, affine bitmap, text priorities, windows, effects, OBJ, GX FIFO, matrices, Z, raster and all 7 texture formats\n";
+    std::cout << "PASS VRAM A-I, CPU read stalls, LCDC, capture, display FIFO, affine bitmap, text priorities, windows, effects, BG/OBJ mosaic, GX FIFO, box tests, matrices, lighting, clipping, Z, raster and all 7 texture formats\n";
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << '\n';
     return 1;

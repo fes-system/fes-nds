@@ -26,8 +26,9 @@ struct Bench {
         dut.reset = 1;
         dut.keys = dut.lid_closed = dut.pen_down = 0;
         dut.touch_x = dut.touch_y = 0;
+        dut.mic_sample = 0;
         dut.firmware_data = dut.firmware_present = 0;
-        dut.external_events = 0;
+        dut.external_events = dut.swap_read = 0;
         dut.addr = dut.wdata = 0;
         dut.valid = dut.wstrb = 0;
         dut.eval();

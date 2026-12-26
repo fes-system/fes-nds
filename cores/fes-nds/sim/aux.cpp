@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Vnds_aux.h"
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <random>
@@ -37,6 +38,7 @@ struct Bench {
         d.firmware_present = d.firmware_data = 0;
         d.reset = 1;
         d.keys = d.touch_x = d.touch_y = d.pen_down = 0;
+        d.mic_sample = 0;
         step(0, 0, 0, 0, false);
         d.reset = 0;
     }
@@ -175,6 +177,34 @@ static void serial(Bench& b) {
     transfer(0x8002, 0xff);
     transfer(0x8803, 0x87);
     check(transfer(0x8003, 0) == 3, "power gain mirror");
+
+    auto power = [&](unsigned reg, unsigned data) {
+        transfer(0x8800, reg);
+        return transfer(0x8000, data);
+    };
+    auto adc = [&](int input, unsigned command) {
+        b.d.mic_sample = input & 0xfff;
+        transfer(0x8a01, command);
+        // The reply must hold one conversion even if the input changes.
+        b.d.mic_sample = (~input) & 0xfff;
+        unsigned high = transfer(0x8a01, 0);
+        return (high << 8) | transfer(0x8201, 0);
+    };
+    check(power(0x82, 0) == 0 && adc(2047, 0xe5) == 0x4000, "mic disabled at reset");
+    power(2, 0xff);
+    check(power(0x82, 0) == 1, "mic power mask");
+    check(adc(-500, 0xe1) == 0x4000, "mic differential mode");
+    for (int level = 0; level < 4; ++level) {
+        power(3, level);
+        const int scale = 1 << level;
+        for (int v : {-2048, -1025, -511, -17, -1, 0, 1, 17, 511, 1024, 2047}) {
+            unsigned expected = std::clamp(2048 + scale * v, 0, 4095);
+            check(adc(v, 0xe5) == (expected << 3), "12-bit mic gain or clipping");
+            check(adc(v, 0xed) == ((expected & 0xff0) << 3), "8-bit mic packing");
+        }
+    }
+    power(2, 0);
+    check(adc(-2048, 0xe5) == 0x4000, "mic disable did not restore silence");
     transfer(0x8900, 0x9f);
     check(transfer(0x8900, 0) == 0x20 && transfer(0x8900, 0) == 0x40 &&
           transfer(0x8100, 0) == 0x12, "flash ID");
@@ -204,7 +234,7 @@ int main() {
         keypad(b);
         math(b);
         serial(b);
-        std::puts("PASS: DS timers, keypad IRQ, 4096 DIV/SQRT pairs, SPI touch, power and settings");
+        std::puts("PASS: DS timers, keypad IRQ, 4096 DIV/SQRT pairs, SPI touch, mic, power and settings");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "FAIL: %s\n", e.what());
         return 1;

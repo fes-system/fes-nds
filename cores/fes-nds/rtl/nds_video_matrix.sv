@@ -4,7 +4,8 @@
 // clip-matrix maintenance and vertex transformation.
 module nds_video_matrix (
     input  logic clk, reset, ce,
-    input  logic accept,
+    input  logic accept, box_start,
+    input  logic [2:0][15:0] box_corner,
     input  logic [7:0] opcode,
     input  logic [31:0] param,
     input  logic [4:0] arg,
@@ -14,13 +15,13 @@ module nds_video_matrix (
     output logic busy, stack_busy, test_busy, error_flag,
     output logic [4:0] stack_level,
     output logic proj_level,
-    output logic vertex,
-    output logic [33:0] point,
-    input  logic [1:0] tex_mode,
-    output logic [52:0] texture_vertex
+    output logic vertex, normal_ready, light_ready,
+    output logic [3:0][31:0] transformed,
+    output logic [31:0] viewport, texcoord,
+    input  logic [1:0] tex_mode
 );
     localparam logic [3:0] IDLE=0, LOAD=1, MULT=2, DIRECTION=3, CLIP=4,
-        RESTORE=5, TRANSFORM=6, SETUP=7, DIVIDE=8, RESULT=9, TEX=10;
+        RESTORE=5, TRANSFORM=6, RESULT=7, TEX=8;
     typedef logic [15:0][31:0] matrix_t;
     typedef logic [3:0][31:0] vector_t;
     function automatic matrix_t identity();
@@ -35,11 +36,10 @@ module nds_video_matrix (
     logic [1023:0] stack [0:31];
     logic [1023:0] stack_q;
     logic [5:0] sp;
-    vector_t coords, transformed, pos_result;
+    vector_t coords, pos_result;
     logic [2:0][15:0] vec_result;
-    logic [31:0] viewport;
     logic [15:0] vx, vy, vz;
-    logic [1:0][15:0] texcoord, tex_origin;
+    logic [1:0][15:0] tex_origin;
     wire [5:0] after_pop = sp - param[5:0];
     wire [4:0] stack_addr = opcode == 'h11 ? sp[4:0] :
                             opcode == 'h12 ? after_pop[4:0] : param[4:0];
@@ -49,6 +49,11 @@ module nds_video_matrix (
     assign test_busy = busy && (operation == 'h71 || operation == 'h72);
     assign busy = state != IDLE;
     assign vertex = state == RESULT;
+    // At step 3 the first three components are already registered. A
+    // direction has W=0, so translation never affects either light input.
+    wire vector_done = state == TRANSFORM && step == 3;
+    assign normal_ready = vector_done && operation == 'h21;
+    assign light_ready = vector_done && operation == 'h32;
     always_ff @(posedge clk) begin
         if (ce && accept && modelview) begin
             if (opcode == 'h11 || opcode == 'h13)
@@ -89,7 +94,8 @@ module nds_video_matrix (
         end
         if (state == TRANSFORM) begin
             row = coords;
-            rhs = operation == 'h72 ? direction : clip;
+            rhs = operation == 'h72 || operation == 'h21 || operation == 'h32 ?
+                  direction : clip;
         end
     end
     wire signed [63:0] total =
@@ -144,41 +150,6 @@ module nds_video_matrix (
         endcase
     end
 
-    // Form (axis+w)/(2*w) with sixteen fractional bits. Reject vertices
-    // outside the homogeneous volume. Edge clipping needs extra vertices.
-    logic [2:0][31:0] rems;
-    logic [2:0][15:0] fractions;
-    logic [2:0] unity;
-    logic good;
-    wire [31:0] w = transformed[3];
-    wire [31:0] denom = w << 1;
-    // Keep 1/W in normalized form for perspective-correct interpolation.
-    // The mantissa represents 2^exponent / W in unsigned Q1.15.
-    logic [4:0] exponent;
-    logic [31:0] w_rem;
-    logic [15:0] mantissa;
-    always_comb begin
-        exponent = 0;
-        for (int n=0; n<31; n++)
-            if (w[n]) exponent = 5'(n);
-    end
-    assign texture_vertex = {exponent,mantissa,texcoord};
-    logic [2:0][31:0] initial_rem;
-    logic [2:0] valid_coord;
-    logic [2:0][32:0] doubled;
-    for (genvar n=0; n<3; n++) begin : g_axis
-        assign initial_rem[n] = transformed[n] + w;
-        assign valid_coord[n] = initial_rem[n] <= denom;
-        assign doubled[n] = {rems[n],1'b0};
-    end
-    wire [8:0] width_px = {1'b0,viewport[23:16]} - {1'b0,viewport[7:0]} + 1'b1;
-    wire [8:0] height_px = {1'b0,viewport[31:24]} - {1'b0,viewport[15:8]} + 1'b1;
-    wire [24:0] x_scaled = fractions[0] * width_px;
-    wire [24:0] y_scaled = fractions[1] * height_px;
-    wire [8:0] screen_x = {1'b0,viewport[7:0]} + (unity[0] ? width_px : x_scaled[24:16]);
-    wire [8:0] screen_y = 9'd192 - {1'b0,viewport[15:8]} - (unity[1] ? height_px : y_scaled[24:16]);
-    assign point = {good,screen_x,screen_y,unity[2] ? 15'h7fff : fractions[2][15:1]};
-
     always_ff @(posedge clk) begin
         if (reset) begin
             state <= IDLE;
@@ -207,7 +178,14 @@ module nds_video_matrix (
                 proj_level <= 0;
             end
             case (state)
-                IDLE: if (accept) begin
+                IDLE: if (box_start) begin
+                    step <= 0;
+                    operation <= 'h70;
+                    coords[3] <= 4096;
+                    for (int i=0; i<3; i++)
+                        coords[i] <= {{16{box_corner[i][15]}},box_corner[i]};
+                    state <= TRANSFORM;
+                end else if (accept) begin
                     step <= 0;
                     operation <= opcode;
                     case (opcode)
@@ -256,12 +234,11 @@ module nds_video_matrix (
                                 state <= TRANSFORM;
                             end
                         end
-                        'h21,'h72: begin
+                        'h21,'h32,'h72: begin
                             coords <= {32'd0,{{19{param[29]}},param[29:20],3'd0},
                                       {{19{param[19]}},param[19:10],3'd0},
                                       {{19{param[9]}},param[9:0],3'd0}};
-                            if (opcode == 'h72) state <= TRANSFORM;
-                            else if (tex_mode == 2) state <= TEX;
+                            state <= TRANSFORM;
                         end
                         'h60: viewport <= param;
                         default: ;
@@ -301,39 +278,25 @@ module nds_video_matrix (
                         vec_result[step[1:0]] <= {{3{value[12]}},value[12:0]};
                     step <= step + 1'b1;
                     if (step == 3) begin
-                        state <= operation >= 'h71 ? IDLE : tex_mode == 3 ? TEX : SETUP;
+                        // Texture mode 2 uses the original NORMAL components
+                        // in coords, independently of the lighting transform.
+                        if (normal_ready) state <= tex_mode == 2 ? TEX : IDLE;
+                        else if (light_ready || operation >= 'h71) state <= IDLE;
+                        else state <= tex_mode == 3 && operation != 'h70 ? TEX : RESULT;
                         step <= 0;
                     end
                 end
                 TEX: begin
                     // Matrix entries use 12 fractional bits. The output is
                     // signed 12.4; source modes 2/3 add the TEXCOORD offset.
-                    texcoord[step[0]] <= operation == 'h22 ? value[15:0] :
+                    texcoord[{step[0],4'd0}+:16] <= operation == 'h22 ? value[15:0] :
                                          value[23:8] + tex_origin[step[0]];
                     step <= step + 1'b1;
-                    if (step == 1) state <= operation == 'h21 || operation == 'h22 ? IDLE : SETUP;
-                end
-                SETUP: begin
-                    good <= &valid_coord && !w[31] && |w;
-                    rems <= initial_rem;
-                    w_rem <= 32'd1 << exponent;
-                    for (int n=0; n<3; n++) unity[n] <= initial_rem[n] == denom;
-                    step <= 0;
-                    state <= DIVIDE;
-                end
-                DIVIDE: begin
-                    mantissa <= {mantissa[14:0],w_rem >= w};
-                    w_rem <= (w_rem - (w_rem >= w ? w : 0)) << 1;
-                    for (int n=0; n<3; n++) begin
-                        fractions[n] <= {fractions[n][14:0], doubled[n] >= {1'b0,denom}};
-                        rems[n] <= doubled[n][31:0] - (doubled[n] >= {1'b0,denom} ? denom : 0);
-                    end
-                    step <= step + 1'b1;
-                    if (step == 15) state <= RESULT;
+                    if (step == 1) state <= operation == 'h21 || operation == 'h22 ? IDLE : RESULT;
                 end
                 default: state <= IDLE;
             endcase
         end
     end
-    wire unused = &{1'b0,total,x_scaled[15:0],y_scaled[15:0]};
+    wire unused = &{1'b0,total};
 endmodule
