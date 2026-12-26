@@ -82,6 +82,8 @@ struct Session {
             check(dut.running && !dut.grant_valid, "late CLEAR lost");
             host(8,0x53544f50);
             wait_window(stopped);
+            stage(image);
+            replace_grant();
             restarting = true;
             access(0x20,0x2000,true);
             stage(image);
@@ -155,7 +157,7 @@ struct Session {
         check(false, "window status or synchronized grant timeout");
     }
 
-    void launch(uint32_t generation) {
+    void publish(uint32_t generation) {
         wait_window(stopped); // held and drained
         window(0x10,grant);
         window(0x18,span);
@@ -163,7 +165,40 @@ struct Session {
         window(0x0c,1);
         wait_window(stopped | granted);
         check(access(0x2c,0,false) == 7, "grant missing from host status");
+    }
+
+    void launch(uint32_t generation) {
+        publish(generation);
         host(8,0x52554e21);
+    }
+
+    void replace_grant() {
+        // The two Avalon slaves are independent. Present RUN, then clear
+        // the grant on the same edge that the loader takes the command.
+        publish(4);
+        dut.avs_address = 8;
+        dut.avs_write = 1;
+        dut.avs_writedata = 0x52554e21;
+        dut.avs_byteenable = 15;
+        step();
+        check(accepted, "RUN stalled");
+        dut.avs_write = 0;
+        window(0x0c,2);
+        check(dut.running, "CLEAR missed RUN");
+        // Before the held status crosses back, publish another base.
+        window(0x10,grant+4096);
+        check(dut.avs_writeresponsevalid && !dut.avs_response, "RUN failed");
+        window(0x1c,5);
+        window(0x0c,1);
+        for (int i = 0; i < 80; ++i) {
+            step();
+            check(!cycles && !dut.win_write, "old guest used replacement grant");
+        }
+        check(dut.grant_valid && dut.running && dut.window_idle, "grant replacement missed");
+        host(8,0x53544f50);
+        wait_window(stopped | granted);
+        window(0x0c,2);
+        wait_window(stopped);
     }
 
     void reject_changes(uint32_t generation) {
@@ -425,9 +460,9 @@ struct Session {
 
 int main(int argc, char** argv) try {
     check(argc == 7, "usage: Vnds_session probe.nds save.nds cube.nds cube.ppm panels.nds touch.nds");
+    std::make_unique<Session>(argv[1], Session::Guest::Probe)->run();
     std::make_unique<Session>(argv[6], Session::Guest::Beacon)->run();
     std::make_unique<Session>(argv[5], Session::Guest::Panels)->run();
-    std::make_unique<Session>(argv[1], Session::Guest::Probe)->run();
     std::make_unique<Session>(argv[2], Session::Guest::Save)->run();
     auto cube = std::make_unique<Session>(argv[3], Session::Guest::Cube);
     cube->run();

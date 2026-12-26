@@ -96,12 +96,18 @@ module nds_session (
     // therefore still succeed just after RUN. Allow those three cycles
     // plus three for withdrawal to cross back before starting the writers.
     logic [5:0] started;
+    logic armed;
     always_ff @(posedge clk) begin
+        // A CLEAR and a new GRANT can both fit inside that interval.
+        // Bind this run to the uninterrupted grant present at launch.
+        // Once it drops, only a stopped machine can arm another run.
+        if (reset || axi_reset || !grant_valid) armed <= 0;
+        else if (!running) armed <= 1;
         if (reset || axi_reset || !running || !grant_valid) started <= 0;
         else started <= {started[4:0],1'b1};
     end
     wire hold = reset || axi_reset || !running || !memory_ready ||
-                !grant_valid || !started[5] || memory_fault;
+                !grant_valid || !armed || !started[5] || memory_fault;
     wire active = !hold && !p0_reset && !pause && !user_pause;
     wire tick = fraction >= 27'd32972036;
     wire ce = active && tick;

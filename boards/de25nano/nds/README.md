@@ -45,6 +45,8 @@ reset the controller and capture path through `window_reset_n`.
    `2c`. Keep both the base and generation fixed. RUN starts a six-clock
    hold covering the controller's held and grant synchronizers. If CLEAR
    succeeds during that transition, the CPUs and capture stay stopped.
+   Even an immediate replacement grant cannot resume the old guest.
+   Issue STOP and reload before RUN.
 4. Pause retains ownership. After STOP, wait for both held and drained
    (status bits 2 and 1). Read fault details at `24` if status bit 3 is set.
    Write `2` to `0c` to clear the grant and fault record. Wait for status
@@ -133,7 +135,7 @@ checks with a FES checkout selected as described in the [root README](../../../R
   registers and checks the guest score, touch packet, PCM2 sample checksums,
   leading silence and stereo hit. All five guests must publish FV56 and
   PCM2 descriptors and drain both memory ports. The same test exercises
-  invalid grants, a CLEAR racing RUN, attempted changes during pause and
+  invalid grants, CLEAR and replacement racing RUN, attempted changes during pause and
   execution, a bridge reset with a stalled write and a second grant.
 
 ## Quartus synthesis
