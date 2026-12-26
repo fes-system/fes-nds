@@ -66,14 +66,16 @@ external bus. The guest probe verifies overlap during a main RAM fill.
 ARM7 images can span the shared and local WRAM boundary. The last 2 KiB
 of main RAM are reserved by the loader. No Slot-2 card is emulated.
 
-The private store splits each word into 30 bits and a two-bit tail. Every
-access samples both memories. A store completes on the first enabled edge
-and commits a merged word on the next clock, even across a pause or guest
-reset. A simultaneous access to the same physical word uses the forwarded
-result. This handles partial writes through different mirrors without
-depending on the RAM's read-during-write behaviour. The [TCM bench](sim/tcm.cpp)
-checks all pairs of byte masks in both regions, resets, stalls, load mode,
-fetch priority and remapping against a byte-addressed reference.
+The low 30 bits occupy one 12,288-word memory. A second memory packs the
+upper two bits of each of the three 16 KiB regions into 4,096 six-bit rows.
+Each access samples both memories. A store completes on the first enabled
+edge and commits a merged word on the next clock, even across a pause or
+guest reset. An access to the same word receives the forwarded result.
+An access to another region at the same offset also receives the whole
+updated six-bit row to preserve the other regions on consecutive writes.
+The [TCM bench](sim/tcm.cpp) checks these collisions, all pairs of byte
+masks, resets, stalls, load mode, fetch priority and remapping against
+a byte-addressed reference.
 
 ## Devices and limits
 

@@ -27,23 +27,29 @@ module nds_tcm (
     assign ready = hit && (write || pending);
     wire issue = ce && hit && !pending;
 
-    // Three 10-bit lanes and a two-bit tail allow full-word M20K writes
-    // without dedicating a physical byte enable to each guest byte.
+    // Pack the upper two bits of each 16 KiB region at the same offset
+    // into a single row. A 12288 x 2 memory occupied six M20Ks.
     (* ramstyle = "M20K, no_rw_check" *) logic [29:0] body [0:12287];
-    (* ramstyle = "M20K, no_rw_check" *) logic [1:0] tail [0:12287];
-    logic [29:0] body_q;
-    logic [1:0] tail_q;
+    (* ramstyle = "M20K, no_rw_check" *) logic [5:0] tails [0:4095];
+    logic [29:0] body_q, forwarded;
+    logic [5:0] tails_q, forwarded_tails;
     logic commit = 0;
     logic [13:0] dest;
     logic [3:0] mask;
-    logic [31:0] data, merged, forwarded;
-    logic collision;
+    logic [31:0] data, merged;
+    logic collision, row_collision;
 
-    // A read or a second partial store at the committing address must
-    // consume the previously merged word, regardless of RAM collision mode.
-    assign rdata = collision ? forwarded : {tail_q,body_q};
+    // Forward a whole tail row even if the next access belongs to
+    // another region. It must preserve the two bits just written.
+    wire [5:0] old_tails = row_collision ? forwarded_tails : tails_q;
+    wire [1:0] upper = old_tails[{dest[13:12],1'b0}+:2];
+    assign rdata = {upper,collision ? forwarded : body_q};
     for (genvar n = 0; n < 4; n++) begin : g_byte
         assign merged[n*8+:8] = mask[n] ? data[n*8+:8] : rdata[n*8+:8];
+    end
+    wire [5:0] next_tails;
+    for (genvar n = 0; n < 3; n++) begin : g_tail
+        assign next_tails[2*n+:2] = dest[13:12] == n ? merged[31:30] : old_tails[2*n+:2];
     end
 
     always_ff @(posedge clk) begin
@@ -51,9 +57,11 @@ module nds_tcm (
         else if (ce) pending <= hit && !ready;
         if (issue) begin
             body_q <= body[index];
-            tail_q <= tail[index];
+            tails_q <= tails[index[11:0]];
             collision <= commit && index == dest;
-            forwarded <= merged;
+            row_collision <= commit && index[11:0] == dest[11:0];
+            forwarded <= merged[29:0];
+            forwarded_tails <= next_tails;
             dest <= index;
             data <= wdata;
             mask <= wstrb;
@@ -63,7 +71,7 @@ module nds_tcm (
         commit <= issue && write;
         if (commit) begin
             body[dest] <= merged[29:0];
-            tail[dest] <= merged[31:30];
+            tails[dest[11:0]] <= next_tails;
         end
     end
 endmodule

@@ -89,6 +89,22 @@ struct Test {
         for (unsigned i=0; i<dtcm; i+=4) access(Data,base+i);
         for (unsigned i=0; i<itcm; i+=4) access(Code,i);
 
+        // All three physical words share a tail row. Chain overlapping
+        // stores with no idle edge, then check every region independently.
+        for (unsigned i : {0u, 4u, dtcm-4}) {
+            for (unsigned lanes=1; lanes<=15; ++lanes) {
+                access(Code,i,8);
+                access(Code,i+dtcm,lanes);
+                access(Data,base+i,15);
+                access(Code,i,lanes);
+                access(Data,base+i,8);
+                access(Code,i+dtcm,8);
+                access(Code,i,0,true);
+                access(Code,i+dtcm);
+                access(Data,base+i);
+            }
+        }
+
         d.cp15_dtcm = base | 0x10; // 128 KiB aperture
         d.cp15_itcm = 0x20;        // 32 MiB aperture ending just before DTCM
         for (Bank bank : {Data,Code}) {
