@@ -7,6 +7,8 @@ static void cube(Machine& m, const std::string& path) {
     for (unsigned f = 1; f <= 3; ++f) {
         m.frame();
         check(!m.first_fault && m.misses.empty(), "Cube CPU or bus fault");
+        check(m.gx_front_max == 12 && !m.gx_rejected && !m.gx_late,
+              "Cube triangle count, rejection or late scanline");
         auto sample = [&](unsigned offset) { return word(m.image.ram, 0x10000+offset); };
         unsigned depth = (sample(4) >> 16) & 511;
         check((sample(4) & 0xfe00ffff) == 0x0a000000 && depth && depth < 128, "GX FIFO");

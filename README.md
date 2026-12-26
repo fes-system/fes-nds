@@ -19,6 +19,8 @@ A [fifth program](cores/fes-nds/diagnostic/save.md) boots twice to check that
 a save made through ARM7 serial I/O survives a process restart. The
 [clock program](cores/fes-nds/diagnostic/clock9.S) sets and rolls back a leap
 date and tests the ARM7 interrupt line.
+The [Overload test](cores/fes-nds/diagnostic/overload9.S) submits more
+triangles than the prototype can hold and measures missed scanlines.
 
 The [DE25 session simulation](boards/de25nano/nds/README.md) runs the same
 machine through a host loader, external memory bridge, and the shared FES
@@ -73,7 +75,7 @@ build/machine/Vnds_machine build/cube.nds --frames 3 --capture build/sample.ppm
 ```
 
 - `test` lints the complete machine and checks the loader, peripherals, memory arbitration, audio, video, backup devices and offline Wi-Fi registers.
-- `diagnostic` builds six images and checks guest results on both CPUs. It writes the three raw 256 × 384 PPM captures under `build/`.
+- `diagnostic` builds seven images and checks guest results on both CPUs. It writes the three raw 256 × 384 PPM captures under `build/`.
 - `synth` runs generic Yosys hierarchy, memory and structural checks. This check gives no board fit or timing evidence.
 
 ## Scripted controls
@@ -135,6 +137,14 @@ a long startup copy from a guest waiting for an interrupt, it counts accepted
 main RAM writes and distinct 4 KiB pages written during that frame. A zero
 exit status means the run ended without a detected CPU fault. A stalled or
 blank program can still exit successfully.
+
+Each `GX frame` trace line reports the largest active list during that
+frame (`front max`), visible triangles discarded when the building list
+was full (`rejected`) and scanlines that ran out of drawing time (`late`).
+The counters start over each frame, even when the guest leaves the status
+bits set. A frame spans the list swap at vertical blank, so its maximum
+can include both lists. A zero count for both kinds of loss does not
+guarantee accurate rendering.
 
 - `--system DIR` reads a 16 KiB `bios7.bin`, 4 KiB `bios9.bin` and 256 KiB
   `firmware.bin` from that directory. The firmware supplies the user profile,

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Vnds_machine.h"
+#include "Vnds_machine___024root.h"
 #include "image.h"
 #include "storage.h"
 #include "input.h"
@@ -47,6 +48,7 @@ struct Machine {
     std::vector<int16_t> sound;
     uint64_t ticks = 0, waits = 0;
     unsigned rom_words = 0, save_reads = 0, save_writes = 0;
+    unsigned gx_front_max = 0, gx_rejected = 0, gx_late = 0;
     unsigned main_writes = 0;
     std::bitset<1024> written_pages;
     unsigned frames = 0, count = 0;
@@ -101,6 +103,7 @@ struct Machine {
     void frame(Controls* controls = nullptr) {
         sound.clear();
         rom_words = save_reads = save_writes = 0;
+        gx_front_max = gx_rejected = gx_late = 0;
         main_writes = 0;
         written_pages.reset();
         for (auto& cpu : accesses) cpu.clear();
@@ -111,6 +114,13 @@ struct Machine {
             dut.mem_ready = !stalls || ((ticks*37u % 19) > 4);
             dut.eval();
             if (dut.bus_ce) {
+                // Sample before the enabled edge. A frame spans the VBlank
+                // list swap, and idle master clocks can repeat an event.
+                const unsigned gx = dut.rootp->
+                    nds_machine__DOT__bus__DOT__peripherals__DOT__video__DOT__geometry__DOT__gx_trace;
+                gx_front_max = std::max(gx_front_max, gx & 511u);
+                gx_rejected += (gx >> 9) & 1;
+                gx_late += gx >> 10;
                 if (dut.mem_valid) {
                     check(!(dut.mem_addr & 3), "unaligned RAM request");
                     dut.mem_rdata = word(image.ram, dut.mem_addr);
@@ -180,6 +190,10 @@ struct Machine {
         }
         ++frames;
         check(count == dots, "short frame");
+        // Interactive play and some diagnostics only call report() on exit.
+        if (trace)
+            std::cout << "GX frame " << frames << " front max=" << gx_front_max
+                      << " rejected=" << gx_rejected << " late=" << gx_late << "\n";
     }
 
     void report() const {

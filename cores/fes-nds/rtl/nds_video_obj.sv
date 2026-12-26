@@ -155,7 +155,9 @@ module nds_video_obj #(
     wire [5:0] y = affine ? sy[5:0] : attr[29] ? height_px[5:0]-1'b1-v[5:0] : v[5:0];
 
     wire [9:0] name = attr[41:32];
-    wire [17:0] tile_base = {3'd0,name,5'd0} << (display[4] ? display[21:20] : 0);
+    // In 2D mode 8bpp tiles occupy aligned pairs of 32-byte slots.
+    wire [9:0] tile_name = {name[9:1],name[0] && (display[4] || !eight)};
+    wire [17:0] tile_base = {3'd0,tile_name,5'd0} << (display[4] ? display[21:20] : 0);
     wire [17:0] tile_line = display[4] ?
         (({15'd0,y[5:3]} << width_log) << (eight ? 3 : 2)) : {5'd0,y[5:3],10'd0};
     wire [17:0] tile_offset = eight ? {9'd0,x[5:3],y[2:0],x[2:0]} :

@@ -100,7 +100,7 @@ build/bootstrap.h: build/boot9.bin build/boot7.bin
 build/panels.nds: build/arm9.bin build/arm7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/arm7.bin $@
 
-build/cube.nds: build/cube9.bin build/arm7.bin diagnostic/image.py
+build/cube.nds build/overload.nds: build/%.nds: build/%9.bin build/arm7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/arm7.bin $@
 
 build/%.nds: build/%9.bin build/%7.bin diagnostic/image.py
@@ -111,7 +111,7 @@ $(SIM): $(RTL) $(ARM) sim/machine.cpp sim/panels.h sim/beacon.h sim/cube.h sim/i
 		-CFLAGS "-std=c++17 -I$(abspath build) $(SDL_FLAGS)" -LDFLAGS "$(SDL_LIBS)" \
 		$(RTL) $(ARM) $(abspath sim/machine.cpp)
 
-machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/clock.nds
+machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/clock.nds build/overload.nds
 
 build/session/Vnds_session: $(SESSION) sim/session.vlt sim/session.cpp sim/image.h build/bootstrap.h Makefile | build/OWNER
 	$(VERILATOR) $(VFLAGS) $(GUARD_RESET) --top-module nds_session $(COMMON) --Mdir $(@D) \
@@ -129,6 +129,7 @@ diagnostic: machine build/session/Vnds_session build/loader/Vnds_loader
 	$(SIM) build/probe.nds --probe --stalls --trace
 	$(SIM) build/clock.nds --clock --stalls
 	$(SIM) build/cube.nds --cube --capture build/cube.ppm
+	python3 sim/overload.py $(SIM) build/overload.nds
 	$(SIM) build/panels.nds --panels --capture build/panels.ppm
 	$(SIM) build/touch.nds --beacon --capture build/beacon.ppm
 	python3 sim/replay.py $(SIM) build/touch.nds

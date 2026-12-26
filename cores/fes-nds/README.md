@@ -165,6 +165,21 @@ use the programmable color table. Pixel tests drive the registers and
 check raw colors, ordering, fog interpolation, silhouettes and shadows.
 
 The prototype holds 256 triangles per list and has a bounded scanline budget.
+The [rasterizer](rtl/nds_video_raster.sv) evaluates the three edge functions
+at the center of each sample. It advances eight columns when an increasing
+edge is still negative eight columns ahead. It ends the span when a failed
+edge cannot recover. All three interpolation weights use the same new X.
+The last allowed sample enters the pipeline on line cycle 2104 and writes
+the row on cycle 2121.
+
+The [video bench](sim/video.cpp) places 20 full-width wedges ahead of a
+final triangle. It checks every pixel on the first 24 rows, distinguishes
+an exact deadline from a miss by one column and verifies that triangle 257
+cannot corrupt the stored list. [Overload](diagnostic/overload9.S) exercises
+both limits from ARM9. Run it with `--trace` to see which frame incurred the
+loss. Since rendering leads scanout by two lines, the first two deadlines
+of a new list fall in the preceding frame's vertical blank.
+
 Clipping, projection, perspective, Z, lighting and color use fixed-point
 approximations. W buffering, antialiasing and accurate memory contention
 remain open. Textured shadows need further comparison.
