@@ -25,6 +25,10 @@ struct Bench {
         dut.ce = 0;
         dut.reset = 1;
         dut.keys = dut.lid_closed = dut.pen_down = 0;
+        dut.touch_x = dut.touch_y = 0;
+        dut.mic_sample = 0;
+        dut.firmware_data = dut.firmware_present = 0;
+        dut.external_events = dut.swap_read = 0;
         dut.addr = dut.wdata = 0;
         dut.valid = dut.wstrb = 0;
         dut.eval();
@@ -35,6 +39,15 @@ struct Bench {
     }
 
     std::array<uint32_t, 2> step(Access a = {}, Access b = {}, bool ce = true) {
+        // The machine has a master clock between bus enables. This is
+        // the second phase of a packed VRAM access.
+        if (ce && dut.ce) {
+            dut.ce = 0;
+            dut.clk = 0;
+            dut.eval();
+            dut.clk = 1;
+            dut.eval();
+        }
         dut.clk = 0;
         dut.ce = ce;
         dut.valid = (a.addr != 0) | ((b.addr != 0) << 1);
@@ -42,6 +55,7 @@ struct Bench {
         dut.wdata = a.data | (uint64_t(b.data) << 32);
         dut.wstrb = a.strobe | (b.strobe << 4);
         dut.eval();
+        check(!dut.stall, "single-beat bench stalled");
         if (dut.hit != dut.valid) {
             uint32_t bad = ((dut.hit ^ dut.valid) & 1) ? a.addr : b.addr;
             throw std::runtime_error("unexpected address decode at " + std::to_string(bad));

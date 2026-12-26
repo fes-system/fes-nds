@@ -3,36 +3,152 @@
 A native Nintendo DS core in development for [FES](https://github.com/fes-system/fes).
 The first target is the original DS on DE25-Nano.
 
-Two original programs already talk through the RTL in host simulation. ARM9
-requests an input sample. ARM7 enters Thumb, reads the buttons and pen state,
-and replies. ARM9 draws both panels through the DS tile and palette registers.
-The bars, left to right, show A, X and pen-down. This capture has A and the pen
-pressed.
+The Verilator runner executes both guest programs on FES ARM processor RTL.
+It boots a plain dual-program `.nds` image and models the machine in a single
+clock domain. The host supplies backing storage, keys, pen and clock settings,
+and collects the two panel streams and stereo samples. Simulation is much
+slower than real time. There is no FPGA package or qualified game list yet.
 
-![Raw simulated DS panels with the first and third bars lit](.github/panels.png)
+| [Beacon](cores/fes-nds/diagnostic/touch.md) | [Cube](cores/fes-nds/diagnostic/cube.md) | Input panels |
+| --- | --- | --- |
+| ![Beacon game after scoring one point](.github/beacon.png) | ![Solid cube rendered by the geometry engine](.github/cube.png) | ![ARM9 and ARM7 panel labels, A and pen down](.github/panels.png) |
 
-Verilator runs the DS peripherals and Unicorn executes the instructions.
-The simulation starts at each program's entry point. There is no CPU RTL,
-cartridge boot, game support or board package yet.
+These are unscaled captures from original test programs. The [fourth program](cores/fes-nds/diagnostic/probe.md)
+tests both IRQ stacks, sleep, timers, TCM, card transfers, DMA and IPC.
+A [fifth program](cores/fes-nds/diagnostic/save.md) boots twice to check that
+a save made through ARM7 serial I/O survives a process restart. The
+[clock program](cores/fes-nds/diagnostic/clock9.S) sets and rolls back a leap
+date and tests the ARM7 interrupt line.
+
+The [DE25 session simulation](boards/de25nano/nds/README.md) runs the same
+machine through a host loader, external memory bridge, and the shared FES
+video, audio and memory window RTL. Both guest programs run in the FPGA
+logic model. No physical board is required to run the tests.
 
 ## Run locally
 
-On Debian 13 the complete tool set is available as packages.
+Install the tools on Debian 13. Point `FES_ROOT` at a FES checkout containing
+the [shared processor](https://github.com/fes-system/fes/tree/6b20acf1450957da417ee4d1d890429a060eb24c/sources/misteross/cores/fes-common/rtl/arm).
+For a standalone build, the following commands fetch the revision used by CI
+from the repository root.
 
 ```sh
-apt-get install make g++ verilator pkg-config libunicorn-dev binutils-arm-none-eabi yosys
-make -C cores/fes-nds test diagnostic synth
+apt-get install git make g++ python3 verilator libsdl2-dev binutils-arm-none-eabi yosys
+export FES_ROOT="$PWD/build/fes"
+mkdir -p build
+printf 'owner: fes-nds local build\npurpose: shared CPU dependency\nwhen: after simulation\n' > build/OWNER
+git init "$FES_ROOT"
+git -C "$FES_ROOT" sparse-checkout set sources/misteross/cores/fes-common/rtl/arm sources/misteross/boards/de25nano/shared-rtl sources/misteross/boards/de25nano/pc386
+git -C "$FES_ROOT" fetch --filter=blob:none --depth=1 https://github.com/fes-system/fes 6b20acf1450957da417ee4d1d890429a060eb24c
+git -C "$FES_ROOT" checkout --detach FETCH_HEAD
+cd cores/fes-nds
+make machine
+build/machine/Vnds_machine build/touch.nds --play
 ```
 
-| Target | What it checks |
-| --- | --- |
-| `test` | Verilator lint, concurrent FIFO traffic, interrupts, LCD timing, scrolling, tile flips, palette banks and display swapping. Only Make, Verilator and a C++17 compiler are needed. |
-| `diagnostic` | Assembles both programs and checks every pixel on both panels for all eight A, X and pen combinations. Writes the unscaled sample above to `cores/fes-nds/build/panels.ppm`. |
-| `synth` | Yosys checks hierarchy, logic and the six generic memories before technology mapping. |
+With a family checkout at `FES/out/dev/fes-nds`, the Makefile finds FES
+automatically. Use `build/cube.nds` for the geometry demo. Input is sampled
+once per guest frame. SDL events are processed throughout simulation, so
+a short tap registers for one frame. Pause, step and quit take effect at
+frame boundaries. On a busy host a single frame can take several seconds.
 
-See the [machine design and limits](cores/fes-nds/README.md) for the register
-coverage, timing assumptions, shared processor plan and DE25 memory budget.
-All guest programs and artwork are original. No game, BIOS or firmware images
-are included.
+| DS control | Host |
+| --- | --- |
+| D-pad | Arrow keys |
+| A / B / X / Y | Z / X / A / S |
+| L / R | Q / W |
+| Select / Start | Backspace / Return |
+| Pen | Left mouse button on the lower panel |
+| Simulated microphone blow | Hold M |
+| Close lid / quit | Hold L / press Escape |
+| Pause or resume / advance one frame | Space / period |
+
+## Headless checks
+
+Run these in `cores/fes-nds`. The tests use no vendor files.
+
+```sh
+make test diagnostic synth
+build/machine/Vnds_machine build/cube.nds --frames 3 --capture build/sample.ppm
+```
+
+- `test` lints the complete machine and checks the loader, peripherals, memory arbitration, audio, video, backup devices and offline Wi-Fi registers.
+- `diagnostic` builds six images and checks guest results on both CPUs. It writes the three raw 256 × 384 PPM captures under `build/`.
+- `synth` runs generic Yosys hierarchy, memory and structural checks. This check gives no board fit or timing evidence.
+
+## Scripted controls
+
+For repeatable headless input, supply `--frames N` and one or more
+`--at FRAME,HEXKEYS[,X,Y]` arguments in increasing frame order. Frames
+start at 1. Each argument replaces the entire state until the next change.
+Decimal X and Y press the pen on the lower panel. Omitting them lifts it.
+For example, the following run presses Beacon’s first target on frame 2,
+releases it on frame 4 and holds B to reset the score on frame 7.
+
+```sh
+build/machine/Vnds_machine build/touch.nds --frames 8 --at 2,0,64,64 --at 4,0 --at 7,2
+```
+
+The hexadecimal mask uses bits 0 through 13 for A, B, Select, Start, Right,
+Left, Up, Down, R, L, X, Y, lid closed and simulated blowing, respectively.
+The diagnostic compares the raw result of a scripted pen press with the
+guest game test.
+
+## Continuing a run
+
+Use a private checkpoint to try a different sequence of inputs without
+waiting for the guest to boot again. From `cores/fes-nds` on Linux, run
+
+```sh
+build/machine/Vnds_machine build/touch.nds --frames 2 --at 2,0,64,64 --checkpoint build/tap.ndsstate
+build/machine/Vnds_machine build/touch.nds --resume build/tap.ndsstate --frames 1 --capture build/next.ppm
+```
+
+The second command captures frame 3. Both `--frames` and `--at` count from
+the start of the new invocation. Headless runs retain the last input
+until the next change. The SDL window samples its own inputs. The guest
+clock, RAM, processor state, synthetic microphone sequence, stalls and
+backup chip contents survive the restart.
+
+**Load only checkpoints you made yourself.** They include private guest
+data and use Verilator's internal representation. The runner compares the
+executable (via `/proc/self/exe`), ROM, BIOS, firmware and save size before
+restoring. Use the same binary, system files and chip size. The checksum
+detects accidental corruption. It provides no authentication. To avoid
+rolling back newer progress, an existing `--save` file must match the
+checkpoint. Omit `--save` to try an earlier state with volatile backup.
+
+## Private software tests
+
+After `make machine`, run `build/inspect "/path/to/library"` for a read-only
+check of the `.nds` files in one directory. The tool reads the first 512
+bytes of each file and checks the same address, length, overlap and entry
+rules as the loader. It reports aggregate counts without listing titles.
+An accepted layout says nothing about the program's ability to run.
+
+The runner takes a local image as its first argument. The default headless
+run lasts two frames. Use `--frames N` to change it, `--stalls` for deterministic
+memory waits and `--trace` to count I/O reads and writes by address. The
+trace also reports ROM words, save bytes, nonzero audio samples and the
+number of distinct colours on each raw panel for every frame. To distinguish
+a long startup copy from a guest waiting for an interrupt, it counts accepted
+main RAM writes and distinct 4 KiB pages written during that frame. A zero
+exit status means the run ended without a detected CPU fault. A stalled or
+blank program can still exit successfully.
+
+- `--system DIR` reads a 16 KiB `bios7.bin`, 4 KiB `bios9.bin` and 256 KiB
+  `firmware.bin` from that directory. The firmware supplies the user profile,
+  touch calibration and SPI reads. Entry still uses the original direct-start
+  stub. Firmware menu boot and protected card protocols are outside this path.
+- `--save PATH` enables a raw backup file. An existing image selects the size.
+  For a new file, set `--save-size` in bytes. Supported EEPROM sizes are
+  512, 8192 and 65536 (default). Flash sizes are 262144, 524288 and 1048576.
+  Choose the right chip for the program. There is no title database. A changed
+  save is committed on a normal exit. Without `--save`, writes are volatile.
+- Use private paths for all software, system files, saves, captures and logs.
+  Keep them out of source control.
+
+See the [machine design and limits](cores/fes-nds/README.md) for what is
+implemented and what still needs hardware comparison.
 
 Licensed under [GPL-3.0-or-later](LICENSE).

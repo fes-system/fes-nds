@@ -3,39 +3,151 @@ VERILATOR ?= verilator
 CROSS ?= arm-none-eabi-
 JOBS ?= 4
 YOSYS ?= yosys
-SIM := sim
-RTL := $(addprefix rtl/,nds_lcd.sv nds_ipc.sv nds_video.sv nds_io.sv)
-VFLAGS := -Wall --top-module nds_io
+FES_ROOT ?= ../../../../../
+ARM := $(FES_ROOT)/sources/misteross/cores/fes-common/rtl/arm/fes_arm.sv
+RTL := $(wildcard rtl/*.sv)
+DE25 := $(FES_ROOT)/sources/misteross/boards/de25nano
+DISPLAY := ../../boards/de25nano/nds/nds_display.sv $(DE25)/shared-rtl/fes_de25_raw_capture_dyn.v
+GUARD := $(FES_ROOT)/sources/misteross/cores/fes-common/rtl/fes_hps_ddr_guard.v
+GUARD_RESET := -DFES_HPS_DDR_GUARD_RESET=1
+SESSION := $(RTL) $(ARM) $(DISPLAY) ../../boards/de25nano/nds/nds_session.sv \
+	$(DE25)/shared-rtl/fes_de25_pcm_capture.v $(DE25)/shared-rtl/fes_de25_hps_window_capture.v \
+	build/fes_hps_ddr_guard.v
+VFLAGS := -Wall
+COMMON := --cc --exe --build -j $(JOBS)
+BLOCKS := aux audio video card wifi bus backing
+IO := rtl/nds_io.sv rtl/nds_ipc.sv rtl/nds_lcd.sv $(wildcard rtl/nds_aux*.sv rtl/nds_video*.sv)
+SIM := build/machine/Vnds_machine
+SDL_FLAGS := $(shell sdl2-config --cflags 2>/dev/null)
+SDL_LIBS := $(shell sdl2-config --libs 2>/dev/null)
 
-.PHONY: test lint diagnostic synth
-test: lint build/test/Vnds_io
+.PHONY: test lint diagnostic synth machine
+test: lint build/bank/Vnds_video_bank build/geometry_fifo/Vnds_video_fifo build/display/Vnds_display build/controls build/image_test build/test/Vnds_io $(foreach b,$(BLOCKS),build/$(b)/Vnds_$(b))
+	build/controls
+	build/bank/Vnds_video_bank
+	build/geometry_fifo/Vnds_video_fifo
+	build/display/Vnds_display
+	build/image_test
 	build/test/Vnds_io
+	$(foreach b,$(BLOCKS),build/$(b)/Vnds_$(b) && ) true
 
-lint:
-	$(VERILATOR) --lint-only $(VFLAGS) $(RTL)
+build/geometry_fifo/Vnds_video_fifo: rtl/nds_video_fifo.sv sim/geometry_fifo.cpp Makefile | build/OWNER
+	$(VERILATOR) $(VFLAGS) --top-module nds_video_fifo $(COMMON) --Mdir $(@D) \
+		-CFLAGS "-std=c++17" $< $(abspath sim/geometry_fifo.cpp)
+
+build/bank/Vnds_video_bank: rtl/nds_video_bank.sv rtl/nds_video_bank_ram.sv sim/bank.cpp Makefile | build/OWNER
+	$(VERILATOR) $(VFLAGS) --top-module nds_video_bank -GID=0 $(COMMON) --Mdir $(@D) \
+		-CFLAGS "-std=c++17 -DBANK_ID=0" $(filter %.sv,$^) $(abspath sim/bank.cpp)
+
+build/display/Vnds_display: $(DISPLAY) sim/display.cpp Makefile | build/OWNER
+	$(VERILATOR) $(VFLAGS) --top-module nds_display $(COMMON) --Mdir $(@D) \
+		-CFLAGS "-std=c++17" $(DISPLAY) $(abspath sim/display.cpp)
+
+build/controls: sim/controls.cpp sim/controls.h Makefile | build/OWNER
+	$(CXX) -std=c++17 -Wall -Wextra -Werror $(SDL_FLAGS) $< $(SDL_LIBS) -o $@
+
+build/image_test build/inspect: build/%: sim/%.cpp sim/image.h sim/storage.h sim/input.h build/bootstrap.h Makefile | build/OWNER
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ibuild $< -o $@
+
+# Reuse the pinned DE25 derivation so the window and its guard discard
+# outstanding commands together on a bridge reset.
+build/fes_hps_ddr_guard.v: $(GUARD) $(DE25)/pc386/derive.py Makefile | build/OWNER
+	python3 -B -c 'from pathlib import Path; import sys; sys.path.insert(0,sys.argv[1]); from derive import retarget_window_guard; Path(sys.argv[3]).write_bytes(retarget_window_guard(Path(sys.argv[2]).read_bytes())[0])' "$(DE25)/pc386" "$<" "$@"
+
+lint: build/fes_hps_ddr_guard.v
+	$(VERILATOR) --lint-only $(VFLAGS) $(GUARD_RESET) --top-module nds_session sim/session.vlt $(SESSION)
 
 build/OWNER:
 	mkdir -p build
-	printf 'owner: fes-nds / local simulation\npurpose: Verilator and ARM test builds\nwhen: after simulation\n' > $@
+	printf 'owner: Codex / fes-nds / simulation\npurpose: Verilator and ARM test builds\nwhen: after simulation\n' > $@
 
-build/test/Vnds_io: $(RTL) $(SIM)/test.cpp $(SIM)/fifo_random.h $(SIM)/bench.h Makefile | build/OWNER
-	$(VERILATOR) $(VFLAGS) --cc --exe --build -j $(JOBS) --Mdir build/test \
-		-CFLAGS "-std=c++17" $(RTL) $(abspath $(SIM)/test.cpp)
+build/test/Vnds_io: $(IO) sim/test.cpp sim/fifo_random.h sim/bench.h Makefile | build/OWNER
+	$(VERILATOR) $(VFLAGS) --top-module nds_io $(COMMON) --Mdir $(@D) \
+		-CFLAGS "-std=c++17" $(IO) $(abspath sim/test.cpp)
+
+define block
+build/$(1)/Vnds_$(1): $$(wildcard rtl/nds_$(1)*.sv) sim/$(1).cpp Makefile | build/OWNER
+	$$(VERILATOR) $$(VFLAGS) --top-module nds_$(1) $$(COMMON) --Mdir $$(@D) \
+		-CFLAGS "-std=c++17" $(2) $$(filter %.sv,$$^) $$(abspath sim/$(1).cpp)
+endef
+$(eval $(call block,aux))
+$(eval $(call block,audio))
+$(eval $(call block,wifi))
+$(eval $(call block,backing))
+$(eval $(call block,video))
+build/bus/Vnds_bus: $(filter-out rtl/nds_machine.sv rtl/nds_loader.sv rtl/nds_system.sv rtl/nds_backing.sv,$(RTL))
+$(eval $(call block,bus))
+$(eval $(call block,card,-GRTC_HZ=65536 -CFLAGS -DTEST_RTC_HZ=65536))
 
 build/%.bin: diagnostic/%.S Makefile | build/OWNER
 	$(CROSS)as -o build/$*.o $<
-	$(CROSS)ld -Ttext=$(if $(filter arm9,$*),0x02000000,0x03800000) -o build/$*.elf build/$*.o
+	$(CROSS)ld -Ttext=$(if $(filter %9,$*),0x02000000,0x03800000) -o build/$*.elf build/$*.o
 	$(CROSS)objcopy -O binary -j .text build/$*.elf $@
 
-build/diagnostic/Vnds_io: $(RTL) $(SIM)/diagnostic.cpp $(SIM)/bench.h Makefile | build/OWNER
-	pkg-config --atleast-version=2.0 unicorn
-	$(VERILATOR) $(VFLAGS) --cc --exe --build -j $(JOBS) --Mdir build/diagnostic \
-		-CFLAGS "-std=c++17 $(shell pkg-config --cflags unicorn)" \
-		-LDFLAGS "$(shell pkg-config --libs unicorn)" $(RTL) $(abspath $(SIM)/diagnostic.cpp)
+build/clock7.bin: diagnostic/clock9.S Makefile | build/OWNER
+	$(CROSS)as --defsym ARM7=1 -o build/clock7.o $<
+	$(CROSS)objcopy -O binary -j .text build/clock7.o $@
 
-diagnostic: build/diagnostic/Vnds_io build/arm9.bin build/arm7.bin
-	$^ build/panels.ppm
+build/boot%.bin: diagnostic/bootstrap.S Makefile | build/OWNER
+	$(CROSS)as --defsym ARM$*=1 -o build/boot$*.o $<
+	$(CROSS)objcopy -O binary -j .text build/boot$*.o $@
 
-# Preserve the two VRAMs, palettes and FIFOs as generic memories.
-synth:
-	$(YOSYS) -Q -p 'read_verilog -sv $(RTL); hierarchy -check -top nds_io; proc; opt; memory -nomap; check -assert; select -assert-count 6 t:$$mem_v2; stat'
+build/bootstrap.h: build/boot9.bin build/boot7.bin
+	python3 -c 'from pathlib import Path; [print("constexpr unsigned char", p.stem, "[] = {", ",".join(map(str,p.read_bytes())), "};") for p in map(Path, "$^".split())]' > $@
+
+build/panels.nds: build/arm9.bin build/arm7.bin diagnostic/image.py
+	python3 diagnostic/image.py $< build/arm7.bin $@
+
+build/cube.nds: build/cube9.bin build/arm7.bin diagnostic/image.py
+	python3 diagnostic/image.py $< build/arm7.bin $@
+
+build/%.nds: build/%9.bin build/%7.bin diagnostic/image.py
+	python3 diagnostic/image.py $(filter %.bin,$^) $@
+
+$(SIM): $(RTL) $(ARM) sim/machine.cpp sim/panels.h sim/beacon.h sim/cube.h sim/image.h sim/storage.h sim/input.h sim/checkpoint.h sim/controls.h sim/clock.h build/bootstrap.h Makefile | build/OWNER
+	$(VERILATOR) $(VFLAGS) --top-module nds_machine $(COMMON) --savable --Mdir $(@D) \
+		-CFLAGS "-std=c++17 -I$(abspath build) $(SDL_FLAGS)" -LDFLAGS "$(SDL_LIBS)" \
+		$(RTL) $(ARM) $(abspath sim/machine.cpp)
+
+machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/clock.nds
+
+build/session/Vnds_session: $(SESSION) sim/session.vlt sim/session.cpp sim/image.h build/bootstrap.h Makefile | build/OWNER
+	$(VERILATOR) $(VFLAGS) $(GUARD_RESET) --top-module nds_session $(COMMON) --Mdir $(@D) \
+		-CFLAGS "-std=c++17 -I$(abspath build)" sim/session.vlt $(SESSION) $(abspath sim/session.cpp)
+
+build/loader/Vnds_loader: $(RTL) $(ARM) sim/loader.cpp sim/image.h build/bootstrap.h Makefile | build/OWNER
+	$(VERILATOR) $(VFLAGS) --top-module nds_loader $(COMMON) --Mdir $(@D) \
+		-CFLAGS "-std=c++17 -I$(abspath build)" $(RTL) $(ARM) $(abspath sim/loader.cpp)
+
+diagnostic: machine build/session/Vnds_session build/loader/Vnds_loader
+	build/loader/Vnds_loader build/probe.nds
+	build/session/Vnds_session build/probe.nds build/save.nds
+	build/inspect build
+	python3 sim/save.py $(SIM) build/save.nds
+	$(SIM) build/probe.nds --probe --stalls --trace
+	$(SIM) build/clock.nds --clock --stalls
+	$(SIM) build/cube.nds --cube --capture build/cube.ppm
+	$(SIM) build/panels.nds --panels --capture build/panels.ppm
+	$(SIM) build/touch.nds --beacon --capture build/beacon.ppm
+	python3 sim/replay.py $(SIM) build/touch.nds
+
+# Count memory definitions separately from their instances. Four raster
+# rows share one module and the 36 VRAM lanes share eight parameter sets.
+MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
+	select -assert-count 36 *nds_video_bank*/t:*nds_video_bank_ram*; \
+	select -assert-count 8 *nds_video_bank_ram*/t:$$mem_v2; \
+	select -assert-count 4 nds_video_raster/t:nds_video_raster_row; \
+	select -assert-count 1 nds_video_raster_row/t:$$mem_v2; \
+	select -assert-count 6 *nds_video_obj*/t:$$mem_v2; \
+	select -assert-count 1 nds_video_fifo/t:$$mem_v2; \
+	select -assert-count 3 nds_wifi/t:$$mem_v2; \
+	select -assert-count 2 nds_tcm/t:$$mem_v2; \
+	select -assert-count 2 nds_ipc/t:$$mem_v2; \
+	select -assert-min 26 *nds_video*/t:$$mem_v2;
+
+synth: build/fes_hps_ddr_guard.v
+	$(YOSYS) -Q -p 'read_verilog -sv $(GUARD_RESET) $(SESSION); hierarchy -check -top nds_session; proc; opt; memory -nomap; check -assert; $(MEM_CHECKS) stat'
+
+.PHONY: session-sources
+session-sources: build/fes_hps_ddr_guard.v
+	@printf '%s\n' $(SESSION)

@@ -1,95 +1,177 @@
 # Original DS machine
 
-[nds_io](rtl/nds_io.sv) connects two independent CPU ports to a single clock.
-Port 0 belongs to ARM9 and port 1 to ARM7. One `ce` advances the peripheral
-bus by one cycle. The wrapper supplies an aligned byte address, write data
-and four byte enables. A zero write mask requests a read. Each port samples
-read data just before an edge with `ce && hit`. A held request repeats on
-each enabled cycle. The synchronous reset takes priority even during a pause.
+[nds_machine](rtl/nds_machine.sv) instantiates two [shared FES processors](https://github.com/fes-system/fes/blob/6b20acf1450957da417ee4d1d890429a060eb24c/sources/misteross/cores/fes-common/rtl/arm/README.md).
+Port 0 runs the ARMv5TE subset for ARM9. Port 1 runs ARMv4T for ARM7. All
+RAM mapping, clock enables, arbitration, device state and rendering belong to
+this family. Register definitions follow the published [GBATEK hardware descriptions](https://mgba-emu.github.io/gbatek/#ds-technical-data).
+The models still need comparison with a physical DS.
 
-The register definitions and timing come from published hardware descriptions
-in [GBATEK](https://mgba-emu.github.io/gbatek/#ds-technical-data). The models
-below still need comparison with a physical DS.
+## Boot and timing
 
-## What runs
+The [loader](sim/image.h) checks file extents, instruction alignment, destination
+bounds, RAM mirrors, overlaps and entry points before running a program. It
+copies both segments and the header, initializes shared boot records, and
+starts the processors in separate [original stubs](diagnostic/bootstrap.S).
+The stubs set up banked stacks, power the display engines and configure ARM9
+TCM, then branch to the two entries.
+Images must contain directly executable ARM or Thumb code. Software using BIOS
+services needs local system files. The IRQ probe uses its own synthetic ARM7
+vector. The host clock seeds the RTC on reset.
 
-| Block | Implemented behaviour | Limits |
+A synchronous reset takes priority over clock enables. One enabled master
+cycle advances ARM9. Every second enabled cycle advances ARM7 and the shared
+bus. Every request has an aligned byte address. Four write strobes select
+little-endian byte lanes. Zero strobes select a full word read. CPU and DMA
+clients retain requests through waits. The master completes transfers at
+a rising edge with `bus_ce && mem_valid && mem_ready`. ROM and save use the
+same handshake with their respective signals. ROM reads are aligned words.
+Backup accesses are bytes. Firmware uses a separate read-only byte port.
+
+The shared CPU is multicycle. Instruction and data accesses outside the
+[private ARM9 memories](rtl/nds_tcm.sv) use the common bus.
+There are no caches, MPU checks or chip-specific pipeline timings.
+[nds_bus](rtl/nds_bus.sv) lets an outstanding CPU transaction finish before
+DMA takes over. The two ports alternate under contention, with slots for
+audio playback and capture. A pending grant locks the physical address even
+if the other processor changes WRAM ownership. Video memories arbitrate separately.
+A processor reserves its writable RAM or video port from a swap read
+through the matching write. The bus test races two swap requests against
+a pending DMA transfer and injects stalls between the beats.
+
+The ARM7 and its DMA controller present the next request before the free
+master edge between bus enables. [Wi-Fi RAM](rtl/nds_wifi.sv) reads both
+halfwords on this edge so a store followed by a load through the mirrored
+address sees the new value. The local baseband port uses the same timing.
+The bus test reads adjacent words through both the processor and DMA.
+
+## Backing store
+
+[nds_memory](rtl/nds_memory.sv) translates both views into byte offsets.
+
+| Offset | Capacity | Purpose |
+| --- | ---: | --- |
+| `000000` | 4 MiB | Mirrored main RAM |
+| `400000` | 64 KiB | ARM7 local WRAM |
+| `410000` | 32 KiB | WRAM split by WRAMCNT |
+| `430000` | 16 KiB | ARM7 BIOS, read only |
+| `434000` | 4 KiB | ARM9 high BIOS, read only |
+
+The 32 KiB ITCM and 16 KiB DTCM have their own synchronous RAM arrays.
+Their virtual regions wrap at the physical size. Load mode redirects writes
+while letting reads reach the underlying map. DMA cannot address these
+arrays. ARM9 can execute from ITCM and access DTCM while DMA uses its
+external bus. The guest probe verifies overlap during a main RAM fill.
+ARM7 images can span the shared and local WRAM boundary. The last 2 KiB
+of main RAM are reserved by the loader. No Slot-2 card is emulated.
+
+## Devices and limits
+
+| Block | Implemented behaviour | Open work |
 | --- | --- | --- |
-| [IPC](rtl/nds_ipc.sv) | IPCSYNC nibbles and requests, two 16-word queues, disabled peeks, last-word reads, sender flush, sticky errors and FIFO interrupt edges | Data transfers use whole words. Both ports see pre-edge occupancy. A simultaneous sender flush clears the queue and read history. |
-| [Interrupts and keys](rtl/nds_io.sv) | Per-CPU IME, IE and write-one-to-clear IF, display and IPC sources, KEYINPUT, ARM7 EXTKEYIN and lid-open IRQ | A new event wins over a simultaneous clear. Pen-down is the input from the future touch controller. No coordinates or keypad IRQ yet. |
-| [LCD](rtl/nds_lcd.sv) | Shared VCOUNT, independent DISPSTAT compares and IRQ enables, 355 × 263 dots, six bus cycles per dot | Read-only VCOUNT. Compare interrupts sample at line boundaries. Mid-line compare writes change the live flag only. |
-| [Video](rtl/nds_video.sv) | Both mode 0 BG0 text layers, 4 bits per pixel, 32 × 32 tiles, 16 palettes, transparent index zero, scroll, flips, LCD power and panel swap | Only VRAM A at A BG offset zero and C at B BG. CPU writes to palette and VRAM use halfwords or words. Readback of those memories, bus contention and other layers are absent. |
+| [IPC](rtl/nds_ipc.sv) | IPCSYNC, two 16-word queues, disabled peeks, last-word reads, flush, sticky errors and FIFO interrupt edges | No same-cycle forwarding between queues. |
+| [Interrupts](rtl/nds_io.sv) | Per-CPU IME, IE, write-one-to-clear IF, ARM7 HALT, lid, active-low keys and RCNT latches | Full machine sleep and external link ports. |
+| [Timers and arithmetic](rtl/nds_aux.sv) | Four timers per CPU, prescalers, cascade, keypad IRQ, signed division and integer square root | Hardware timing comparisons, including reload races. |
+| [SPI](rtl/nds_aux_spi.sv) | Touch ADC, signed microphone input, gain, power registers and reads from a supplied flash or built-in synthetic profile | Analog behaviour, variable pressure, firmware writes. |
+| [DMA](rtl/nds_dma.sv) | Four channels per CPU, priority, fill, halfword and word transfers, repeat, reload, immediate, blanking, visible line start, display FIFO, card, Wi-Fi IRQ and geometry triggers | Hardware burst scheduling. Geometry requests are checked between words. |
+| [Card](rtl/nds_card.sv) | Plain block reads, busy, DRQ, transfer IRQ, EXMEM controls, serial EEPROM and flash with busy polling, BCD calendar, alarms and periodic interrupts | Fixed ID, approximate command and erase timing, no protected card protocol, infrared or clock drift correction. |
+| [Sound](rtl/nds_audio.sv) | Sixteen streaming PCM8/16, IMA ADPCM, square and noise voices, pan, looping, volume, bias, output routing and two 8/16-bit capture channels | Analog path and exact capture timing. Two buffered words per voice. Underflow holds the last sample. |
+| [Wi-Fi](rtl/nds_wifi.sv) | Local register access, BB/RF control, 8 KiB memory, power, clock and compare IRQ | Offline idle state only. No radio or host network. |
 
-The FIFO event equations follow [DS IPC](https://mgba-emu.github.io/gbatek/#ds-inter-process-communication-ipc).
-In particular, acknowledging a pending interrupt while its condition remains
-true leaves it cleared. The [FIFO test](sim/fifo_random.h) compares both ports
-to independent software queues for 10,000 seeded transaction pairs.
+The FIFO bench drives 10,000 seeded transaction pairs. The arithmetic bench
+checks 4,096 divider and square root inputs. The [bus test](sim/bus.cpp)
+injects memory waits and checks independent CPU requests, remaps, priority,
+DMA reload and wake. [Probe](diagnostic/probe.md) exercises the same paths
+from guest code. The audio mixer emits a signed stereo sample every 1,024
+bus enables. The SDL runner plays the stream at 32,728 Hz. Slow host
+simulation leaves gaps between sample batches. The signed 12-bit microphone
+input uses zero for silence. Holding M in the runner injects pseudorandom
+samples without opening a recording device.
 
-The [LCD timing](https://mgba-emu.github.io/gbatek/#ds-video-stuff) gives
-2,130 bus cycles per line and 560,190 per frame. Visible pixels end after
-1,536 cycles. HBlank status rises at 1,606 on ARM9 and 1,613 on ARM7.
-VBlank status includes lines 192 through 261. Line 262 stays invisible with
-the flag clear. The [video test](sim/test.cpp) checks these boundaries and
-each visible pixel before and after a screen swap.
+The [RTC guest](diagnostic/clock9.S) sets a leap date over serial GPIO and
+rolls it back, checks PM encoding and tests the RCNT interrupt gate. ARM9
+checks the snapshots after IPC. The [card bench](sim/card.cpp) uses an
+accelerated clock to exercise rollovers, simultaneous alarms, output
+latches and frequency modes. The adjustment register retains its value.
+The model seeds a new calendar on each cold boot.
 
-A map fetch, tile fetch and palette fetch share six cycles per pixel. The
-two engines work in parallel. On a valid sample, `pixel_x` and `pixel_y`
-identify the same point on both physical panels. The low five bits of each
-15-bit colour are red. Memory contents at reset are unspecified. Software
-must initialize the tiles, maps and palette entries it uses.
+The [save test](diagnostic/save.md) checks two 128-byte page writes, readback
+and a second boot on an unchanged file. The serial model streams writes to
+the backing store and uses 8,192 bus cycles for the page or status write
+busy interval. Erase waits for the last accepted byte.
 
-## Host diagnostic
+## Video
 
-[ARM9](diagnostic/arm9.S) runs at `0x02000000` and [ARM7](diagnostic/arm7.S)
-at `0x03800000`. The [driver](sim/diagnostic.cpp) uses Unicorn's ARM946
-and TI925T models. The TI925T executes the ARMv4T instructions used here.
-Each has a private code page. The driver alternates bounded instruction
-batches, advances the RTL on memory-mapped accesses and then clocks an
-entire frame after setup. Instruction counts, execution timing and main RAM
-arbitration cannot be inferred from this run. The separate bus bench drives
-same-cycle accesses.
+[nds_lcd](rtl/nds_lcd.sv) advances 355 × 263 dots, six bus enables per dot,
+or 560,190 bus enables per frame. HBlank rises at 1,606 on ARM9 and 1,613 on
+ARM7. VBlank covers lines 192 through 261. Line 262 stays invisible. A valid
+sample carries a common X and Y and one RGB555 value per physical panel. The
+low five bits are red. The runner captures both panels before scaling.
 
-## Shared processors
+[nds_video](rtl/nds_video.sv) connects nine retained VRAM banks, two engines,
+palette RAM, OAM, capture and the main display FIFO. CPU memory reads stall
+for a synchronous response. Display layers include text, affine, bitmap,
+regular and affine objects, windows, priority, BG and OBJ mosaic, effects
+and master brightness. Display DMA supplies four words per eight pixels,
+starting on the next frame and stopping at VBlank. The bus bench verifies
+a complete main-memory frame with memory waits.
+Software must initialize its own maps, tiles, palettes and object attributes.
 
-The [native family rules](https://github.com/fes-system/fes/blob/main/docs/native-core-repos.md#parts-that-several-families-share)
-place reusable processor RTL and standalone tests in FES under
-`sources/misteross/cores/fes-common/{rtl,sim}/<part>`. Address decoding,
-clock enables, arbitration and DS devices belong here.
+The two memory ports in each [VRAM bank](rtl/nds_video_bank.sv) read on
+the bus enable and commit writes on the following master edge. Each word
+uses three ten-bit lanes for the low 15 bits of each halfword. A fourth
+lane packs the high bits of four adjacent words into one byte. When
+capture and CPU writes share an entry, both changes are merged. Capture
+wins a collision on the same halfword. Bank tests cover both collisions
+and unrelated halfwords sharing the high-bit array.
 
-Start with an ARM7TDMI there. The existing Dreamcast
-[AICA sound CPU](https://github.com/fes-system/fes/blob/475c4437665a789146981b43d84df8cac152a2b9/sources/misteross/cores/fes-common/rtl/sh4/fes_aica_arm_boot.sv)
-has useful banked-register and shift logic. Its external address is 24 bits,
-its interrupt input is FIQ only and it deliberately faults on entry to Thumb.
-The [AICA status register test](https://github.com/fes-system/fes/blob/475c4437665a789146981b43d84df8cac152a2b9/sources/misteross/boards/de25nano/dreamcast/sim/fes_aica_arm_spsr_tb.sv)
-illustrates exception and stall cases worth testing independently.
+The bank, sprite and raster interfaces require at least one free master edge
+between bus enables. The machine supplies this spacing through its phase
+divider. Each sprite engine shares one RAM between its current scanline
+and the one under construction. OAM fetches concurrent with a CPU write
+consume the original entry. The rasterizer uses free edges for horizontal
+neighbor reads so each rolling row has one read port and one write port.
 
-The first substitution should run the same ARM7 program against RTL with the
-ARM9 still modeled. Check full addresses, ARM to Thumb and back, byte lanes,
-and identical replies under inserted waits. Add architectural exception,
-banking and IRQ return tests in the shared part. ARM946E-S needs its own
-ARMv5TE behaviour, separate fetch and data paths, CP15, caches and tightly
-coupled memories. Both processors need independent instruction and cycle tests.
+[Geometry](rtl/nds_video_gx.sv) takes packed and direct commands through a
+FIFO. It transforms vertices, clips convex polygons against six planes,
+swaps lists at VBlank and feeds a scanline Z rasterizer. The
+[FIFO bench](sim/geometry_fifo.cpp) checks forwarding into empty and
+single-entry queues, pointer wrap, a full queue and pauses. The
+[visibility test](rtl/nds_video_box.sv) runs all six faces of a bounding
+box through the transform and clip stages without adding them to the
+polygon list. Tests include a box that encloses the entire view volume
+and one that intersects it without a corner inside.
 
-## DE25 feasibility
+[Lighting](rtl/nds_video_light.sv) transforms normal and light vectors and
+combines up to four enabled lights with the active material and shininess
+table. [Texture sampling](rtl/nds_video_texture.sv) uses VRAM banks
+A–D and texture palettes in E–G. The tests cover all seven texture formats,
+including both compressed descriptor halves. [Cube](diagnostic/cube.md) checks
+the FIFO, six quads, two projections and their raw pixel coverage.
 
-The first hard constraint is storage. The [DS memory inventory](https://mgba-emu.github.io/gbatek/#ds-technical-data)
-lists 656 KiB VRAM, 96 KiB WRAM, 60 KiB of caches and tightly coupled RAM,
-4 KiB of palettes and object attributes, and 248 KiB for 3D geometry.
-That totals 1,064 KiB before the 4 MiB main RAM or output buffering. Even
-perfect packing in the [DE25's 358 M20Ks](https://github.com/fes-system/fes/blob/475c4437665a789146981b43d84df8cac152a2b9/sources/misteross/boards/de25nano/dreamcast/README.md#L435)
-would yield only 895 KiB. The [HDMI partial reconfiguration slot](https://github.com/fes-system/fes/blob/475c4437665a789146981b43d84df8cac152a2b9/sources/misteross/boards/de25nano/hdmi_pr_shell/README.md)
-has a smaller budget and a 100 MHz clock.
+[Polygon sorting](rtl/nds_video_fx_order.sv) keeps clipped fans together,
+draws opaque groups first and supports automatic or manual translucent
+ordering. The rasterizer applies depth and polygon-ID tests, translucent
+blending, wireframe and shadow masks. Four rolling rows supply neighbors
+for [edge marking and fog](rtl/nds_video_fx.sv). Toon and highlight modes
+use the programmable color table. Pixel tests drive the registers and
+check raw colors, ordering, fog interpolation, silhouettes and shadows.
 
-Keep CPU-local memories and active video banks close to their consumers.
-Prototype external main RAM and geometry storage with contention from DMA,
-both CPUs and video. Measure worst-case request latency and missed line
-deadlines before choosing a board layout. Two captured 16-bit surfaces at
-256 × 192 and about 59.83 Hz alone cost about 11.8 MB/s of writes. Keep
-them separate until presentation so the pen always targets the lower LCD.
+The prototype holds 256 triangles per list and has a bounded scanline budget.
+Clipping, projection, perspective, Z, lighting and color use fixed-point
+approximations. W buffering, antialiasing and accurate memory contention
+remain open. Textured shadows need further comparison.
 
-A board candidate still needs the remaining memory maps, timers, DMA, touch
-SPI, sound, 2D layers, 3D engine and a homebrew loader. The first package
-should use [fes.core 2.0 and format 6](https://github.com/fes-system/fes/blob/main/docs/adr/0016-unified-core-abi-and-declarative-slots.md).
-Add the family contract and replace standalone CI with FES assembly once a
-real producer exists. Quartus Pro timing, package sealing and hardware
-acceptance at the distribution pin remain open.
+## DE25 integration
+
+The [DE25 memory budget](https://github.com/fes-system/fes/blob/6b20acf1450957da417ee4d1d890429a060eb24c/sources/misteross/boards/de25nano/dreamcast/README.md#L435)
+is 358 M20Ks before shell use. The DS has 656 KiB of VRAM alone. Main RAM,
+WRAM, BIOS, card, save and firmware are external interfaces here.
+The [Bank B bridge](backing.md) and [host loader](loader.md) connect
+these ports to the [DE25 session](../../boards/de25nano/nds/README.md).
+The session also publishes paired panel frames and stereo samples to
+the FES host window. Physical memory bandwidth, fit, clock integration,
+pen mapping, runtime launch and a producer for
+[fes.core 2.0 and format 6](https://github.com/fes-system/fes/blob/main/docs/adr/0016-unified-core-abi-and-declarative-slots.md)
+remain open. Replace standalone CI with the family assembly workflow
+when a board recipe exists. The distribution pin needs a timed, sealed
+package and hardware acceptance.

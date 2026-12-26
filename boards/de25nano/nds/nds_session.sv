@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// DE25 user-side integration. Clock, calibration, host routing and grants
+// come from the surrounding shell. The Bank B and HPS memory ports are
+// independent. Addresses on both external ports here are byte addresses.
+module nds_session (
+    input  logic clk, reset, axi_reset, memory_ready, pause,
+    input  logic host_read, host_write,
+    input  logic [31:0] host_address, host_writedata,
+    input  logic [3:0] host_byteenable,
+    output logic host_waitrequest, host_readdatavalid, host_error,
+    output logic [31:0] host_readdata,
+    output logic running, loaded, drained, memory_fault,
+
+    input  logic [55:0] rtc_bcd,
+    input  logic signed [11:0] mic_sample,
+    input  logic [11:0] keys, touch_x, touch_y,
+    input  logic pen_down, lid_closed,
+    output logic sample_valid,
+    output logic signed [15:0] left, right,
+    output logic pixel_valid,
+    output logic [7:0] pixel_x, pixel_y,
+    output logic [14:0] top_rgb, bottom_rgb,
+    output logic [1:0] fault, unmapped,
+    output logic [1:0][31:0] pc,
+    output logic guest_ce,
+
+    output logic [29:0] axi_araddr, axi_awaddr,
+    output logic [7:0] axi_arlen, axi_awlen,
+    output logic axi_arvalid, axi_awvalid, axi_wvalid, axi_wlast,
+    input  logic axi_arready, axi_awready, axi_wready,
+    output logic [255:0] axi_wdata,
+    output logic [31:0] axi_wstrb,
+    input  logic axi_bvalid, axi_rvalid, axi_rlast,
+    input  logic [1:0] axi_bresp, axi_rresp,
+    input  logic [255:0] axi_rdata,
+    output logic axi_bready, axi_rready,
+
+    input  logic window_reset_n, grant_valid, fault_clear,
+    input  logic [31:0] grant_base,
+    input  logic beacon_valid,
+    input  logic [31:0] beacon_word,
+    output logic [2:0] fault_port,
+    output logic fault_no_grant, fault_outside, window_idle,
+    output logic [31:0] win_address,
+    output logic [7:0] win_burstcount,
+    output logic win_read, win_write,
+    output logic [127:0] win_writedata,
+    output logic [15:0] win_byteenable,
+    input  logic win_waitrequest, win_writeresponsevalid
+);
+    // 67,027,964 master enables per 100,000,000 user clocks. AXI and
+    // capture always run at the user clock. A pause consumes no guest time.
+    logic [26:0] fraction;
+    logic [63:0] clocks;
+    logic p0_reset, p0_drained, idle;
+    wire hold = reset || axi_reset || !running || !memory_ready || !grant_valid || memory_fault;
+    wire active = !hold && !p0_reset && !pause;
+    wire tick = fraction >= 27'd32972036;
+    wire ce = active && tick;
+    always_ff @(posedge clk) begin
+        if (axi_reset) clocks <= 0;
+        else clocks <= clocks + 1'd1;
+        if (hold) fraction <= 0;
+        else if (active) fraction <= tick ? fraction - 27'd32972036 : fraction + 27'd67027964;
+    end
+
+    nds_loader loader (
+        .clk, .reset, .axi_reset, .ce, .memory_ready,
+        .host_read, .host_write, .host_address, .host_writedata, .host_byteenable,
+        .host_waitrequest, .host_readdatavalid, .host_error, .host_readdata,
+        .running, .loaded, .rtc_bcd, .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
+        .sample_valid, .left, .right, .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,
+        .fault, .unmapped, .pc, .guest_ce, .drained, .memory_fault,
+        .axi_araddr, .axi_awaddr, .axi_arlen, .axi_awlen,
+        .axi_arvalid, .axi_awvalid, .axi_wvalid, .axi_wlast,
+        .axi_arready, .axi_awready, .axi_wready, .axi_wdata, .axi_wstrb,
+        .axi_bvalid, .axi_rvalid, .axi_rlast, .axi_bresp, .axi_rresp, .axi_rdata,
+        .axi_bready, .axi_rready
+    );
+
+    logic [27:0] raw_address, p0_address;
+    logic [7:0] raw_burstcount, p0_burstcount;
+    logic raw_write, raw_waitrequest, p0_write, p0_waitrequest;
+    logic [127:0] raw_writedata, p0_writedata;
+    logic [15:0] raw_byteenable, p0_byteenable;
+    nds_display display (
+        .clk, .reset(p0_reset), .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,
+        .clocks, .beacon_valid, .beacon_word,
+        .avm_address(raw_address), .avm_burstcount(raw_burstcount), .avm_write(raw_write),
+        .avm_writedata(raw_writedata), .avm_byteenable(raw_byteenable), .avm_waitrequest(raw_waitrequest)
+    );
+    // The guest holds each native stereo pair until the next sample.
+    // The shared writer samples that pair at 48 kHz on a 100 MHz clock.
+    fes_de25_pcm_capture pcm (
+        .clk, .reset(p0_reset), .clocks,
+        .left_sample(active ? left : 16'sd0), .right_sample(active ? right : 16'sd0),
+        .s_address(raw_address), .s_burstcount(raw_burstcount), .s_write(raw_write),
+        .s_writedata(raw_writedata), .s_byteenable(raw_byteenable), .s_waitrequest(raw_waitrequest),
+        .m_address(p0_address), .m_burstcount(p0_burstcount), .m_write(p0_write),
+        .m_writedata(p0_writedata), .m_byteenable(p0_byteenable), .m_waitrequest(p0_waitrequest)
+    );
+    fes_de25_hps_window_capture window (
+        .reset_n(window_reset_n), .hold, .grant_valid, .grant_base, .fault_clear,
+        .fault_port, .fault_no_grant, .fault_outside,
+        .p0_clk(clk), .p0_reset, .p0_drained, .p0_address, .p0_burstcount, .p0_waitrequest,
+        .p0_write, .p0_writedata, .p0_byteenable,
+        .win_address, .win_burstcount, .win_read, .win_write, .win_writedata, .win_byteenable,
+        .win_waitrequest, .win_writeresponsevalid, .window_idle(idle)
+    );
+    assign window_idle = p0_reset && p0_drained && idle;
+endmodule

@@ -1,3 +1,9 @@
 /OWNER
 /cores/fes-nds/build/
 /build/
+*.nds
+*.sav
+*.bin
+*.ppm
+*.ndsstate
+/boards/**/OWNER

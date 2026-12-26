@@ -63,6 +63,8 @@ static void inputs(Bench& b) {
     b.dut.lid_closed = b.dut.pen_down = 0;
     b.step({}, {}, false);
     check(b.step({}, {0x04000134})[1] == 0x7f0000, "released input");
+    b.step({}, {0x04000134, 0xffff, 3});
+    check(b.step({}, {0x04000134})[1] == 0x7fc1ff, "RCNT and EXTKEYIN");
     auto flags = b.step({FLAGS}, {FLAGS});
     check(flags[0] == 0 && flags[1] == 0x400000, "ARM7 lid-open edge");
     b.step({}, {FLAGS, 0x400000, 4});
@@ -112,7 +114,7 @@ static void video(Bench& b) {
             b.step({vram + 0x800 + i*2, entry | ((entry | 0x400) << 16), 15});
         }
         b.step({io + 8, 0x100, 3});
-        b.step({io + 16, side ? 0x00fe00fd : 0x00030002, 15});
+        b.step({io + 16, side ? 0x00fe00fdu : 0x00030002u, 15});
         // A-only DISPCNT bits must not blank engine B.
         b.step({io, side ? 0x3f4f0108u : 0x10100u, 15});
         check(b.step({io})[0] == 0x10100, "engine-specific DISPCNT");

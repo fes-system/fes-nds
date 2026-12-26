@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// GBATEK DS 3D Texture Attributes, Formats, Coordinates and Blending.
+// Triangle configuration is held through the last fragment's palette read.
+// The pipeline accepts one new set of barycentric weights per enabled cycle.
+module nds_video_texture (
+    input  logic clk, ce, setup,
+    input  logic [2:0][52:0] vertex, // exponent, reciprocal mantissa, T, S
+    input  logic [2:0][15:0] weights,
+    input  logic [29:0] image,
+    input  logic [12:0] palette,
+    input  logic enable, highlight,
+    input  logic [1:0] mode,
+    input  logic [31:0][14:0] toon_table,
+    output logic compressed,
+    output logic [2:0][18:2] tex_addr,
+    input  logic [2:0][31:0] tex_data,
+    input  logic [19:0] fragment,
+    output logic [19:0] shaded
+);
+    logic [29:0] cfg;
+    logic [12:0] pal;
+    logic decal_q, toon_q, active;
+    wire [2:0] format = cfg[28:26];
+    assign compressed = active && format == 5;
+
+    // Scale all three reciprocal W values by a common power of two. This
+    // cancels out in the perspective divide. Keep S and T biased by 2048
+    // texels so both coordinate lanes can use simple unsigned division.
+    wire [4:0] exp_ab = vertex[0][52:48] < vertex[1][52:48] ?
+                        vertex[0][52:48] : vertex[1][52:48];
+    wire [4:0] exponent = exp_ab < vertex[2][52:48] ? exp_ab : vertex[2][52:48];
+    logic [2:0][15:0] inv_w, corrected;
+    logic [1:0][2:0][15:0] st;
+    always_ff @(posedge clk) begin
+        if (ce && setup) begin
+            cfg <= image;
+            pal <= palette;
+            active <= enable && image[28:26] != 0;
+            decal_q <= mode == 1;
+            toon_q <= mode == 2;
+            for (int n=0; n<3; n++) begin
+                inv_w[n] <= vertex[n][47:32] >> (vertex[n][52:48]-exponent);
+                st[0][n] <= vertex[n][15:0] ^ 16'h8000;
+                st[1][n] <= vertex[n][31:16] ^ 16'h8000;
+            end
+        end
+    end
+    for (genvar n=0; n<3; n++) begin : g_weight
+        wire [31:0] w = weights[n]*inv_w[n] + 32'd16384;
+        always_ff @(posedge clk) if (ce) corrected[n] <= w[30:15];
+        wire unused = &{1'b0,w[31],w[14:0]};
+    end
+
+    // Interpolate U/W and V/W, divide by the interpolated 1/W. Discard
+    // four fractional bits in the numerator. Each stage emits one bit.
+    logic [12:0][15:0] divisor;
+    always_ff @(posedge clk) begin
+        if (ce) begin
+            divisor[0] <= corrected[0]+corrected[1]+corrected[2];
+            divisor[12:1] <= divisor[11:0];
+        end
+    end
+    logic [1:0][9:0] uv;
+    logic [1:0][12:0][27:0] rems;
+    logic [1:0][12:0][11:0] quot;
+    for (genvar axis=0; axis<2; axis++) begin : g_coords
+        wire [31:0] weighted = corrected[0]*st[axis][0] +
+                               corrected[1]*st[axis][1] +
+                               corrected[2]*st[axis][2];
+        always_ff @(posedge clk) begin
+            if (ce) begin
+                rems[axis][0] <= weighted[31:4];
+                quot[axis][0] <= 0;
+                for (int stage=0; stage<12; stage++) begin
+                    if (rems[axis][stage] >= ({12'd0,divisor[stage]} << (11-stage))) begin
+                        rems[axis][stage+1] <= rems[axis][stage] - ({12'd0,divisor[stage]} << (11-stage));
+                        quot[axis][stage+1] <= {quot[axis][stage][10:0],1'b1};
+                    end else begin
+                        rems[axis][stage+1] <= rems[axis][stage];
+                        quot[axis][stage+1] <= {quot[axis][stage][10:0],1'b0};
+                    end
+                end
+            end
+        end
+        wire [11:0] coord = quot[axis][12] ^ 12'h800;
+        wire [3:0] bits = 4'd3 + {1'b0,cfg[20+3*axis+:3]};
+        wire [11:0] bound = 12'd1 << bits;
+        wire [9:0] mask = bound[9:0] - 1'b1;
+        wire mirror = cfg[18+axis] && |(coord & bound);
+        assign uv[axis] = cfg[16+axis] ? ((coord[9:0] ^ {10{mirror}}) & mask) :
+                          coord[11] ? 0 : coord >= bound ? mask : coord[9:0];
+        wire unused = &{1'b0,weighted[3:0],rems[axis][12]};
+    end
+
+    wire [3:0] pitch = 4'd3 + {1'b0,cfg[22:20]};
+    wire [19:0] linear = ({10'd0,uv[1]} << pitch) + {10'd0,uv[0]};
+    wire [18:0] block_offset = ({11'd0,uv[1][9:2]} << pitch) + {9'd0,uv[0][9:2],2'd0};
+    logic [18:0] offset;
+    always_comb begin
+        case (format)
+            2: offset = {1'b0,linear[19:2]};
+            3: offset = linear[19:1];
+            5: offset = block_offset;
+            7: offset = {linear[17:0],1'b0};
+            default: offset = linear[18:0];
+        endcase
+    end
+    wire [18:0] address = {cfg[15:0],3'b0} + offset;
+    assign tex_addr[0] = address[18:2];
+    // Compressed blocks in slots 0 and 2 have matching halfword
+    // descriptors in the lower and upper halves of slot 1 respectively.
+    assign tex_addr[1] = {2'b01,address[18],address[16:3]};
+    logic [2:0] lane;
+    logic [3:0] block_lane;
+    logic [1:0] sub_index;
+    always_ff @(posedge clk) begin
+        if (ce) begin
+            lane <= address[2:0];
+            block_lane <= {uv[1][1:0],uv[0][1:0]};
+            sub_index <= uv[0][1:0];
+        end
+    end
+
+    wire [15:0] raw = lane[1] ? tex_data[0][31:16] : tex_data[0][15:0];
+    wire [7:0] octet = lane[0] ? raw[15:8] : raw[7:0];
+    wire [1:0] packed_index = tex_data[0][{block_lane,1'b0}+:2];
+    wire [15:0] descriptor = lane[2] ? tex_data[1][31:16] : tex_data[1][15:0];
+    wire [1:0] compression = descriptor[15:14];
+    logic [7:0] index;
+    logic [4:0] alpha;
+    always_comb begin
+        index = 0;
+        alpha = 31;
+        case (format)
+            1: begin index = {3'd0,octet[4:0]}; alpha = {octet[7:5],octet[7:6]}; end
+            2: index = {6'd0,octet[{sub_index,1'b0}+:2]};
+            3: index = {4'd0,sub_index[0] ? octet[7:4] : octet[3:0]};
+            4: index = octet;
+            5: begin
+                index = {6'd0,packed_index[1] && !compression[0],packed_index[0]};
+                if (!compression[1] && packed_index == 3) alpha = 0;
+            end
+            6: begin index = {5'd0,octet[2:0]}; alpha = octet[7:3]; end
+            7: alpha = {5{raw[15]}};
+            default: ;
+        endcase
+        if (cfg[29] && format >= 2 && format <= 4 && index == 0) alpha = 0;
+    end
+    wire [16:0] palette_base = format == 2 ? {1'b0,pal,3'd0} : {pal,4'd0};
+    wire [16:0] palette_address = palette_base + {8'd0,index,1'b0} +
+                                  (compressed ? {1'b0,descriptor[13:0],2'd0} : 17'd0);
+    assign tex_addr[2] = {2'd0,palette_address[16:2]};
+    logic [4:0] alpha_q;
+    logic [14:0] direct_q;
+    logic [3:0] mix_first;
+    logic upper;
+    always_ff @(posedge clk) begin
+        if (ce) begin
+            alpha_q <= alpha;
+            direct_q <= raw[14:0];
+            upper <= palette_address[1];
+            mix_first <= 0;
+            if (compressed && compression[0] && packed_index[1])
+                mix_first <= !compression[1] ? 4 : packed_index[0] ? 3 : 5;
+        end
+    end
+
+    // Expand 5-bit channels before applying the DS modulation/decal
+    // equations. Truncate to the 5-bit precision of this line buffer.
+    function automatic [5:0] expand(input logic [4:0] c);
+        expand = {c,|c};
+    endfunction
+    function automatic [5:0] modulate(input logic [4:0] a,b);
+        logic [12:0] unused_amount;
+        begin
+            unused_amount = ({7'd0,expand(a)}+1'b1)*({7'd0,expand(b)}+1'b1)-1'b1;
+            modulate = unused_amount[11:6];
+        end
+    endfunction
+    wire [5:0] opacity = modulate(fragment[19:15],alpha_q);
+    assign shaded[19:15] = !active || decal_q ? fragment[19:15] : opacity[5:1];
+    // NITRO Programming Manual, tables 6-12/6-13. Highlight modulates
+    // each channel by vertex red and adds the per-channel table offset.
+    wire [14:0] toon = toon_table[fragment[4:0]];
+    for (genvar n=0; n<15; n+=5) begin : g_color
+        wire [4:0] c0 = tex_data[2][n+:5];
+        wire [4:0] c1 = tex_data[2][16+n+:5];
+        wire [8:0] mixed = c0 * mix_first + c1 * (9'd8 - {5'd0,mix_first});
+        wire [4:0] texel = format == 7 ? direct_q[n+:5] : mix_first != 0 ?
+                           mixed[7:3] : upper ? c1 : c0;
+        wire [4:0] base = fragment[n+:5];
+        wire [11:0] decal_amount = expand(texel)*expand(alpha_q) +
+                                  expand(base)*(12'd63-{6'd0,expand(alpha_q)});
+        wire [4:0] decal_color = alpha_q == 0 ? base : alpha_q == 31 ? texel : decal_amount[11:7];
+        wire [4:0] entry = toon[n+:5];
+        wire [4:0] intensity = !toon_q ? base : highlight ? fragment[4:0] : entry;
+        wire [5:0] lit = active ? modulate(texel,intensity) : expand(intensity);
+        wire [6:0] sum = {1'b0,lit} + (toon_q && highlight ? {1'b0,expand(entry)} : 7'd0);
+        assign shaded[n+:5] = active && decal_q ? decal_color : sum[6] ? 31 : sum[5:1];
+        wire unused = &{1'b0,mixed,decal_amount,sum[0]};
+    end
+    wire unused = &{1'b0,palette_address[0],tex_data[2],divisor[12],opacity[0]};
+endmodule

@@ -28,7 +28,6 @@ wait:
     mov r6, #0x05000000
     ldr r7, =nine
     ldr r8, =0x33f6
-    mov r11, lr
     bl panel
     add r4, #0x1000
     add r5, #0x200000
@@ -36,8 +35,17 @@ wait:
     ldr r7, =seven
     ldr r8, =0x7e67
     bl panel
-    mov r0, r12
-    bx r11
+    @ Keep the completed panels intact until VBlank.
+    ldr r0, =0x04000004
+visible_wait:
+    ldr r1, [r0]
+    tst r1, #1
+    bne visible_wait
+blank_wait:
+    ldr r1, [r0]
+    tst r1, #1
+    beq blank_wait
+    b _start
 
 panel:
     ldr r0, =0x7fff1882

@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// GBATEK DS 3D geometry commands, status and rear plane. The front list
+// stays immutable during scanout. SWAP_BUFFERS blocks subsequent commands
+// until vertical blank. Each of the two lists holds 256 triangles.
+module nds_video_gx (
+    input  logic clk, reset, ce,
+    input  logic [1:0] power,
+    input  logic valid, write,
+    input  logic [11:2] addr,
+    input  logic [31:0] wdata,
+    input  logic [3:0] wstrb,
+    output logic ready, irq, request,
+    output logic [31:0] rdata,
+    input  logic [8:0] line,
+    input  logic [11:0] line_cycle,
+    input  logic [2:0] phase,
+    input  logic [8:0] read_x,
+    output logic compressed,
+    output logic [2:0][18:2] tex_addr,
+    input  logic [2:0][31:0] tex_data,
+    output logic [19:0] pixel
+);
+    wire [31:0] mask = {{8{wstrb[3]}}, {8{wstrb[2]}}, {8{wstrb[1]}}, {8{wstrb[0]}}};
+    wire [11:0] reg_addr = {addr,2'b0};
+    wire command = valid && power[1] && addr[11:9] == 3'b010 && &wstrb;
+    wire status = valid && reg_addr == 'h600;
+    wire vblank = line == 191 && line_cycle == 2129;
+    logic [8:0] count;
+    logic [7:0] opcode;
+    logic [4:0] arg;
+    logic [31:0] param, matrix_read;
+    logic fifo_ready, last, expanding, test_pending;
+    logic box_active, box_start, box_result, face_hit;
+    logic [2:0][15:0] box_corner;
+    logic vertex, test_busy, stack_busy, error_flag, proj_level;
+    logic transforming, lighting, normal_ready, light_ready;
+    wire matrix_busy = transforming || lighting;
+    logic [4:0] stack_level;
+    logic [3:0][31:0] transformed;
+    logic [31:0] viewport, texcoord;
+    logic clipping, clip_first, clip_valid;
+    logic [3:0] clip_added;
+    logic [2:0][101:0] projected;
+    logic [31:0] texture;
+    logic [12:0] pal_base;
+    localparam logic [1:0] IDLE=0, AREA=1, RECIP=2, SWAP=3;
+    logic [1:0] state, irq_mode;
+    wire empty = count == 0;
+    wire busy = box_active || expanding || matrix_busy || clipping || state != IDLE || !empty;
+    wire consume = !box_active && power[1] && !empty && !matrix_busy && !clipping && state == IDLE;
+    assign request = power[1] && count < 128;
+    assign irq = power[1] && ((irq_mode == 1 && request) || (irq_mode == 2 && empty));
+    assign ready = !command || fifo_ready;
+    nds_video_fifo command_fifo (
+        .clk, .reset, .ce, .write(write && command), .port(addr[9:2]),
+        .wdata, .ready(fifo_ready), .expanding, .test_pending, .count, .consume, .opcode, .param, .arg, .last
+    );
+    wire box_command = consume && opcode == 'h70;
+    nds_video_box box_test (
+        .clk, .reset, .ce, .accept(box_command), .last, .arg, .param,
+        .matrix_busy, .clipping, .face_hit, .active(box_active), .result(box_result),
+        .start(box_start), .corner(box_corner)
+    );
+    nds_video_matrix matrix (
+        .box_start, .box_corner,
+        .clk, .reset, .ce, .accept(consume), .opcode, .param, .arg, .last,
+        .clear_error(write && status && wstrb[1] && wdata[15]),
+        .addr, .rdata(matrix_read), .busy(transforming), .stack_busy, .test_busy,
+        .error_flag, .stack_level, .proj_level, .vertex, .transformed,
+        .viewport, .tex_mode(texture[31:30]), .texcoord, .normal_ready, .light_ready
+    );
+
+    logic [15:0] ctrl;
+    logic [31:0] clear_color;
+    logic [14:0] clear_depth;
+    logic [4:0] alpha_test;
+    logic [8:0] length, front_length;
+    logic [11:0] polygons;
+    logic [12:0] vertices;
+    logic front, late;
+    logic [7:0] index, order_request;
+    logic sorting;
+    logic [388:0] lists [0:511];
+    logic [388:0] triangle;
+    logic [31:0][14:0] toon_table;
+    logic [35:0] scanout;
+    logic [3:0] mark;
+    logic [19:0] shaded;
+    assign pixel = power[0] ? shaded : '0;
+    nds_video_fx effects (
+        .clk, .reset, .ce, .write(valid && write && power[0]),
+        .addr, .wdata, .wstrb, .control(ctrl[11:5]),
+        .scanout, .mark, .toon_table, .pixel(shaded)
+    );
+    nds_video_raster raster (
+        .clk, .reset, .ce, .line, .line_cycle, .phase, .read_x,
+        .list_length(sorting ? 9'd0 : front_length), .list_index(order_request), .polygon(triangle),
+        .rear({clear_color[29:24],clear_color[15],clear_depth,clear_color[20:16],clear_color[14:0]}),
+        .texturing(ctrl[0]), .highlight(ctrl[1]), .toon_table, .compressed, .tex_addr, .tex_data,
+        .blend(ctrl[3]), .threshold(ctrl[2] ? alpha_test : 5'd0), .late, .scanout, .mark
+    );
+
+    always_comb begin
+        rdata = matrix_read;
+        case (reg_addr)
+            'h060: rdata = {16'd0, ctrl};
+            'h600: rdata = {irq_mode,2'd0,busy,empty,count < 128,count,
+                            error_flag,stack_busy,proj_level,stack_level,6'd0,box_result,
+                            (test_pending || test_busy || box_active)};
+            'h604: rdata = {3'd0,vertices,4'd0,polygons};
+            default: ;
+        endcase
+    end
+
+    // A vertex carries reciprocal W, S/T, validity, projected X/Y, Z and RGB.
+    logic [14:0] color;
+    logic [31:0] attr_pending, attr;
+    logic [1:0] kind;
+    logic counted;
+    logic [101:0] a, b, c;
+    nds_video_light lights (
+        .clk, .reset, .ce, .accept(consume), .opcode, .param, .arg,
+        .enabled(attr[3:0]), .normal_ready, .light_ready,
+        .vector({transformed[2][12:0],transformed[1][12:0],transformed[0][12:0]}),
+        .busy(lighting), .color
+    );
+    nds_video_3d_clip clipper (
+        .clk, .reset, .ce, .box_active, .face_hit,
+        .begin_list((consume && opcode == 'h40) || (box_command && last)),
+        .vertex, .far_enable(attr[12]), .kind(box_active ? 2'd1 : kind), .transformed,
+        .texcoord, .viewport, .color, .busy(clipping), .valid(clip_valid),
+        .first(clip_first), .added(clip_added), .ready(state == IDLE),
+        .triangle(projected)
+    );
+    wire signed [9:0] dx1 = $signed({1'b0,b[47:39]}) - $signed({1'b0,a[47:39]});
+    wire signed [9:0] dy1 = $signed({1'b0,b[38:30]}) - $signed({1'b0,a[38:30]});
+    wire signed [9:0] dx2 = $signed({1'b0,c[47:39]}) - $signed({1'b0,a[47:39]});
+    wire signed [9:0] dy2 = $signed({1'b0,c[38:30]}) - $signed({1'b0,a[38:30]});
+    wire signed [20:0] area = dx1 * dy2 - dy1 * dx2;
+    wire visible = a[48] && b[48] && c[48] && area != 0 &&
+                   (area < 0 ? attr[7] : attr[6]);
+    logic [20:0] magnitude;
+    logic [21:0] remainder;
+    logic [24:0] reciprocal;
+    logic [4:0] bit_no;
+    wire quotient_bit = remainder >= {1'b0,magnitude};
+    wire [24:0] quotient = {reciprocal[23:0],quotient_bit};
+    wire [101:0] second = area < 0 ? c : b;
+    wire [101:0] third  = area < 0 ? b : c;
+    wire store = state == RECIP && bit_no == 24;
+    wire skip = state == AREA && (!visible || length == 256);
+
+    // Classification happens when the polygon is submitted, including
+    // A3I5/A5I3 textures unless decal mode ignores their alpha.
+    wire alpha_texture = (texture[28:26] == 1 || texture[28:26] == 6) && attr[5:4] != 1;
+    wire translucent = (attr[20:16] > 0 && attr[20:16] < 31) || alpha_texture;
+    logic manual, next_manual;
+    logic [7:0] first_index;
+    logic [8:0] top_y, bottom_y;
+    logic [1:0] fan_edges;
+    wire [8:0] y0 = a[38:30], y1 = b[38:30], y2 = c[38:30];
+    wire [8:0] low = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
+    wire [8:0] high = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+    nds_video_fx_order order_ram (
+        .clk, .reset, .ce, .front, .store, .swap(state == SWAP && vblank),
+        .translucent, .manual, .polygons(polygons[8:0]), .length,
+        .top_y, .bottom_y, .first_index, .request(order_request), .index, .busy(sorting)
+    );
+    always_ff @(posedge clk) begin
+        if (ce) begin
+            triangle <= lists[{front,index}];
+            if (store)
+                lists[{!front,length[7:0]}] <= {fan_edges,attr[29:24],attr[15],attr[5:4],
+                    pal_base,texture[29:0],
+                    third[101:49],second[101:49],a[101:49],
+                    attr[14],attr[11],attr[20:16],quotient,third[47:0],second[47:0],a[47:0]};
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (reset) begin
+            state <= IDLE;
+            ctrl <= 0;
+            irq_mode <= 0;
+            clear_color <= 0;
+            clear_depth <= 0;
+            alpha_test <= 0;
+            texture <= 0;
+            pal_base <= 0;
+            attr_pending <= 0;
+            attr <= 0;
+            kind <= 0;
+            counted <= 0;
+            manual <= 0;
+            next_manual <= 0;
+            front <= 0;
+            length <= 0;
+            front_length <= 0;
+            vertices <= 0;
+            polygons <= 0;
+        end else if (ce) begin
+            if (write && valid) begin
+                case (reg_addr)
+                    'h060: ctrl <= (ctrl & ~mask[15:0]) | (wdata[15:0] & mask[15:0] & 16'h4fff)
+                                  | (ctrl & 16'h3000 & ~wdata[15:0]);
+                    'h340: if (power[0] && wstrb[0]) alpha_test <= wdata[4:0];
+                    'h350: if (power[0]) clear_color <= (clear_color & ~mask) | (wdata & mask);
+                    'h354: if (power[0]) clear_depth <= (clear_depth & ~mask[14:0]) |
+                                                        (wdata[14:0] & mask[14:0]);
+                    'h600: if (wstrb[3]) irq_mode <= wdata[31:30];
+                    default: ;
+                endcase
+            end
+            if (late) ctrl[12] <= 1;
+            if (state == AREA && visible && length == 256) ctrl[13] <= 1;
+            if (consume) begin
+                case (opcode)
+                    'h29: attr_pending <= param;
+                    'h2a: texture <= param;
+                    'h2b: pal_base <= param[12:0];
+                    'h40: begin
+                        kind <= param[1:0];
+                        attr <= attr_pending;
+                    end
+                    'h50: begin
+                        // The sorting flag applies to the NEXT geometry list.
+                        next_manual <= param[0];
+                        state <= SWAP;
+                    end
+                    default: ;
+                endcase
+            end
+            if (clip_valid && state == IDLE) begin
+                {c,b,a} <= projected;
+                if (clip_first) counted <= 0;
+                state <= AREA;
+            end
+            if (state == AREA && !skip) begin
+                state <= RECIP;
+                bit_no <= 0;
+                magnitude <= area < 0 ? -area : area;
+                remainder <= 1;
+                reciprocal <= 0;
+                // Suppress internal fan diagonals in wireframe mode. A
+                // winding reversal interchanges the first and last edges.
+                fan_edges <= area < 0 ? {!clipping,!counted} : {!counted,!clipping};
+                if (!counted || low < top_y) top_y <= low;
+                if (!counted || high > bottom_y) bottom_y <= high;
+                // RAM_COUNT tracks one original polygon per triangle fan.
+                if (!counted) begin
+                    counted <= 1;
+                    first_index <= length[7:0];
+                    polygons <= polygons + 1'b1;
+                    vertices <= vertices + {9'd0,clip_added};
+                end
+            end
+            if (state == RECIP) begin
+                remainder <= (remainder - (quotient_bit ? {1'b0,magnitude} : 22'd0)) << 1;
+                reciprocal <= quotient;
+                bit_no <= bit_no + 1'b1;
+                if (store) length <= length + 1'b1;
+            end
+            if (store || skip) state <= IDLE;
+            if (state == SWAP && vblank) begin
+                manual <= next_manual;
+                front <= !front;
+                front_length <= length;
+                length <= 0;
+                polygons <= 0;
+                vertices <= 0;
+                state <= IDLE;
+            end
+        end
+    end
+    wire unused = &{1'b0,attr,clear_color,reciprocal,second[48],third[48]};
+endmodule
