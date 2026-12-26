@@ -16,8 +16,9 @@ and a package producer before use on a kit.
    Set the clock seed and initial input state before RUN. The host
    validates and stages RAM, card, boot records and any private files
    before issuing RUN. The memory layout is in [backing.md](../../../cores/fes-nds/backing.md).
-3. Supply a valid FES HPS memory grant with a 4 KiB aligned byte base.
-   The guest waits for capture reset release. The clock accumulator
+3. Use the [window registers](#capture-memory) to publish the FES HPS memory
+   grant while the guest is stopped. Wait for the synchronized grant before
+   issuing RUN. The guest waits for capture reset release. The clock accumulator
    schedules 67,027,964 master enables per 100 million user clocks.
    The external `pause` input and the host pause bit each freeze guest time
    while the two memory ports keep draining.
@@ -26,6 +27,33 @@ and a package producer before use on a kit.
    before releasing the grant, changing its base or starting another
    session. Read the save region while stopped. The host owns persistence.
    Keep the grant stable up to and including the last write response.
+
+## Capture memory
+
+The session instantiates the shared FES DE25 HPS window controller. Its
+`window_*` Avalon slave is independent of the DS loader. Both sides of the
+controller use the same free-running clock. The HPS bridge reset must also
+reset the controller and capture path through `window_reset_n`.
+
+1. Read the identity and version at offsets `00` and `04`. Expect
+   `44325748` and `00010000`. Wait for status `6` at `08` (held and drained).
+2. Write the low and high base words at `10` and `14`, the 256 MiB span at
+   `18`, and the low and high words of a nonzero generation at `1c` and
+   `20`. Use the grant from the runtime. Its base must be 4 KiB aligned
+   and the whole range must fit below 4 GiB.
+3. Write `1` to `0c` to grant. Confirm status `7` and bit 2 at **DS** offset
+   `2c`. Keep both the base and generation fixed. RUN starts a six-clock
+   hold covering the controller's held and grant synchronizers. If CLEAR
+   succeeds during that transition, the CPUs and capture stay stopped.
+4. Pause retains ownership. After STOP, wait for both held and drained
+   (status bits 2 and 1). Read fault details at `24` if status bit 3 is set.
+   Write `2` to `0c` to clear the grant and fault record. Wait for status
+   `6` and for bit 2 at DS offset `2c` to clear before reuse.
+
+Losing the bridge reset epoch revokes the grant. A running session without
+a grant cannot advance. Issue STOP, wait for both ports to drain and stage
+the guest again before publishing a fresh grant. Check the loader's memory
+fault before using any save. An interrupted frame is unusable.
 
 ## Host registers
 
@@ -93,7 +121,7 @@ checks with a FES checkout selected as described in the [root README](../../../R
   interrupted commands and bank ownership through reset and stop.
 - [Host port](../../../cores/fes-nds/sim/host_port.cpp) injects loader
   stalls, late errors, invalid offsets, reserved bits and interrupted transfers.
-- [Session](../../../cores/fes-nds/sim/session.cpp) stages four original test
+- [Session](../../../cores/fes-nds/sim/session.cpp) stages five original test
   images through the host interface. The memory models insert waits,
   independent address and data acceptance and delayed responses. Probe
   must return both pass words. Save must publish two green panels, write
@@ -101,8 +129,12 @@ checks with a FES checkout selected as described in the [root README](../../../R
   rotate across three frames. Its third FV56 slot is compared pixel by
   pixel against the direct simulator's third raw capture after RGB565
   conversion and panel rearrangement. Panels must show A and pen followed
-  by X alone after host input changes. All four guests must publish FV56 and
-  PCM2 descriptors and drain both memory ports.
+  by X alone after host input changes. Beacon taps a target through the DS
+  registers and checks the guest score, touch packet, PCM2 sample checksums,
+  leading silence and stereo hit. All five guests must publish FV56 and
+  PCM2 descriptors and drain both memory ports. The same test exercises
+  invalid grants, a CLEAR racing RUN, attempted changes during pause and
+  execution, a bridge reset with a stalled write and a second grant.
 
 ## Quartus synthesis
 

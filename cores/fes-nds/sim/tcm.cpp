@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Compare the ARM9 private memory port with a byte-addressed store model.
+#include "Vnds_tcm.h"
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+
+namespace {
+enum Bank { Miss, Data, Code };
+constexpr uint32_t base = 0x02000000;
+constexpr unsigned dtcm = 0x4000, itcm = 0x8000;
+
+struct Test {
+    Vnds_tcm d;
+    std::array<uint8_t,dtcm> data{};
+    std::array<uint8_t,itcm> code{};
+    std::mt19937 rng{0x9c7a6};
+    unsigned cycles = 0;
+
+    void check(const char* what, uint32_t got, uint32_t want) const {
+        if (got == want) return;
+        std::fprintf(stderr, "FAIL TCM cycle %u addr=%08x lanes=%x fetch=%d ce=%d "
+                     "%s=%08x expected=%08x\n", cycles,d.addr,d.wstrb,d.fetch,d.ce,what,got,want);
+        std::exit(1);
+    }
+
+    void edge(Bank bank, bool ce, bool ready) {
+        ++cycles;
+        d.ce = ce;
+        d.clk = 0;
+        d.eval();
+        check("hit",d.hit,bank != Miss);
+        check("ready",d.ready,ready);
+        if (ready) {
+            auto p = bank == Code ? &code[d.addr % itcm] : &data[d.addr % dtcm];
+            uint32_t value = 0;
+            for (unsigned lane=0; lane<4; ++lane) {
+                if (ce && (d.wstrb & (1u << lane))) p[lane] = d.wdata >> (8*lane);
+                value |= uint32_t(p[lane]) << (8*lane);
+            }
+            if (!d.wstrb) check("rdata",d.rdata,value);
+        }
+        d.clk = 1;
+        d.eval();
+    }
+
+    // No implicit idle edges. A store completes on the first enabled edge,
+    // a load on the second. Stall either edge independently.
+    void access(Bank bank, uint32_t addr, unsigned lanes=0, bool fetch=false,
+                unsigned before=0, unsigned after=0) {
+        d.valid = 1;
+        d.addr = addr;
+        d.wdata = rng();
+        d.wstrb = lanes;
+        d.fetch = fetch;
+        bool store = lanes && bank != Miss;
+        for (unsigned i=0; i<before; ++i) edge(bank,false,store);
+        edge(bank,true,store);
+        if (bank != Miss && !lanes) {
+            for (unsigned i=0; i<after; ++i) edge(bank,false,true);
+            edge(bank,true,true);
+        }
+    }
+
+    void reset(bool ce) {
+        d.reset = 1;
+        d.wdata ^= 0xffffffffu;
+        edge(Miss,ce,false);
+        d.reset = 0;
+    }
+
+    void run() {
+        d.dtcm_enable = d.itcm_enable = 1;
+        d.dtcm_load = d.itcm_load = 0;
+        d.cp15_dtcm = base | 0x0a;
+        d.cp15_itcm = 0x0c;
+        d.valid = d.fetch = d.wstrb = 0;
+        d.addr = d.wdata = 0;
+        reset(false);
+        // No assumptions about power-on storage. Seed all physical bytes.
+        for (unsigned i=0; i<dtcm; i+=4) access(Data,base+i,15);
+        for (unsigned i=0; i<itcm; i+=4) access(Code,i,15);
+        access(Miss,base-4);
+        access(Miss,base+dtcm,15);
+        access(Miss,base,0,true);
+        access(Miss,itcm,15);
+        for (unsigned i=0; i<dtcm; i+=4) access(Data,base+i);
+        for (unsigned i=0; i<itcm; i+=4) access(Code,i);
+
+        d.cp15_dtcm = base | 0x10; // 128 KiB aperture
+        d.cp15_itcm = 0x20;        // 32 MiB aperture ending just before DTCM
+        for (Bank bank : {Data,Code}) {
+            uint32_t a = bank == Data ? base+0x3ffc : 0x7ffc;
+            uint32_t alias = a + (bank == Data ? dtcm : itcm);
+            for (unsigned first=1; first<=15; ++first) {
+                for (unsigned second=1; second<=15; ++second) {
+                    for (uint32_t other : {a,alias}) {
+                        access(bank,a,first);
+                        access(bank,other,second);
+                        access(bank,a,0,bank == Code);
+                    }
+                }
+            }
+            for (bool ce : {false,true}) {
+                access(bank,a,5);
+                reset(ce); // Acknowledged stores survive a synchronous reset.
+                access(bank,alias,0,false,2,7);
+                edge(bank,true,false); // Start a read, then cancel its reply.
+                reset(ce);
+                access(bank,a);
+            }
+            access(bank,a,10);
+            access(bank,alias,3,false,5);
+            access(bank,a,0,false,3,9);
+            d.valid = 0;
+            d.wstrb = 15;
+            edge(Miss,true,false);
+            d.valid = 1;
+            edge(bank,false,true); // Reset before the CPU can complete a store.
+            reset(false);
+            access(bank,a);
+        }
+
+        // Overlap both apertures. DTCM wins for data, including writes in
+        // load mode. Instruction fetches can only see the ITCM copy.
+        d.cp15_itcm = 0x22;
+        for (unsigned mode=0; mode<16; ++mode) {
+            d.dtcm_enable = mode & 1;
+            d.itcm_enable = (mode >> 1) & 1;
+            d.dtcm_load = (mode >> 2) & 1;
+            d.itcm_load = mode >> 3;
+            Bank write = d.dtcm_enable ? Data : d.itcm_enable ? Code : Miss;
+            Bank fetch = d.itcm_enable && !d.itcm_load ? Code : Miss;
+            Bank read = d.dtcm_enable && !d.dtcm_load ? Data : fetch;
+            uint32_t a = base + 4*mode;
+            access(write,a,15);
+            access(read,a);
+            access(fetch,a,0,true);
+        }
+        d.dtcm_enable = d.itcm_enable = 1;
+        d.dtcm_load = d.itcm_load = 0;
+        for (unsigned i=0; i<16; ++i) {
+            access(Data,base+4*i);
+            access(Code,base+4*i,0,true);
+        }
+        access(Data,base+0x1fffc);
+        access(Code,base+0x20000);
+        access(Code,0x03fffffc,0,true);
+        access(Miss,0x04000000);
+
+        // Move the data aperture without disturbing its contents. Alternate
+        // banks, including identical physical offsets with unrelated data.
+        constexpr uint32_t moved = 0x027c0000;
+        d.cp15_dtcm = moved | 0x0a;
+        access(Code,base);
+        for (unsigned i=0; i<10000; ++i) {
+            unsigned offset = rng() & (dtcm-4);
+            unsigned lanes = 1 + rng()%15;
+            access(Data,moved+offset,lanes);
+            access(Code,offset,16-lanes);
+            access(Code,moved+offset,0,true,0,rng()%4);
+            access(Data,moved+offset,0,false,rng()%4);
+        }
+        for (unsigned i=0; i<dtcm; i+=4) access(Data,moved+i);
+        for (unsigned i=0; i<itcm; i+=4) access(Code,i,0,true);
+        std::printf("PASS TCM, %u cycles, masks, mirrors, load modes, stalls and reset\n",cycles);
+    }
+};
+} // namespace
+
+int main() {
+    Test t;
+    t.run();
+}

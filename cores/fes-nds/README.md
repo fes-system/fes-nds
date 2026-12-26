@@ -56,13 +56,24 @@ The bus test reads adjacent words through both the processor and DMA.
 | `430000` | 16 KiB | ARM7 BIOS, read only |
 | `434000` | 4 KiB | ARM9 high BIOS, read only |
 
-The 32 KiB ITCM and 16 KiB DTCM have their own synchronous RAM arrays.
-Their virtual regions wrap at the physical size. Load mode redirects writes
+The 32 KiB ITCM and 16 KiB DTCM share the private ARM9 port. Its
+[address decoder](rtl/nds_tcm.sv) maps them to disjoint ranges of one
+12,288-word store. Each virtual region wraps at its own physical size.
+Load mode redirects writes
 while letting reads reach the underlying map. DMA cannot address these
 arrays. ARM9 can execute from ITCM and access DTCM while DMA uses its
 external bus. The guest probe verifies overlap during a main RAM fill.
 ARM7 images can span the shared and local WRAM boundary. The last 2 KiB
 of main RAM are reserved by the loader. No Slot-2 card is emulated.
+
+The private store splits each word into 30 bits and a two-bit tail. Every
+access samples both memories. A store completes on the first enabled edge
+and commits a merged word on the next clock, even across a pause or guest
+reset. A simultaneous access to the same physical word uses the forwarded
+result. This handles partial writes through different mirrors without
+depending on the RAM's read-during-write behaviour. The [TCM bench](sim/tcm.cpp)
+checks all pairs of byte masks in both regions, resets, stalls, load mode,
+fetch priority and remapping against a byte-addressed reference.
 
 ## Devices and limits
 
@@ -199,8 +210,9 @@ WRAM, BIOS, card, save and firmware are external interfaces here.
 The [Bank B bridge](backing.md) and [host loader](loader.md) connect
 these ports to the [DE25 session](../../boards/de25nano/nds/README.md).
 Its [64-byte register port](../../boards/de25nano/nds/README.md#host-registers)
-controls the loader, clock seed, input and pause. The session publishes
-paired panel frames and stereo samples to the FES host window.
+controls the loader, clock seed, input and pause. A second 64-byte port
+uses the FES window controller to grant and reclaim capture memory.
+The session publishes paired panel frames and stereo samples there.
 Physical memory bandwidth, fit, clock integration,
 pen mapping, runtime launch and a producer for
 [fes.core 2.0 and format 6](https://github.com/fes-system/fes/blob/main/docs/adr/0016-unified-core-abi-and-declarative-slots.md)

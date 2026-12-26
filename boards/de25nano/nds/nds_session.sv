@@ -33,8 +33,15 @@ module nds_session (
     input  logic [255:0] axi_rdata,
     output logic axi_bready, axi_rready,
 
-    input  logic window_reset_n, grant_valid, fault_clear,
-    input  logic [31:0] grant_base,
+    input  logic window_reset_n,
+    input  logic [5:0] window_address,
+    input  logic window_read, window_write,
+    input  logic [3:0] window_byteenable,
+    input  logic [31:0] window_writedata,
+    output logic [31:0] window_readdata,
+    output logic window_readdatavalid, window_writeresponsevalid, window_waitrequest,
+    output logic [1:0] window_response,
+    output logic grant_valid,
     input  logic beacon_valid,
     input  logic [31:0] beacon_word,
     output logic [2:0] fault_port,
@@ -51,6 +58,22 @@ module nds_session (
     logic [26:0] fraction;
     logic [63:0] clocks;
     logic p0_reset, p0_drained, idle;
+    logic [31:0] grant_base;
+    logic fault_clear;
+    // Both sides of the common window controller use the same free-running
+    // clock and reset epoch. A paused CPU still owns the DMA window.
+    fes_de25_hps_window_control window_control (
+        .clk_sys(clk), .reset_n(window_reset_n),
+        .address(window_address), .read(window_read), .write(window_write),
+        .byteenable(window_byteenable), .writedata(window_writedata),
+        .readdata(window_readdata), .readdatavalid(window_readdatavalid),
+        .writeresponsevalid(window_writeresponsevalid),
+        .response(window_response), .waitrequest(window_waitrequest),
+        .machine_clk(clk), .machine_reset_n(window_reset_n),
+        .grant_valid, .grant_base, .fault_clear,
+        .machine_held(!running), .machine_drained(drained && window_idle),
+        .fault_port, .fault_no_grant, .fault_outside
+    );
     logic host_read, host_write, host_waitrequest, host_readdatavalid, host_error;
     logic [31:0] host_address, host_writedata, host_readdata;
     logic [3:0] host_byteenable;
@@ -69,7 +92,16 @@ module nds_session (
         .pause(user_pause), .drained, .window_idle, .grant_valid, .running,
         .memory_fault, .pc
     );
-    wire hold = reset || axi_reset || !running || !memory_ready || !grant_valid || memory_fault;
+    // The control block samples held through three flops. CLEAR can
+    // therefore still succeed just after RUN. Allow those three cycles
+    // plus three for withdrawal to cross back before starting the writers.
+    logic [5:0] started;
+    always_ff @(posedge clk) begin
+        if (reset || axi_reset || !running || !grant_valid) started <= 0;
+        else started <= {started[4:0],1'b1};
+    end
+    wire hold = reset || axi_reset || !running || !memory_ready ||
+                !grant_valid || !started[5] || memory_fault;
     wire active = !hold && !p0_reset && !pause && !user_pause;
     wire tick = fraction >= 27'd32972036;
     wire ce = active && tick;

@@ -48,6 +48,22 @@ def check_slacks(summary):
         raise ValueError(f"missing user clock checks {sorted(required)}")
 
 
+def stage_source(source, output, qsf, manifest):
+    """Keep the generated window constants at the RTL's relative include path."""
+    header = source.name == "fes_de25_hps_window.vh" and source.parent.name == "generated"
+    relative = Path("generated") / source.name if header else Path(source.name)
+    target = output / relative
+    if target.exists() or not (header or source.suffix in (".sv", ".v")):
+        raise ValueError(f"invalid or duplicate source {source}")
+    if header:
+        target.parent.mkdir(exist_ok=True)
+    shutil.copyfile(source, target)
+    if not header:
+        kind = "SYSTEMVERILOG_FILE" if source.suffix == ".sv" else "VERILOG_FILE"
+        print(f"set_global_assignment -name {kind} {target.name}", file=qsf)
+    print(hashlib.sha256(target.read_bytes()).hexdigest(), relative.as_posix(), file=manifest)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fes", type=Path, required=True)
@@ -93,14 +109,7 @@ set_global_assignment -name NUM_PARALLEL_PROCESSORS 4
 set_global_assignment -name SDC_FILE user.sdc
 ''')
         for path in sources:
-            source = (core / path).resolve()
-            target = output / source.name
-            if target.exists() or source.suffix not in (".sv", ".v"):
-                raise ValueError(f"invalid or duplicate source {source}")
-            shutil.copyfile(source, target)
-            kind = "SYSTEMVERILOG_FILE" if source.suffix == ".sv" else "VERILOG_FILE"
-            print(f"set_global_assignment -name {kind} {target.name}", file=qsf)
-            print(hashlib.sha256(target.read_bytes()).hexdigest(), target.name, file=manifest)
+            stage_source((core / path).resolve(), output, qsf, manifest)
         if args.internal_fit:
             qsf.writelines(virtual_pins(output))
         # Quartus Pro appends these device defaults even in a read-only

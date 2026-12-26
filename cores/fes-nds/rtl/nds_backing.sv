@@ -80,27 +80,35 @@ module nds_backing (
     // ARM9 main RAM and the card can sustain streams at the same offset.
     wire [7:0] set_index = request_addr[12:5] ^ {request_addr[29],request_addr[23:17]};
     wire [7:0] held_index = held_addr[12:5] ^ {held_addr[29],held_addr[23:17]};
-    logic [272:0] cache [0:255];
+    // Both halves carry the same tag. Each lookup reads one 16-byte row.
+    logic [144:0] cache [0:511];
     logic [255:0] present;
-    logic [272:0] row;
+    logic [144:0] row;
+    logic [127:0] other;
     logic [7:0] row_index;
-    logic row_present, sampled;
+    logic row_present, sampled, row_half, paired, deposit;
     wire lookup = firmware_ready && state == IDLE && !done && any_request;
     wire indexed = sampled && row_index == set_index;
-    wire hit = indexed && row_present && row[272:256] == request_addr[29:13];
-    wire read_hit = lookup && !writing && (open_bus || hit);
+    wire hit = indexed && row_present && row[144:128] == request_addr[29:13];
+    // While accepting a hot read, sample its neighbour and retain the
+    // current half for consecutive requests on either side of byte 16.
+    wire pair_rows = indexed && !writing;
+    wire sample_half = pair_rows ? !row_half : request_addr[4];
+    wire current = row_half == request_addr[4];
+    wire read_hit = lookup && !writing && (open_bus || (hit && (current || paired)));
     wire [1:0] dest = done ? owner : selected;
     wire ready = firmware_ready && (done || read_hit);
     assign mem_ready = ready && dest == RAM;
     assign rom_ready = ready && dest == ROM;
     assign save_ready = ready && dest == SAVE;
-    wire [31:0] hit_word = row[{1'b0,request_addr[4:2],5'd0}+:32];
+    wire [127:0] payload = current ? row[127:0] : other;
+    wire [31:0] hit_word = payload[{request_addr[3:2],5'd0}+:32];
     assign mem_rdata = done ? reply : hit_word;
     assign rom_rdata = done ? reply : open_bus ? 32'hffffffff : hit_word;
-    assign save_rdata = done ? reply[7:0] : row[{1'b0,request_addr[4:0],3'd0}+:8];
+    assign save_rdata = done ? reply[7:0] : payload[{request_addr[3:0],3'd0}+:8];
 
-    // A speculative synchronous row read need not wait for bus_ce. Compare
-    // both the index and tag again at acceptance in case arbitration changed.
+    // A new winner may hit this set but need the unsampled half. Wait for
+    // that row without issuing a redundant AXI read or rotating the grant.
     // External reads and writes start only from a locked guest request.
     wire launch = lookup && bus_ce && (writing || (indexed && !hit && !open_bus));
     wire refill = running && state == IDLE && fw_miss;
@@ -122,25 +130,37 @@ module nds_backing (
 
     // Write through. No dirty evictions and no speculative write success.
     // The row sampled at launch stays pinned until its B response.
-    wire update = take_b && row_present && row[272:256] == held_addr[29:13];
-    wire fill = commit && !firmware && (take_r || update);
-    logic [255:0] merged;
-    for (genvar n=0; n<32; ++n) begin : lane
-        assign merged[n*8+:8] = axi_wstrb[n] ? axi_wdata[n*8+:8] : row[n*8+:8];
+    wire update = commit && take_b && row_present && row[144:128] == held_addr[29:13];
+    // Write data repeats across the beat. Only one half has enabled bytes.
+    wire [15:0] mask = axi_wstrb[31:16] | axi_wstrb[15:0];
+    logic [127:0] merged;
+    for (genvar n=0; n<16; ++n) begin : lane
+        assign merged[n*8+:8] = mask[n] ? axi_wdata[n*8+:8] : row[n*8+:8];
     end
+    // Commit the low half with R, then the high half during the first
+    // done cycle. No lookup can coincide, even if a firmware refill starts.
+    wire fill = commit && !firmware && take_r;
+    wire store_half = deposit || (update && held_addr[4]);
+    wire [127:0] store_data = deposit ? other : update ? merged : axi_rdata[127:0];
     always_ff @(posedge clk) begin
         if (lookup) begin
-            row <= cache[set_index];
+            row <= cache[{set_index,sample_half}];
             row_present <= present[set_index];
             row_index <= set_index;
+            row_half <= sample_half;
+            paired <= pair_rows;
+            other <= row[127:0];
         end
-        if (fill) cache[held_index] <= {held_addr[29:13],take_b ? merged : axi_rdata};
+        if (fill) other <= axi_rdata[255:128];
+        deposit <= fill;
+        if (fill || update || (deposit && running))
+            cache[{held_index,store_half}] <= {held_addr[29:13],store_data};
         if (axi_reset || reset) begin
             present <= 0;
             sampled <= 0;
         end else begin
             sampled <= lookup;
-            if (fill) present[held_index] <= 1;
+            if (deposit) present[held_index] <= 1;
         end
     end
 

@@ -19,25 +19,51 @@ module nds_tcm (
     wire write = |wstrb;
     wire dtcm = !fetch && dtcm_enable && (!dtcm_load || write) && inside_tcm(addr, cp15_dtcm);
     wire itcm = itcm_enable && (!itcm_load || write) && inside_tcm(addr, cp15_itcm);
+    // Only one ARM9 access can win. Map the two physical memories into
+    // disjoint ranges of one port, after CP15 mapping and mirroring.
+    wire [13:0] index = dtcm ? {2'b10,addr[13:2]} : {1'b0,addr[14:2]};
     logic pending;
-    logic [31:0] instructions [0:8191];
-    logic [31:0] data [0:4095];
-    logic [31:0] i_word, d_word;
     assign hit = !reset && valid && (dtcm || itcm);
     assign ready = hit && (write || pending);
-    assign rdata = dtcm ? d_word : i_word;
+    wire issue = ce && hit && !pending;
+
+    // Three 10-bit lanes and a two-bit tail allow full-word M20K writes
+    // without dedicating a physical byte enable to each guest byte.
+    (* ramstyle = "M20K, no_rw_check" *) logic [29:0] body [0:12287];
+    (* ramstyle = "M20K, no_rw_check" *) logic [1:0] tail [0:12287];
+    logic [29:0] body_q;
+    logic [1:0] tail_q;
+    logic commit = 0;
+    logic [13:0] dest;
+    logic [3:0] mask;
+    logic [31:0] data, merged, forwarded;
+    logic collision;
+
+    // A read or a second partial store at the committing address must
+    // consume the previously merged word, regardless of RAM collision mode.
+    assign rdata = collision ? forwarded : {tail_q,body_q};
+    for (genvar n = 0; n < 4; n++) begin : g_byte
+        assign merged[n*8+:8] = mask[n] ? data[n*8+:8] : rdata[n*8+:8];
+    end
+
     always_ff @(posedge clk) begin
         if (reset) pending <= 0;
         else if (ce) pending <= hit && !ready;
-        if (ce && hit && !pending) begin
-            if (dtcm) d_word <= data[addr[13:2]];
-            else i_word <= instructions[addr[14:2]];
-            for (int n = 0; n < 4; n++) begin
-                if (wstrb[n]) begin
-                    if (dtcm) data[addr[13:2]][8*n+:8] <= wdata[8*n+:8];
-                    else instructions[addr[14:2]][8*n+:8] <= wdata[8*n+:8];
-                end
-            end
+        if (issue) begin
+            body_q <= body[index];
+            tail_q <= tail[index];
+            collision <= commit && index == dest;
+            forwarded <= merged;
+            dest <= index;
+            data <= wdata;
+            mask <= wstrb;
+        end
+        // The CPU has already completed this store. Pausing, remapping
+        // the region or resetting the guest must not cancel the write.
+        commit <= issue && write;
+        if (commit) begin
+            body[dest] <= merged[29:0];
+            tail[dest] <= merged[31:30];
         end
     end
 endmodule

@@ -32,11 +32,19 @@ card addresses must be word-aligned. RAM strobe bit 0 selects the low byte.
 Zero strobes request a read.
 
 An 8 KiB direct-mapped cache holds 256 clean 32-byte lines across all three
-ports. The bridge samples a candidate row on the intervening master clock,
-checks the index and tag again at acceptance, and can complete a hot read
-every bus enable. A write hit updates the selected bytes only after a
-successful write response. Write misses leave the cache untouched. CPU,
-DMA and audio traffic share the same physical RAM view.
+ports. Its 512 × 145 synchronous RAM stores each line in two 16-byte rows
+with matching 17-bit tags. The bridge stores the low row on the AXI read
+response and the high row on the next clock, while the reply is pending.
+Reset invalidates both rows even between those clocks. A successful write
+response updates only the selected bytes of the addressed row on a hit.
+Write misses leave the cache untouched.
+
+The bridge samples a candidate row on the intervening master clock and
+checks the set, tag and half again at acceptance. A hot read retains that
+row while fetching its neighbour so consecutive words can cross byte 16
+without losing a bus slot. If a new arbitration winner hits the same set
+but needs a half that has yet to be sampled, it waits one more lookup.
+The grant stays in place and the bridge issues no extra AXI transaction.
 
 Firmware has its own 32-byte buffer because the SPI byte port cannot wait
 locally. A miss pauses the entire guest through `firmware_ready`. Keep the
@@ -73,8 +81,9 @@ Run `make build/backing/Vnds_backing && build/backing/Vnds_backing` in
 `cores/fes-nds`. The [standalone test](sim/backing.cpp) uses two sparse
 software memories and checks masked writes, colliding tags, a hot instruction
 stream, card bounds, simultaneous firmware and RAM requests, independent
-AXI stalls, reset between write handshakes, errors and 12,288 seeded mixed
-transfers. The cache and bridge have no dependency on generated EMIF files.
+AXI stalls, half changes during arbitration, reset between fill rows or
+write handshakes, errors and 12,288 seeded mixed transfers. The cache and
+bridge have no dependency on generated EMIF files.
 
 These are functional tests. Real-time throughput, cache conflict rates for
 guest workloads, FPGA resource use and board timing still need measurement.

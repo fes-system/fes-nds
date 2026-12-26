@@ -11,12 +11,15 @@ DISPLAY := ../../boards/de25nano/nds/nds_display.sv $(DE25)/shared-rtl/fes_de25_
 GUARD := $(FES_ROOT)/sources/misteross/cores/fes-common/rtl/fes_hps_ddr_guard.v
 GUARD_RESET := -DFES_HPS_DDR_GUARD_RESET=1
 HOST_PORT := ../../boards/de25nano/nds/nds_host_port.sv
+WINDOW_HEADER := $(DE25)/shared-rtl/generated/fes_de25_hps_window.vh
+WINDOW_INCLUDE := -I$(DE25)/shared-rtl
 SESSION := $(RTL) $(ARM) $(DISPLAY) $(HOST_PORT) ../../boards/de25nano/nds/nds_session.sv \
+	$(DE25)/shared-rtl/fes_de25_hps_window_control.v \
 	$(DE25)/shared-rtl/fes_de25_pcm_capture.v $(DE25)/shared-rtl/fes_de25_hps_window_capture.v \
 	build/fes_hps_ddr_guard.v
 VFLAGS := -Wall
 COMMON := --cc --exe --build -j $(JOBS)
-BLOCKS := aux audio video video_matrix video_palette card wifi bus backing
+BLOCKS := aux audio video video_matrix video_palette card wifi bus backing tcm
 IO := rtl/nds_io.sv rtl/nds_ipc.sv rtl/nds_lcd.sv $(wildcard rtl/nds_aux*.sv rtl/nds_video*.sv)
 SIM := build/machine/Vnds_machine
 SDL_FLAGS := $(shell sdl2-config --cflags 2>/dev/null)
@@ -62,7 +65,7 @@ build/fes_hps_ddr_guard.v: $(GUARD) $(DE25)/pc386/derive.py Makefile | build/OWN
 	python3 -B -c 'from pathlib import Path; import sys; sys.path.insert(0,sys.argv[1]); from derive import retarget_window_guard; Path(sys.argv[3]).write_bytes(retarget_window_guard(Path(sys.argv[2]).read_bytes())[0])' "$(DE25)/pc386" "$<" "$@"
 
 lint: build/fes_hps_ddr_guard.v
-	$(VERILATOR) --lint-only $(VFLAGS) $(GUARD_RESET) --top-module nds_session sim/session.vlt $(SESSION)
+	$(VERILATOR) --lint-only $(VFLAGS) $(WINDOW_INCLUDE) $(GUARD_RESET) --top-module nds_session sim/session.vlt $(SESSION)
 
 build/OWNER:
 	mkdir -p build
@@ -81,6 +84,7 @@ $(eval $(call block,aux))
 $(eval $(call block,audio))
 $(eval $(call block,wifi))
 $(eval $(call block,backing))
+$(eval $(call block,tcm))
 $(eval $(call block,video))
 $(eval $(call block,video_matrix))
 $(eval $(call block,video_palette))
@@ -120,8 +124,8 @@ $(SIM): $(RTL) $(ARM) sim/machine.cpp sim/panels.h sim/beacon.h sim/cube.h sim/i
 
 machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/clock.nds build/overload.nds
 
-build/session/Vnds_session: $(SESSION) sim/session.vlt sim/session.cpp sim/image.h sim/panels.h build/bootstrap.h Makefile | build/OWNER
-	$(VERILATOR) $(VFLAGS) $(GUARD_RESET) --top-module nds_session $(COMMON) --Mdir $(@D) \
+build/session/Vnds_session: $(SESSION) $(WINDOW_HEADER) sim/session.vlt sim/session.cpp sim/image.h sim/panels.h build/bootstrap.h Makefile | build/OWNER
+	$(VERILATOR) $(VFLAGS) $(WINDOW_INCLUDE) $(GUARD_RESET) --top-module nds_session $(COMMON) --Mdir $(@D) \
 		-CFLAGS "-std=c++17 -I$(abspath build)" sim/session.vlt $(SESSION) $(abspath sim/session.cpp)
 
 build/loader/Vnds_loader: $(RTL) $(ARM) sim/loader.cpp sim/image.h build/bootstrap.h Makefile | build/OWNER
@@ -131,7 +135,7 @@ build/loader/Vnds_loader: $(RTL) $(ARM) sim/loader.cpp sim/image.h build/bootstr
 diagnostic: machine build/session/Vnds_session build/loader/Vnds_loader
 	build/loader/Vnds_loader build/probe.nds
 	$(SIM) build/cube.nds --cube --capture build/cube.ppm
-	build/session/Vnds_session build/probe.nds build/save.nds build/cube.nds build/cube.ppm build/panels.nds
+	build/session/Vnds_session build/probe.nds build/save.nds build/cube.nds build/cube.ppm build/panels.nds build/touch.nds
 	build/inspect build
 	python3 sim/save.py $(SIM) build/save.nds
 	$(SIM) build/probe.nds --probe --stalls --trace
@@ -159,8 +163,8 @@ MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
 	select -assert-min 26 *nds_video*/t:$$mem_v2;
 
 synth: build/fes_hps_ddr_guard.v
-	$(YOSYS) -Q -p 'read_verilog -sv $(GUARD_RESET) $(SESSION); hierarchy -check -top nds_session; proc; opt; memory -nomap; check -assert; $(MEM_CHECKS) stat'
+	$(YOSYS) -Q -p 'read_verilog -sv $(WINDOW_INCLUDE) $(GUARD_RESET) $(SESSION); hierarchy -check -top nds_session; proc; opt; memory -nomap; check -assert; $(MEM_CHECKS) stat'
 
 .PHONY: session-sources
 session-sources: build/fes_hps_ddr_guard.v
-	@printf '%s\n' $(SESSION)
+	@printf '%s\n' $(SESSION) $(WINDOW_HEADER)
