@@ -49,7 +49,6 @@ struct Test {
         bool accepted=(d.host_read || d.host_write || d.host_stop) && !d.host_waitrequest;
         const bool revoke=d.host_stop || d.reset || d.axi_reset || !d.memory_ready;
         const bool running=d.running;
-        const auto pc=d.pc;
         if (revoke) check(!d.guest_ce,"guest enabled during revocation");
         if (d.guest_ce) {
             check(d.running && !d.memory_fault && !d.fault && !d.unmapped,"guest fault");
@@ -88,8 +87,8 @@ struct Test {
         d.clk=1;
         d.eval();
         if (running && revoke)
-            check(!d.running && d.pc==pc,"guest advanced on the revoking edge");
-        if (!running && !d.axi_reset)
+            check(!d.running && d.pc==Image::start,"stale PC after revocation");
+        if (!running && d.running)
             check(d.pc==Image::start,"processors missed the registered reset");
         if (d.host_stop && accepted)
             check(!d.running && d.drained && d.pc==Image::start,"early STOP reply");
@@ -229,7 +228,7 @@ struct Test {
         check(d.running && !d.loaded,"launch rejected");
     }
 
-    void flash_stop(bool interrupt) {
+    void flash_stop(bool interrupt, bool lose_calibration=false) {
         // A tiny ARM9 guest writes WREN, then page erase at address zero.
         // Poll AUXSPIBUSY between transfers. ARM7 stays in a self-branch.
         constexpr uint32_t program[] = {
@@ -258,8 +257,14 @@ struct Test {
             for (int n=0; n<100 && !aw; ++n) step(AR|R|AW);
             check(aw && !w && addr==0x800040,"missing interrupted erase store");
             request(8,true,stop);
-            check(!step(0) && !step(W) && !step(0) && !d.drained,"early flash STOP");
+            d.memory_ready=!lose_calibration;
+            check(!step(0),"early flash STOP on address");
+            d.memory_ready=1;
+            check(!step(W) && !step(0) && !d.drained,"early flash STOP");
             finish(true);
+            d.memory_ready=0;
+            step();
+            d.memory_ready=1;
             check(d.memory_fault && d.drained && (read(4)&4),"incomplete erase not reported");
             check(read(save+60)==0xffffffff && read(save+64)==0xff && read(save+68)==0,
                   "interrupted erase failed to drain exactly one byte");
@@ -314,7 +319,7 @@ struct Test {
                 step();
             }
             check(guest_cycles==before && !d.running && d.drained && d.pc==Image::start &&
-                  bool(d.memory_fault)==(mode==2),"reset or read failure lost CPU/port ownership");
+                  bool(d.memory_fault)==(mode!=1),"reset or read failure lost CPU/port ownership");
         }
         // A failed B must reach the host both on the STOP edge and later
         // during the drain of a split AW/W. Also check a successful split.
@@ -356,6 +361,7 @@ int main(int argc, char** argv) try {
     check(argc==2,"usage: Vnds_loader probe.nds");
     auto test=std::make_unique<Test>();
     test->edges();
+    test->flash_stop(true,true);
     test->flash_stop(true);
     test->flash_stop(false);
     test->probe(argv[1]);

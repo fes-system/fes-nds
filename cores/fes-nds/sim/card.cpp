@@ -387,6 +387,8 @@ static void backup_types(Bench& b) {
         at(0xdb,true);
         for (int i=0; i<300; ++i) b.step();
         check(b.writes == 3 && !b.d.save_valid && !b.d.save_erasing,"page erase before deselection");
+        b.step(AUX,0,3,false);
+        check(!b.d.save_erasing,"unaccepted SPI disable started an erase");
         b.step(AUX,0,3);
         b.stall_save = true;
         check(b.status() == 1 && b.status() == 1,"WIP lost during stalled erase");

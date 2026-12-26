@@ -59,17 +59,22 @@ module nds_loader (
 
     // One owner until the last response. The guest has its own drain logic
     // and may need AXI handshakes even after its reset is asserted.
+    localparam logic [63:0] ENTRY = 64'h027ffa00_027ff900;
+    logic [1:0][31:0] guest_pc;
+    // A one-clock reset lets the host read while the CPUs are taking
+    // their registered reset. Never expose the previous session's PCs.
+    assign pc = running ? guest_pc : ENTRY;
     logic [29:0] g_araddr, g_awaddr;
     logic [7:0] g_arlen, g_awlen;
     logic g_arvalid, g_awvalid, g_wvalid, g_wlast, g_bready, g_rready;
     logic [255:0] g_wdata;
     logic [31:0] g_wstrb;
     nds_system guest (
-        .clk, .running, .backing_reset, .axi_reset, .ce, .entry(64'h027ffa00_027ff900),
+        .clk, .running, .backing_reset, .axi_reset, .ce, .entry(ENTRY),
         .rom_bytes, .save_kind, .firmware_present, .rtc_bcd,
         .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
         .sample_valid, .left, .right, .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,
-        .fault, .unmapped, .pc, .guest_ce, .drained(guest_drained), .memory_fault(guest_fault), .save_erasing,
+        .fault, .unmapped, .pc(guest_pc), .guest_ce, .drained(guest_drained), .memory_fault(guest_fault), .save_erasing,
         .axi_araddr(g_araddr), .axi_awaddr(g_awaddr), .axi_arlen(g_arlen), .axi_awlen(g_awlen),
         .axi_arvalid(g_arvalid), .axi_awvalid(g_awvalid), .axi_wvalid(g_wvalid), .axi_wlast(g_wlast),
         .axi_arready(axi_arready && !active), .axi_awready(axi_awready && !active),
@@ -179,7 +184,7 @@ module nds_loader (
                               (active ? !finish || reject : start || (stop && running));
     wire accept = request && !host_waitrequest;
     wire config_write = stopped && (configure_size || configure_media);
-    wire reg_write_ok = config_write || begin_load || launch || (stop && !memory_fault);
+    wire reg_write_ok = config_write || begin_load || launch || (stop && memory_ready && !memory_fault);
     logic [31:0] reg_value;
     logic reg_read_ok;
     always_comb begin
@@ -219,15 +224,17 @@ module nds_loader (
                 firmware_present <= host_writedata[3];
             end
         end
-        if (hold || begin_load) begin
+        if (reset || axi_reset || begin_load) begin
             memory_fault <= 0;
             running <= 0;
         end else begin
-            if (stop || guest_fault) running <= 0;
+            if (stop || guest_fault || !memory_ready) running <= 0;
             if (launch) running <= 1;
             // A flash erase is a sequence of byte stores. AXI drain alone
-            // cannot prove the whole sector reached the save window.
-            if (guest_fault || response_fault || (stop && running && save_erasing)) memory_fault <= 1;
+            // cannot prove the whole sector reached the save window. Loss
+            // of calibration must not erase a fault while STOP drains.
+            if (guest_fault || response_fault || (stop && running && save_erasing) ||
+                (!memory_ready && (running || !guest_drained || active))) memory_fault <= 1;
         end
         if (hold || begin_load || config_write || stop || guest_fault || launch ||
             reject || (accept && error && (active || (host_write && host_address != 8)))) begin

@@ -87,7 +87,8 @@ can abandon an AXI transaction.
 On STOP, reset or calibration loss the backing port immediately withdraws
 guest enables and blocks new requests. The registered `running` flag drops
 on that edge. Both CPUs and the peripherals reset on the following edge,
-even during a pause. A failed guest memory response inhibits execution
+even during a pause. Host PC reads return the reset vectors as soon as
+`running` drops. A failed guest memory response inhibits execution
 after the response edge. STOP completes only after reset and drain.
 
 A withdrawn host transfer drains without returning a reply to the next
@@ -96,9 +97,11 @@ response requires a new LOAD. Memory faults remain visible until LOAD
 or reset. If a malformed read lacks its final beat, the controller must
 supply that beat or both endpoints must reset.
 
-A failed response during STOP or a flash erase still in progress at STOP
-sets the sticky memory fault and returns a host error. Discard that session's
-save export. A prefix of the erase may have reached RAM. Retain the last
+A failed response during STOP, an unfinished flash erase or loss of
+calibration during execution or outstanding traffic sets the sticky memory
+fault. STOP returns a host error if the fault is set or memory is unavailable.
+Restoring calibration leaves the fault set. Discard that session's save
+export. A prefix of the erase may have reached RAM. Retain the last
 successful host save and stage it again with the next LOAD.
 
 ## Standalone check
@@ -110,7 +113,8 @@ launch rejection, canceled reads, split writes, response errors and
 reset during the first guest instruction fetch. It interrupts later
 instruction reads with calibration loss, a joint AXI reset and a response
 error, checking both CPU addresses through reset. It exercises completed and
-interrupted flash erases and failed writes during STOP. It stops during a guest
+interrupted flash erases, calibration loss during a split erase write and
+failed writes during STOP. It stops during a guest
 store, relaunches the [Probe](diagnostic/probe.md) after upload and
 reads both success words through the host port. Its sparse AXI model
 starts at zero, so it only uploads nonzero RAM words and the result slots.
