@@ -48,6 +48,7 @@ class Characterization(unittest.TestCase):
             self.assertTrue({"reset", "win_writedata[*]", "axi_rdata[*]", "pc[*]",
                              "window_address[*]", "window_response[*]"} <= names)
             self.assertEqual(ports["grant_valid"]["direction"], "output")
+            self.assertEqual(len(ports["pc"]["bits"]), 64)
             self.assertEqual({name.removesuffix("[*]") for name in names}, ports.keys()-{"clk"})
 
     def test_slacks(self):

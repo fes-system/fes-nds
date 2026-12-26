@@ -19,7 +19,7 @@ module nds_session (
     output logic [7:0] pixel_x, pixel_y,
     output logic [14:0] top_rgb, bottom_rgb,
     output logic [1:0] fault, unmapped,
-    output logic [1:0][31:0] pc,
+    output logic [63:0] pc, // ARM7 above ARM9, as on the host port
     output logic guest_ce,
 
     output logic [29:0] axi_araddr, axi_awaddr,
