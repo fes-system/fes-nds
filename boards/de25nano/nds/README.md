@@ -73,3 +73,22 @@ python3 scripts/quartus_jobs.py run --stay --edition pro --cap-minutes 40 -- \
 Inspect `output_files/nds_session.syn.rpt` for synthesis estimates. The
 100 MHz clock is an input requirement. Fit, timing, power, package sealing
 and kit tests need the complete shell and board design.
+
+## Internal placement and timing experiment
+
+The optional `--internal-fit` argument adds a placement, routing and timing
+trial for the session alone. Yosys enumerates the RTL ports. Quartus assigns
+a real clock input and treats the other ports as virtual I/O. The trial
+keeps the 10 ns user clock, derives clock uncertainty and uses zero external
+delay for the virtual data paths. This can reveal block memory pressure and
+long internal paths before integrating the board.
+
+For local work on uncommitted sources, add `--internal-fit` to the Python
+command above and set the lease cap to 95 minutes. Use the same tool lock,
+a new output directory and Yosys on PATH. The tool records the sources and
+project inputs in `sources.sha256`. Inspect the utilization by entity in
+`output_files/nds_session.fit.rpt` and the timing rows in
+`output_files/nds_session.sta.summary`. Failed placement or negative slack
+fails the experiment. The script never invokes the assembler or creates a
+programming file. A successful internal run leaves all board signoff gates
+open, including real clock, reset, memory interfaces, I/O and timing.

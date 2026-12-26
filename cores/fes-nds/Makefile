@@ -15,7 +15,7 @@ SESSION := $(RTL) $(ARM) $(DISPLAY) ../../boards/de25nano/nds/nds_session.sv \
 	build/fes_hps_ddr_guard.v
 VFLAGS := -Wall
 COMMON := --cc --exe --build -j $(JOBS)
-BLOCKS := aux audio video card wifi bus backing
+BLOCKS := aux audio video video_matrix card wifi bus backing
 IO := rtl/nds_io.sv rtl/nds_ipc.sv rtl/nds_lcd.sv $(wildcard rtl/nds_aux*.sv rtl/nds_video*.sv)
 SIM := build/machine/Vnds_machine
 SDL_FLAGS := $(shell sdl2-config --cflags 2>/dev/null)
@@ -23,6 +23,7 @@ SDL_LIBS := $(shell sdl2-config --libs 2>/dev/null)
 
 .PHONY: test lint diagnostic synth machine
 test: lint build/bank/Vnds_video_bank build/geometry_fifo/Vnds_video_fifo build/display/Vnds_display build/controls build/image_test build/test/Vnds_io $(foreach b,$(BLOCKS),build/$(b)/Vnds_$(b))
+	python3 -B ../../boards/de25nano/nds/test_resources.py
 	build/controls
 	build/bank/Vnds_video_bank
 	build/geometry_fifo/Vnds_video_fifo
@@ -75,6 +76,7 @@ $(eval $(call block,audio))
 $(eval $(call block,wifi))
 $(eval $(call block,backing))
 $(eval $(call block,video))
+$(eval $(call block,video_matrix))
 build/bus/Vnds_bus: $(filter-out rtl/nds_machine.sv rtl/nds_loader.sv rtl/nds_system.sv rtl/nds_backing.sv,$(RTL))
 $(eval $(call block,bus))
 $(eval $(call block,card,-GRTC_HZ=65536 -CFLAGS -DTEST_RTC_HZ=65536))
@@ -140,6 +142,7 @@ MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
 	select -assert-count 1 nds_video_raster_row/t:$$mem_v2; \
 	select -assert-count 6 *nds_video_obj*/t:$$mem_v2; \
 	select -assert-count 1 nds_video_fifo/t:$$mem_v2; \
+	select -assert-count 1 nds_video_matrix/t:$$mem_v2; \
 	select -assert-count 3 nds_wifi/t:$$mem_v2; \
 	select -assert-count 2 nds_tcm/t:$$mem_v2; \
 	select -assert-count 2 nds_ipc/t:$$mem_v2; \

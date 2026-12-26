@@ -21,7 +21,7 @@ module nds_video_matrix (
     input  logic [1:0] tex_mode
 );
     localparam logic [3:0] IDLE=0, LOAD=1, MULT=2, DIRECTION=3, CLIP=4,
-        RESTORE=5, TRANSFORM=6, RESULT=7, TEX=8;
+        RESTORE=5, TRANSFORM=6, RESULT=7, TEX=8, SAVE=9;
     typedef logic [15:0][31:0] matrix_t;
     typedef logic [3:0][31:0] vector_t;
     function automatic matrix_t identity();
@@ -31,10 +31,12 @@ module nds_video_matrix (
     logic [3:0] state, step;
     logic [1:0] mode;
     logic [7:0] operation;
-    matrix_t projection, position, direction, texture, clip, lhs, product;
+    matrix_t projection, position, direction, texture, clip, lhs;
+    logic [14:0][31:0] product;
     matrix_t saved_projection, saved_texture;
-    logic [1023:0] stack [0:31];
-    logic [1023:0] stack_q;
+    logic [63:0] stack [0:511];
+    logic [63:0] stack_q;
+    logic [4:0] slot;
     logic [5:0] sp;
     vector_t coords, pos_result;
     logic [2:0][15:0] vec_result;
@@ -45,7 +47,8 @@ module nds_video_matrix (
                             opcode == 'h12 ? after_pop[4:0] : param[4:0];
     wire modelview = mode == 1 || mode == 2;
     assign stack_level = sp[4:0];
-    assign stack_busy = state == RESTORE;
+    wire restoring = operation == 'h12 || operation == 'h14;
+    assign stack_busy = state == SAVE || state == RESTORE || (state == CLIP && restoring);
     assign test_busy = busy && (operation == 'h71 || operation == 'h72);
     assign busy = state != IDLE;
     assign vertex = state == RESULT;
@@ -54,11 +57,16 @@ module nds_video_matrix (
     wire vector_done = state == TRANSFORM && step == 3;
     assign normal_ready = vector_done && operation == 'h21;
     assign light_ready = vector_done && operation == 'h32;
+    // Transfer matching position and direction entries through one port.
+    // Prime the first pair on POP/RESTORE acceptance. The FIFO head and
+    // stack pointer may both change before the following enabled edge.
+    wire [3:0] next_step = step + 4'd1;
+    wire [8:0] stack_word = state == IDLE ? {stack_addr,4'd0} :
+                            {slot,state == RESTORE ? next_step : step};
     always_ff @(posedge clk) begin
-        if (ce && accept && modelview) begin
-            if (opcode == 'h11 || opcode == 'h13)
-                stack[stack_addr] <= {direction,position};
-            stack_q <= stack[stack_addr];
+        if (ce && !reset) begin
+            if (state == SAVE) stack[stack_word] <= {direction[step],position[step]};
+            else stack_q <= stack[stack_word];
         end
     end
 
@@ -104,12 +112,10 @@ module nds_video_matrix (
         $signed(row[2]) * $signed(rhs[{2'd2,step[1:0]}]) +
         $signed(row[3]) * $signed(rhs[{2'd3,step[1:0]}]);
     wire [31:0] value = total[43:12];
-    matrix_t updated;
-    always_comb begin
-        updated = product;
-        updated[step] = value;
-        if (state == LOAD) updated = lhs;
-    end
+    wire [31:0] result_word = state == RESTORE ? stack_q[31:0] : value;
+    // All computed matrices arrive in order. The first fifteen words
+    // are staged while the final one goes directly to the destination.
+    wire [15:0][31:0] updated = state == LOAD ? lhs : {result_word,product};
 
     logic [15:0] x, y, z;
     always_comb begin
@@ -138,16 +144,18 @@ module nds_video_matrix (
         endcase
     end
     matrix_t incoming;
+    logic [3:0] entry;
     wire [3:0] short_index = arg[3:0] + arg[3:0]/4'd3;
     always_comb begin
-        incoming = arg == 0 ? identity() : lhs;
         case (opcode)
-            'h16,'h18: incoming[arg[3:0]] = param;
-            'h17,'h19,'h1a: incoming[short_index] = param;
-            'h1b: incoming[{arg[1:0],arg[1:0]}] = param;
-            'h1c: incoming[{2'd3,arg[1:0]}] = param;
-            default: ;
+            'h17,'h19,'h1a: entry = short_index;
+            'h1b: entry = {arg[1:0],arg[1:0]};
+            'h1c: entry = {2'd3,arg[1:0]};
+            default: entry = arg[3:0];
         endcase
+        incoming = arg == 0 && state != RESTORE ? identity() : lhs;
+        if (state == RESTORE || opcode != 'h15)
+            incoming[state == RESTORE ? step : entry] = state == RESTORE ? stack_q[63:32] : param;
     end
 
     always_ff @(posedge clk) begin
@@ -173,6 +181,8 @@ module nds_video_matrix (
             pos_result <= 0;
             vec_result <= 0;
         end else if (ce) begin
+            if (state == MULT || state == DIRECTION || state == RESTORE || state == CLIP)
+                product <= {result_word,product[14:1]};
             if (clear_error) begin
                 error_flag <= 0;
                 proj_level <= 0;
@@ -192,6 +202,8 @@ module nds_video_matrix (
                         'h10: mode <= param[1:0];
                         'h11,'h13: begin
                             if (modelview) begin
+                                slot <= stack_addr;
+                                state <= SAVE;
                                 if (stack_addr == 31 || (opcode == 'h11 && sp[5]))
                                     error_flag <= 1;
                                 if (opcode == 'h11) sp <= sp + 1'b1;
@@ -206,6 +218,7 @@ module nds_video_matrix (
                         'h12,'h14: begin
                             state <= RESTORE;
                             if (modelview) begin
+                                slot <= stack_addr;
                                 if (stack_addr == 31 || (opcode == 'h12 && after_pop[5]))
                                     error_flag <= 1;
                                 if (opcode == 'h12) sp <= after_pop;
@@ -244,15 +257,26 @@ module nds_video_matrix (
                         default: ;
                     endcase
                 end
-                RESTORE: begin
+                SAVE: begin
+                    step <= next_step;
+                    if (step == 15) state <= IDLE;
+                end
+                RESTORE: if (modelview) begin
+                    // Reuse product for position and lhs for direction.
+                    // Position is private while the clip matrix is rebuilt.
+                    lhs <= incoming;
+                    step <= next_step;
+                    if (step == 15) begin
+                        position <= updated;
+                        state <= CLIP;
+                    end
+                end else begin
                     if (mode == 0) projection <= saved_projection;
-                    else if (mode == 3) texture <= saved_texture;
-                    else {direction,position} <= stack_q;
+                    else texture <= saved_texture;
                     state <= CLIP;
                 end
                 LOAD,MULT,DIRECTION: begin
-                    product[step] <= value;
-                    step <= step + 1'b1;
+                    step <= next_step;
                     if (step == 15 || state == LOAD) begin
                         state <= CLIP;
                         step <= 0;
@@ -267,9 +291,13 @@ module nds_video_matrix (
                     end
                 end
                 CLIP: begin
-                    clip[step] <= value;
-                    step <= step + 1'b1;
-                    if (step == 15) state <= IDLE;
+                    step <= next_step;
+                    if (step == 15) begin
+                        // Publish both MMIO matrices on the same edge.
+                        clip <= updated;
+                        if (restoring && modelview) direction <= lhs;
+                        state <= IDLE;
+                    end
                 end
                 TRANSFORM: begin
                     transformed[step[1:0]] <= value;

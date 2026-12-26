@@ -141,6 +141,14 @@ box through the transform and clip stages without adding them to the
 polygon list. Tests include a box that encloses the entire view volume
 and one that intersects it without a corner inside.
 
+The [matrix unit](rtl/nds_video_matrix.sv) stores one position and one
+direction element per word in a 512 × 64 memory. Saving a modelview
+slot takes 16 enabled cycles after command acceptance. Restoring it takes
+16 cycles to read the pair and 16 to recompute the clip matrix. The
+registers publish the new clip and direction matrices together. The
+[stack test](sim/video_matrix.cpp) checks distinct position and direction
+values, mode changes, stack errors, readback while busy and paused clocks.
+
 [Lighting](rtl/nds_video_light.sv) transforms normal and light vectors and
 combines up to four enabled lights with the active material and shininess
 table. [Texture sampling](rtl/nds_video_texture.sv) uses VRAM banks
