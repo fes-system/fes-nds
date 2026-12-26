@@ -17,12 +17,19 @@ struct Bench {
     uint32_t step(uint32_t address = 0, uint32_t data = 0, unsigned strobe = 0,
                   bool ce = true) {
         d.clk = 0;
-        d.ce = ce;
+        d.ce = 0;
         d.valid = address != 0;
         d.addr = address;
         d.wdata = data;
         d.wstrb = strobe;
         d.eval();
+        if (ce) {
+            d.clk = 1;
+            d.eval();
+            d.clk = 0;
+            d.ce = 1;
+            d.eval();
+        }
         check(d.hit == (!d.reset && (address & 0xffff0003u) == 0x04800000),
               "Wi-Fi window decode");
         if (d.irq && ce) ++interrupts;
@@ -84,7 +91,12 @@ static void defaults_and_ram(Bench& b) {
     for (unsigned i = 0; i < 8192; i += 4)
         check(b.step(ram + 0x8000 + i) == (0xabcd0000 | i), "8 KiB alias");
     b.step(ram, 0x55667788, 3);
+    check(b.step(ram + 0x8000) == 0xabcd7788, "forward low half through alias");
+    check(b.step(ram + 4) == 0xabcd0004, "adjacent word after low write");
+    b.step(ram + 8, 0, 15, false);
     b.step(ram + 0x8000, 0x43210000, 12);
+    check(b.step(ram) == 0x43217788 && b.step(ram + 8) == 0xabcd0008,
+          "forward high half and ignore paused write");
     b.step(ram, 0, 5);
     b.step(ram, 0, 15, false);
     check(b.step(ram) == 0x43217788, "halfword writes and CE");

@@ -13,6 +13,7 @@ module nds_video_gx (
     output logic [31:0] rdata,
     input  logic [8:0] line,
     input  logic [11:0] line_cycle,
+    input  logic [2:0] phase,
     input  logic [8:0] read_x,
     output logic compressed,
     output logic [2:0][18:2] tex_addr,
@@ -77,17 +78,26 @@ module nds_video_gx (
     logic [11:0] polygons;
     logic [12:0] vertices;
     logic front, late;
-    logic [7:0] index;
-    logic [378:0] lists [0:511];
-    logic [378:0] triangle;
-    logic [19:0] scanout;
-    assign pixel = power[0] ? scanout : '0;
+    logic [7:0] index, order_request;
+    logic sorting;
+    logic [388:0] lists [0:511];
+    logic [388:0] triangle;
+    logic [31:0][14:0] toon_table;
+    logic [35:0] scanout;
+    logic [3:0] mark;
+    logic [19:0] shaded;
+    assign pixel = power[0] ? shaded : '0;
+    nds_video_fx effects (
+        .clk, .reset, .ce, .write(valid && write && power[0]),
+        .addr, .wdata, .wstrb, .control(ctrl[11:5]),
+        .scanout, .mark, .toon_table, .pixel(shaded)
+    );
     nds_video_raster raster (
-        .clk, .reset, .ce, .line, .line_cycle, .read_x,
-        .list_length(front_length), .list_index(index), .polygon(triangle),
-        .rear({clear_depth,clear_color[20:16],clear_color[14:0]}),
-        .texturing(ctrl[0]), .compressed, .tex_addr, .tex_data,
-        .blend(ctrl[3]), .threshold(ctrl[2] ? alpha_test : 5'd0), .late, .pixel(scanout)
+        .clk, .reset, .ce, .line, .line_cycle, .phase, .read_x,
+        .list_length(sorting ? 9'd0 : front_length), .list_index(order_request), .polygon(triangle),
+        .rear({clear_color[29:24],clear_color[15],clear_depth,clear_color[20:16],clear_color[14:0]}),
+        .texturing(ctrl[0]), .highlight(ctrl[1]), .toon_table, .compressed, .tex_addr, .tex_data,
+        .blend(ctrl[3]), .threshold(ctrl[2] ? alpha_test : 5'd0), .late, .scanout, .mark
     );
 
     always_comb begin
@@ -139,11 +149,29 @@ module nds_video_gx (
     wire [101:0] third  = area < 0 ? b : c;
     wire store = state == RECIP && bit_no == 24;
     wire skip = state == AREA && (!visible || length == 256);
+
+    // Classification happens when the polygon is submitted, including
+    // A3I5/A5I3 textures unless decal mode ignores their alpha.
+    wire alpha_texture = (texture[28:26] == 1 || texture[28:26] == 6) && attr[5:4] != 1;
+    wire translucent = (attr[20:16] > 0 && attr[20:16] < 31) || alpha_texture;
+    logic manual, next_manual;
+    logic [7:0] first_index;
+    logic [8:0] top_y, bottom_y;
+    logic [1:0] fan_edges;
+    wire [8:0] y0 = a[38:30], y1 = b[38:30], y2 = c[38:30];
+    wire [8:0] low = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
+    wire [8:0] high = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+    nds_video_fx_order order_ram (
+        .clk, .reset, .ce, .front, .store, .swap(state == SWAP && vblank),
+        .translucent, .manual, .polygons(polygons[8:0]), .length,
+        .top_y, .bottom_y, .first_index, .request(order_request), .index, .busy(sorting)
+    );
     always_ff @(posedge clk) begin
         if (ce) begin
             triangle <= lists[{front,index}];
             if (store)
-                lists[{!front,length[7:0]}] <= {attr[5:4] == 1, pal_base, texture[29:0],
+                lists[{!front,length[7:0]}] <= {fan_edges,attr[29:24],attr[15],attr[5:4],
+                    pal_base,texture[29:0],
                     third[101:49],second[101:49],a[101:49],
                     attr[14],attr[11],attr[20:16],quotient,third[47:0],second[47:0],a[47:0]};
         end
@@ -163,6 +191,8 @@ module nds_video_gx (
             attr <= 0;
             kind <= 0;
             counted <= 0;
+            manual <= 0;
+            next_manual <= 0;
             front <= 0;
             length <= 0;
             front_length <= 0;
@@ -192,7 +222,11 @@ module nds_video_gx (
                         kind <= param[1:0];
                         attr <= attr_pending;
                     end
-                    'h50: state <= SWAP;
+                    'h50: begin
+                        // The sorting flag applies to the NEXT geometry list.
+                        next_manual <= param[0];
+                        state <= SWAP;
+                    end
                     default: ;
                 endcase
             end
@@ -207,21 +241,28 @@ module nds_video_gx (
                 magnitude <= area < 0 ? -area : area;
                 remainder <= 1;
                 reciprocal <= 0;
+                // Suppress internal fan diagonals in wireframe mode. A
+                // winding reversal interchanges the first and last edges.
+                fan_edges <= area < 0 ? {!clipping,!counted} : {!counted,!clipping};
+                if (!counted || low < top_y) top_y <= low;
+                if (!counted || high > bottom_y) bottom_y <= high;
                 // RAM_COUNT tracks one original polygon per triangle fan.
                 if (!counted) begin
                     counted <= 1;
+                    first_index <= length[7:0];
                     polygons <= polygons + 1'b1;
                     vertices <= vertices + {9'd0,clip_added};
                 end
             end
             if (state == RECIP) begin
-                remainder <= (remainder - (quotient_bit ? {1'b0,magnitude} : 0)) << 1;
+                remainder <= (remainder - (quotient_bit ? {1'b0,magnitude} : 22'd0)) << 1;
                 reciprocal <= quotient;
                 bit_no <= bit_no + 1'b1;
                 if (store) length <= length + 1'b1;
             end
             if (store || skip) state <= IDLE;
             if (state == SWAP && vblank) begin
+                manual <= next_manual;
                 front <= !front;
                 front_length <= length;
                 length <= 0;

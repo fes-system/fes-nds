@@ -1,0 +1,106 @@
+# Stopped-machine loader
+
+[nds_loader](rtl/nds_loader.sv) wraps [nds_system](rtl/nds_system.sv). A
+single 32-bit host port stages and verifies an image in FPGA-side LPDDR4
+Bank B while both CPUs are held in reset. After launch the guest owns AXI.
+Stop the machine to read back RAM or save data. Stopping resets both CPUs,
+so a later launch starts a new session.
+
+The host follows the single-word Avalon convention of the
+[FES DE25 Dreamcast loader](https://github.com/fes-system/fes/blob/6b20acf1450957da417ee4d1d890429a060eb24c/sources/misteross/boards/de25nano/dreamcast/fes_dreamcast_loader.sv).
+The register and memory layout below belongs to this family.
+
+## Host contract
+
+All signals use `clk`. Supply an aligned byte address on `host_address`,
+exactly one of `host_read` or `host_write`, and write data on
+`host_writedata`. Lane zero of `host_byteenable` selects the low byte.
+Hold the request unchanged until a rising edge with `host_waitrequest` low.
+A successful store has received its AXI write response at that edge.
+The following cycle carries `host_error` and, for reads,
+`host_readdatavalid` with `host_readdata`. Failed reads return all ones.
+Use full-word control writes. Memory writes accept any nonempty subset of
+in-range lanes.
+
+| Address | Access | Meaning |
+| --- | --- | --- |
+| `00` | R | ID `4e445331` (NDS1) |
+| `04` | R | Bits 0 to 5 are memory ready, running, memory fault, loaded, drained and staging |
+| `08` | W | `4c4f4144` (LOAD), `52554e21` (RUN!), `53544f50` (STOP) |
+| `0c` | R/W | Card size in bytes, 512 to 536870912 inclusive |
+| `10` | R/W | Bits 2 to 0 select the [save chip](rtl/nds_card_backup.sv), bit 3 selects supplied firmware. Write zero to the remaining bits. |
+| `14` | R | Number of card bytes covered by completed words in the current load |
+
+The data aperture adds `40000000` to a [Bank B byte offset](backing.md).
+These are the only host windows. Unmapped and unaligned accesses fail.
+
+| Host byte range | Contents |
+| --- | --- |
+| `40000000–40417fff` | Main RAM and both WRAM ranges |
+| `40430000–40434fff` | ARM7 and ARM9 BIOS slots |
+| `40800000` through the configured chip size | Save storage, up to 1 MiB |
+| `40900000–4093ffff` | SPI firmware and user profile |
+| `60000000` through the configured image size | Card, up to 512 MiB |
+
+## Loading and readback
+
+1. Reset both AXI endpoints with `axi_reset` at startup. Supply
+   `memory_ready` synchronized to `clk` only after controller readiness
+   and calibration. Wait for drained and ready. Configure card size and
+   media, then write LOAD. Each configuration write cancels prior staging.
+2. Validate the file as in [Image](sim/image.h). The host supplies the
+   initialized RAM image including both executable ranges, the header,
+   startup records and the original [bootstrap](diagnostic/bootstrap.S)
+   at RAM offsets `3ff900` and `3ffa00`. Initialize unused RAM, BIOS,
+   firmware and save bytes as required. LOAD does not erase memory.
+3. Upload the card in ascending aligned word order starting at `60000000`.
+   Multiple byte masks may complete one word. The cursor advances only
+   after every required lane has succeeded. Use just the valid lanes of a
+   partial final word. Its remaining bytes read as `ff`. RAM and other
+   regions can be staged in any order.
+4. Verify the staged data by readback and check loaded before writing RUN!.
+   The loader checks completion of the card and all four bytes of each
+   bootstrap's first word and each copied header entry field (`3ffe24`,
+   `3ffe34`). The host owns the full contents, lengths, entry validation
+   and verification of any optional media. These four RAM words alone
+   cannot prove that the copied executables are correct.
+5. RUN! consumes the load and starts ARM9 at `027ff900` and ARM7 at
+   `027ffa00`. Only register reads and STOP are available during execution.
+   STOP acknowledges after AXI drains. Check the command response and
+   status bit 2 before reading back the save. The runtime owns persistence
+   outside the board.
+
+## Reset and failure handling
+
+Keep `clk` running through pauses, stalls and reset. Guest `ce` does not
+gate the host or memory controller. For a warm reset assert `reset` for
+at least one edge. Reset and loss of `memory_ready` revoke the launch and
+staging state. A held valid address or write beat still completes, even
+if the other write channel has already transferred. Wait for `drained`
+before handing off the port. Only `axi_reset` shared with the controller
+can abandon an AXI transaction.
+
+A withdrawn host transfer drains without returning a reply to the next
+request. An interrupted upload, invalid staging write or failed AXI
+response requires a new LOAD. Memory faults remain visible until LOAD
+or reset. If a malformed read lacks its final beat, the controller must
+supply that beat or both endpoints must reset.
+
+A failed response during STOP or a flash erase still in progress at STOP
+sets the sticky memory fault and returns a host error. Discard that session's
+save export. A prefix of the erase may have reached RAM. Retain the last
+successful host save and stage it again with the next LOAD.
+
+## Standalone check
+
+Run `make build/loader/Vnds_loader build/probe.nds` then
+`build/loader/Vnds_loader build/probe.nds` in `cores/fes-nds`.
+The [test](sim/loader.cpp) checks staging bounds, partial masks, early
+launch rejection, canceled reads, split writes, response errors and
+reset during the first guest instruction fetch. It exercises completed and
+interrupted flash erases and failed writes during STOP. It stops during a guest
+store, relaunches the [Probe](diagnostic/probe.md) after upload and
+reads both success words through the host port. Its sparse AXI model
+starts at zero, so it only uploads nonzero RAM words and the result slots.
+A board host must initialize stale memory before launch. The bench uses
+no vendor files and does not qualify board timing or a physical host link.

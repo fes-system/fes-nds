@@ -7,7 +7,7 @@ module nds_audio_mixer (
     input  logic [15:0][15:0] samples,
     input  logic [3:0] source_id,
     input  logic [1:0] addition, even_enabled,
-    output logic [1:0][15:0] mixed, direct,
+    output logic [1:0][16:0] mixed, direct,
     input  logic [6:0] volume, pan,
     input  logic [1:0] divider,
     input  logic [6:0] master_volume,
@@ -21,10 +21,11 @@ module nds_audio_mixer (
         gain = &v ? 9'sd128 : $signed({2'd0, v});
     endfunction
 
-    function automatic signed [15:0] capture_level(input logic signed [27:0] value);
-        if (value > 28'sd8388607) capture_level = 16'h7fff;
-        else if (value < -28'sd8388608) capture_level = 16'h8000;
-        else capture_level = value[23:8];
+    // Keep the most significant fractional bit for the recorder's rounding.
+    function automatic signed [16:0] capture_level(input logic signed [27:0] value);
+        if (value > 28'sd8388607) capture_level = 17'h0fffe;
+        else if (value < -28'sd8388608) capture_level = 17'h10000;
+        else capture_level = value[23:7];
     endfunction
     function automatic signed [27:0] route(
         input logic [1:0] select_source,
@@ -48,6 +49,7 @@ module nds_audio_mixer (
     endfunction
 
     logic [15:0][15:0] snapshot;
+    logic snapshot_valid;
     wire signed [19:0] divided = $signed({snapshot[source_id], 4'b0}) >>>
                                 (divider == 3 ? 3'd4 : {1'b0, divider});
     logic signed [26:0] amplitude, partner;
@@ -59,7 +61,7 @@ module nds_audio_mixer (
     logic signed [27:0] sum_l, sum_r, ch1_l, ch1_r, ch3_l, ch3_r;
     logic signed [35:0] scaled_l, scaled_r;
     logic [3:0] pan_voice, voice;
-    logic [1:0][15:0] direct_next;
+    logic [1:0][16:0] direct_next;
     wire paired = pan_voice == 0 || pan_voice == 2;
     wire pair_id = pan_voice[1];
     wire signed [27:0] combined = amplitude + partner;
@@ -77,11 +79,13 @@ module nds_audio_mixer (
             right <= 0;
             mixed <= 0;
             direct <= 0;
+            snapshot_valid <= 0;
         end else if (ce) begin
             // Capture timers can be faster than the host DAC. Refresh both
             // sources together every 32 clocks without extra multipliers.
             if (phase == 31) begin
                 snapshot <= samples;
+                snapshot_valid <= 1;
                 sum_l <= 0;
                 sum_r <= 0;
             end
@@ -99,9 +103,9 @@ module nds_audio_mixer (
                     // Hardware quirks apply only at the direct capture tap.
                     // Addition wraps and a negative pair without addition
                     // yields the most negative possible sample.
-                    if (addition[pair_id]) direct_next[pair_id] <= combined[26:11];
-                    else if (amplitude[26] && partner[26]) direct_next[pair_id] <= 16'h8000;
-                    else direct_next[pair_id] <= amplitude[26:11];
+                    if (addition[pair_id]) direct_next[pair_id] <= combined[26:10];
+                    else if (amplitude[26] && partner[26]) direct_next[pair_id] <= 17'h10000;
+                    else direct_next[pair_id] <= amplitude[26:10];
                 end
             end
             if (phase >= 2 && phase <= 17) begin
@@ -118,7 +122,7 @@ module nds_audio_mixer (
                     ch3_r <= voice_r;
                 end
             end
-            if (phase == 18 && cycle >= 32) begin
+            if (phase == 18 && snapshot_valid) begin
                 mixed[0] <= capture_level(sum_l);
                 mixed[1] <= capture_level(sum_r);
                 direct <= direct_next;

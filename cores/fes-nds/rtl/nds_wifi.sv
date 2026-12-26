@@ -25,11 +25,19 @@ module nds_wifi (
 
     // Both waitstate regions share the same 8 KiB. STRB is ignored and
     // neither a soft reset nor a power transition writes the array.
-    logic [31:0] ram [0:2047];
+    // Both ARM7 and its DMA controller change their requests only on
+    // bus enables. Use the intervening edge for a synchronous read,
+    // including the first read following a write to the same address.
+    logic [15:0] ram_lo [0:2047], ram_hi [0:2047];
+    logic [15:0] lo_q, hi_q;
     wire lo = &wstrb[1:0], hi = &wstrb[3:2];
     always_ff @(posedge clk) begin
-        if (ce && ram_access && lo) ram[addr[12:2]][15:0]  <= wdata[15:0];
-        if (ce && ram_access && hi) ram[addr[12:2]][31:16] <= wdata[31:16];
+        if (ce && ram_access && lo) ram_lo[addr[12:2]] <= wdata[15:0];
+        if (ce && ram_access && hi) ram_hi[addr[12:2]] <= wdata[31:16];
+        if (!ce && ram_access) begin
+            lo_q <= ram_lo[addr[12:2]];
+            hi_q <= ram_hi[addr[12:2]];
+        end
     end
 
     wire wr = regs && (lo || hi);
@@ -77,7 +85,7 @@ module nds_wifi (
     // Local serial control latches. Busy is bounded in system cycles and
     // does not attempt to reproduce analog startup or wire timing.
     logic [15:0] bb_mode, bb_power, rf_control;
-    logic [7:0] bb_write, bb_read;
+    logic [7:0] bb_write, bb_read, bb_q;
     logic [7:0] bb [0:127];
     logic [127:0] bb_valid;
     logic [2:0] bb_busy;
@@ -92,8 +100,10 @@ module nds_wifi (
               || (index_bb >= 98 && index_bb <= 99) || index_bb == 101
               || (index_bb >= 103 && index_bb <= 104));
     wire bb_store = bb_start && wdata[15:12] == 5 && bb_rw;
-    always_ff @(posedge clk)
+    always_ff @(posedge clk) begin
         if (ce && bb_store) bb[index_bb] <= hi ? wdata[23:16] : bb_write;
+        if (!ce && bb_start) bb_q <= bb[index_bb];
+    end
 
     always_ff @(posedge clk) begin
         if (reset || (ce && !power)) begin
@@ -148,7 +158,7 @@ module nds_wifi (
                         8'h00: bb_read <= 8'h6d;
                         8'h5d: bb_read <= 1;
                         8'h64: bb_read <= 8'hff;
-                        default: bb_read <= bb_rw && bb_valid[index_bb] ? bb[index_bb] : 0;
+                        default: bb_read <= bb_rw && bb_valid[index_bb] ? bb_q : 0;
                     endcase
                 end
             end
@@ -242,7 +252,7 @@ module nds_wifi (
 
     always_comb begin
         rdata = 0;
-        if (ram_access) rdata = ram[addr[12:2]];
+        if (ram_access) rdata = {hi_q,lo_q};
         if (regs) case (port)
             12'h000: rdata = 32'h1440;
             12'h004: rdata = {16'd0,mode};

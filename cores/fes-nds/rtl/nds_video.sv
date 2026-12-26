@@ -134,7 +134,7 @@ module nds_video (
     nds_video_gx geometry (
         .clk, .reset, .ce, .power(gx_power), .valid(valid && gx_sel),
         .write, .addr(addr[11:2]), .wdata, .wstrb, .ready(gx_ready),
-        .irq(gx_irq), .request(gx_request), .rdata(gx_data), .line, .line_cycle,
+        .irq(gx_irq), .request(gx_request), .rdata(gx_data), .line, .line_cycle, .phase,
         .read_x(phase == 0 ? gx_scroll[0]+{1'b0,ahead} : {1'b0,dot}),
         .compressed, .tex_addr(fetch[11:9]), .tex_data(result[11:9]), .pixel(gx_pixel)
     );

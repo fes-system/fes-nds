@@ -6,7 +6,7 @@ module nds_machine (
     output logic [31:0] rom_addr,
     input  logic rom_ready,
     input  logic [31:0] rom_rdata,
-    output logic save_valid, save_write,
+    output logic save_valid, save_write, save_erasing,
     input logic [2:0] save_kind,
     output logic [19:0] save_addr,
     output logic [7:0] save_wdata,
@@ -63,7 +63,7 @@ module nds_machine (
     wire unused = fetch[1];
     nds_bus bus (
         .rom_valid, .rom_addr, .rom_ready, .rom_rdata,
-        .save_kind, .save_valid, .save_write, .save_addr, .save_wdata, .save_ready, .save_rdata, .rtc_bcd,
+        .save_kind, .save_valid, .save_write, .save_erasing, .save_addr, .save_wdata, .save_ready, .save_rdata, .rtc_bcd,
         .firmware_present, .firmware_data, .firmware_addr,
         .clk, .reset, .ce(bus_ce), .cpu_ce(ce), .local9, .valid, .fetch9(fetch[0]), .lock_next, .addr(cpu_addr), .wdata, .wstrb,
         .transaction_valid, .transaction_write, .transaction_addr,

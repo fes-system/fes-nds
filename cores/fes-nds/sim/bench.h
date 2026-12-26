@@ -39,6 +39,15 @@ struct Bench {
     }
 
     std::array<uint32_t, 2> step(Access a = {}, Access b = {}, bool ce = true) {
+        // The machine has a master clock between bus enables. This is
+        // the second phase of a packed VRAM access.
+        if (ce && dut.ce) {
+            dut.ce = 0;
+            dut.clk = 0;
+            dut.eval();
+            dut.clk = 1;
+            dut.eval();
+        }
         dut.clk = 0;
         dut.ce = ce;
         dut.valid = (a.addr != 0) | ((b.addr != 0) << 1);

@@ -12,7 +12,7 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
     output logic [31:0] rom_addr,
     input  logic rom_ready,
     input  logic [31:0] rom_rdata,
-    output logic save_valid, save_write,
+    output logic save_valid, save_write, save_erasing,
     input logic [2:0] save_kind,
     output logic [19:0] save_addr,
     output logic [7:0] save_wdata,
@@ -39,7 +39,14 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
     wire wr = request && |be;
     wire rtc_write = valid[1] && addr[1] == RTC && wstrb[1][0];
     logic [7:0] rtc_data;
-    logic rtc_irq;
+    logic rtc_irq, rtc_irq_enabled;
+    // The RTC shares the SIO SI pin. nds_io owns RCNT readback. Observe
+    // the same ARM7 byte writes here to gate the falling-edge event.
+    always_ff @(posedge clk) begin
+        if (reset) rtc_irq_enabled <= 0;
+        else if (ce && valid[1] && addr[1] == 32'h04000134 && wstrb[1][1])
+            rtc_irq_enabled <= wdata[1][15:14] == 2'b10 && wdata[1][8];
+    end
     nds_card_rtc #(.HZ(RTC_HZ)) clock_chip (
         .clk, .reset, .ce, .rtc_bcd, .wr(rtc_write), .data(wdata[1][7:0]),
         .pins(rtc_data), .irq(rtc_irq)
@@ -77,7 +84,7 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
         .hold_cs(aux_next[6]), .rate(aux_next[1:0]),
         .start(wr && a == AUX && be[2]), .tx(data[23:16]),
         .busy(spi_busy), .rx(spi_data),
-        .save_kind, .save_valid, .save_write, .save_addr, .save_wdata, .save_ready, .save_rdata
+        .save_kind, .save_valid, .save_write, .save_erasing, .save_addr, .save_wdata, .save_ready, .save_rdata
     );
 
     logic active, drq, slow;
@@ -91,7 +98,7 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
     wire consume = request && be == 0 && a == DATA && drq;
     wire complete = active && ((words == 0 && delay_count == 0) || (words == 1 && consume));
     assign rom_valid = !reset && active && !drq && delay_count == 0 && words != 0 && read_rom;
-    assign dma_req = !reset && drq ? (2'b01 << owner) : 0;
+    assign dma_req = !reset && drq ? (2'b01 << owner) : 2'd0;
 
     // One-word holding register. A delayed backend or a stalled DMA reader
     // cannot drop a word or advance the ROM address twice.
@@ -159,7 +166,7 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
             hit[i] = valid[i] && !reset;
             rdata[i] = 0;
             events[i] = 0;
-            events[i][7] = ce && !reset && i == 1 && rtc_irq;
+            events[i][7] = ce && !reset && i == 1 && rtc_irq_enabled && rtc_irq;
             events[i][19] = ce && !reset && owner == i && complete && aux[14];
             case (addr[i])
                 POWER: begin

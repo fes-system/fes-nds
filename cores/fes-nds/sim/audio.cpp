@@ -24,7 +24,7 @@ struct Bench {
     std::array<uint32_t, 64> words{};
     std::vector<uint32_t> reads, writes;
     std::vector<unsigned> write_cycles;
-    bool wait = false;
+    bool wait = false, immediate = false;
 
     uint32_t step(uint32_t addr = 0, uint32_t value = 0, uint8_t strobe = 0, bool ce = true) {
         d.clk = 0;
@@ -33,7 +33,7 @@ struct Bench {
         d.wdata = value;
         d.wstrb = strobe;
         d.valid = addr != 0;
-        d.mem_ready = !wait && cycle % 7 == 0;
+        d.mem_ready = !wait && (immediate || cycle % 7 == 0);
         d.eval();
         check(d.hit == d.valid, "sound register decode");
         uint32_t old = d.rdata;
@@ -77,7 +77,7 @@ struct Bench {
         reads.clear();
         writes.clear();
         write_cycles.clear();
-        wait = false;
+        wait = immediate = false;
         check(step(bias) == 0x200, "reset bias");
         step(master, 0x807f, 3);
     }
@@ -149,32 +149,150 @@ static void pcm(Bench& b) {
     for (int i = 0; i < 12; ++i) b.sample(2048, 2048);
     check(b.reads.size() >= 6 && b.reads[4] == ram + 8 && b.reads[5] == ram + 12,
           "word loop point");
+
+    b.reset();
+    b.words.fill(0x4000e000);
+    b.voice(9, pcm16 | oneshot | hold | 127);
+    b.silent(3);
+    for (int i = 0; i < 4; ++i) {
+        b.sample(-8192);
+        b.sample(16384);
+    }
+    b.sample(16384);
+    b.step(channel(9), start | pcm16 | oneshot | hold | 127, 15);
+    b.sample(16384); // first period of a HOLD restart retains the old level
+    b.silent(2);
+    b.sample(-8192);
 }
 
 static void compressed(Bench& b) {
     b.reset();
-    b.words = {(35 << 16) | 8192, 0x877f43a1, 0x76543210, 0x9abcdef7};
+    constexpr uint32_t stream[] = {(35 << 16) | 8192, 0x877f43a1, 0x76543210, 0x9abcdef7};
+    for (int j = 0; j < 4; ++j) b.words[j] = stream[j];
     b.voice(2, adpcm | loop | 127, ram, 2, 2);
-    b.silent(11);
-    // Handled as signed PCM, then stripped to ten DAC bits.
+    b.recorder(1, 16, 20);
+    b.silent(10);
+    b.idle(600);
+    b.step(capture, 0x8600, 2); // capture all 16 bits before panning and DAC quantization
+    b.sample();
     const int decoded[] = {8270, 8152, 8302, 8478, 8123, 8888, 10530, 10296,
                            10509, 11091, 11972, 13093, 14404, 16343, 19700, 26562,
                            32767, 1234, -32767, -32767, -32767, -32767, -32767, -32767};
-    for (auto v : decoded) b.sample(v & ~63);
-    for (int i = 8; i < 24; ++i) b.sample(decoded[i] & ~63);
+    for (int i = 0; i < 40; i += 2) {
+        int pos = i < 24 ? i : i - 16;
+        b.sample(decoded[pos] & ~63);
+        b.sample(decoded[pos + 1] & ~63);
+        const auto word = b.words[16 + i / 2];
+        check(int16_t(word) == decoded[pos] && int16_t(word >> 16) == decoded[pos + 1],
+              "ADPCM loop predictor or step index");
+    }
+    check(b.writes.size() == 20, "ADPCM direct recording length");
+
+    // Independent loop starts, sharing the decoder across all 16 voices.
+    // Stall the bus across the first loop boundary after the refill.
+    b.reset();
+    for (int id = 0; id < 16; ++id) {
+        for (int j = 0; j < 4; ++j) b.words[4 * id + j] = stream[j];
+        unsigned point = 1 + id % 3;
+        b.voice(id, adpcm | loop | 127 | (3 << 8) | (id & 1 ? pan_right : 0),
+                ram + 16 * id, 4 - point, point);
+    }
+    b.silent(11);
+    for (int i = 0; i < 96; ++i) {
+        b.wait = i >= 22 && i < 27;
+        int side[2]{};
+        for (int id = 0; id < 16; ++id) {
+            int begin = 8 * (id % 3);
+            int pos = i < 24 ? i : begin + (i - 24) % (24 - begin);
+            side[id & 1] += decoded[pos];
+        }
+        b.sample((side[0] >> 4) & ~63, (side[1] >> 4) & ~63);
+    }
+    for (int id = 0; id < 16; ++id) {
+        unsigned begin = 1 + id % 3, n = 0;
+        for (auto addr : b.reads) if ((addr - ram) / 16 == unsigned(id)) {
+            unsigned index = n < 4 ? n : begin + (n - 4) % (4 - begin);
+            check(addr == ram + 16 * id + 4 * index, "ADPCM loop DMA order");
+            ++n;
+        }
+        check(n >= 13, "starved ADPCM voice");
+    }
+
+    b.reset();
+    b.words = {(127 << 16) | 4096, 0x07, 0, 0};
+    b.voice(6, adpcm | oneshot | 127);
+    b.silent(11);
+    b.sample(4096); // out-of-range index has a zero step
+    b.sample(8128); // index clamped after the first nibble
+}
+
+static void fast_adpcm(Bench& b) {
+    // At TMR=fffc a nibble expires every eight bus clocks. Align four
+    // voices to the same timer phase to exercise competing decoder requests.
+    constexpr int ids[] = {15, 0, 7, 3};
+    for (unsigned count : {1u, 4u}) {
+        b.reset();
+        b.immediate = true;
+        unsigned deadline[4]{};
+        int sum = 0;
+        for (unsigned n = 0; n < count; ++n) {
+            unsigned a = channel(ids[n]);
+            int level = 1024 * (n + 1);
+            sum += level;
+            // Index zero, codes 1, 2 and 9 add +1, +3 and -1 respectively.
+            b.words[4 * n] = level - 24;
+            b.words[4 * n + 1] = 0x11111111;
+            b.words[4 * n + 2] = 0x22222222;
+            b.words[4 * n + 3] = 0x99999999;
+            b.idle(4);
+            b.step(a + 4, ram + 16 * n, 15);
+            b.step(a + 8, 0xfffc, 15);
+            b.step(a + 12, 4, 15);
+            b.step(a, start | adpcm | oneshot | hold | 127, 15);
+            deadline[n] = b.cycle + (10 + 24) * 8; // ten startup periods, then 24 nibbles
+        }
+        for (unsigned n = 0; n < count; ++n) {
+            while (b.cycle + 1 < deadline[n]) {
+                if (b.cycle % 11 == 0) b.step(0, 0, 0, false);
+                b.step();
+            }
+            check(b.step(channel(ids[n])) & start, "fast ADPCM finished early");
+            check(!(b.step(channel(ids[n])) & start), "fast ADPCM missed sample deadline");
+        }
+        check(b.reads.size() == count * 4, "fast ADPCM read past end");
+        b.sample(sum);
+    }
+
+    // Stop with the first nibble selected and immediately restart. A late
+    // decoder result must never replace the new stream's first sample.
+    b.reset();
+    b.immediate = true;
+    b.words = {8192, 0, 0, 0};
+    b.voice(0, adpcm | oneshot | 127);
+    while (b.reads.size() < 2 && b.cycle < 64) b.step();
+    check(b.reads.size() == 2, "ADPCM restart setup");
+    b.step();
+    b.step(channel(0), 0, 8);
+    b.words[0] = 4096;
+    b.step(channel(0), start | adpcm | oneshot | 127, 15);
+    b.silent(11);
+    b.sample(4096);
 }
 
 static void generators(Bench& b) {
-    b.reset();
-    b.voice(8, psg | (3 << 24) | 127);
-    b.voice(14, psg | pan_right | 127);
-    b.sample();
-    unsigned shift = 0x7fff;
-    for (unsigned i = 0; i < 60; ++i) {
-        b.sample((i & 4) ? 32704 : -32768, (shift & 1) ? -32768 : 32704);
-        shift = (shift >> 1) ^ ((shift & 1) ? 0x6000 : 0);
+    for (int duty = 0; duty < 8; ++duty) {
+        b.reset();
+        b.voice(8 + duty % 6, psg | oneshot | (duty << 24) | 127);
+        b.voice(14 + duty % 2, psg | pan_right | 127);
+        b.sample();
+        unsigned shift = 0x7fff;
+        for (int i = 0; i < 64; ++i) {
+            bool high = duty != 7 && (i % 8) >= 7 - duty;
+            b.sample(high ? 32704 : -32768, (shift & 1) ? -32768 : 32704);
+            shift = (shift >> 1) ^ ((shift & 1) ? 0x6000 : 0);
+        }
+        check(b.reads.empty(), "PSG touched RAM");
     }
-    check(b.reads.empty(), "PSG touched RAM");
 }
 
 static void mixing(Bench& b) {
@@ -207,11 +325,66 @@ static void stalled(Bench& b) {
     for (int i = 0; i < 12; ++i) b.step(0, 0, 0, false);
     b.silent(3);
     b.sample(16384);
-    check(b.reads.size() == 2 && b.reads[1] == ram + 16, "stale response on restart");
+    check(b.reads == std::vector<uint32_t>{ram, ram + 16, ram + 20}, "stale response on restart");
     b.reset();
     b.voice(7, pcm8 | oneshot | 127, ram, 3);
     b.silent(5);
     check((b.step(channel(7)) & start) && b.reads.empty(), "short stream must hang");
+
+    b.reset();
+    b.words = {0x20001000, 0x40003000, 0x60005000, 0x00007000};
+    b.idle(1); // align the second sample with the bench's ready pulse
+    b.voice(0, pcm16 | oneshot | 127);
+    unsigned handoff = b.cycle - 1 + 4 * 1024;
+    while (b.reads.empty() && b.cycle < 100) b.step();
+    b.wait = true;
+    b.idle(handoff - b.cycle);
+    b.wait = false;
+    b.step();
+    check(b.reads.size() == 2 && b.reads[1] == ram + 4, "same-cycle FIFO handoff");
+    b.sample(8192);
+    b.wait = true;
+    b.sample(12288);
+    b.sample(16384);
+    b.sample(20480); // prefetched before the second stall
+    b.sample(24576);
+    b.wait = false;
+    b.sample(28672);
+    b.sample();
+    check(b.reads.size() == 4, "prefetch past one-shot end");
+}
+
+static void capture_rounding(Bench& b) {
+    for (unsigned mode : {0x8c86, 0x8e84}) {
+        b.reset();
+        b.words = {0xfff9fffb, 0x00070005, 0, 0, 0xff7fff80, 0xfe80ff01, 0, 0};
+        b.voice(0, pcm16 | loop | 32);
+        b.voice(2, pcm16 | loop | 127 | pan_right, ram + 16);
+        b.recorder(0, 16, 2);
+        b.recorder(1, 18, 1);
+        b.silent(2);
+        b.idle(600);
+        b.step(capture, mode, 3);
+        b.idle(4400);
+        // -1.25, -1.75, +1.25, +1.75. The signed fractional MSB
+        // corrects only the first value, toward zero.
+        check(b.words[16] == 0xfffeffff && b.words[17] == 0x00010001, "PCM16 rounding");
+        check(b.words[18] == 0xffffff00, "PCM8 rounding");
+    }
+
+    // A new sample spans the wrap of the 1024-clock DAC period. Both
+    // 32-clock capture intervals must see it, including the first one.
+    b.reset();
+    b.words.fill(0x34563456);
+    b.step(channel(0) + 4, ram, 15);
+    b.step(channel(0) + 8, 0xfe04, 15);
+    b.step(channel(0) + 12, 4, 15);
+    b.step(channel(0), start | pcm16 | oneshot | 127, 15);
+    b.recorder(0, 16, 1, 0xfff0);
+    b.idle(3072 - b.cycle);
+    b.step(capture, 0x86, 1);
+    b.idle(128);
+    check(b.words[16] == 0x34563456, "capture skipped first mixer sweep");
 }
 
 static void capture_mix(Bench& b) {
@@ -302,6 +475,20 @@ static void capture_stalls(Bench& b) {
     auto done = b.writes.size();
     b.idle(500);
     check(!b.step(capture) && b.writes.size() == done, "capture stop");
+
+    b.reset();
+    b.voice(8, psg | (3 << 24) | 127);
+    b.recorder(0, 16, 2);
+    b.idle(2600);
+    b.wait = true;
+    b.step(capture, 0x84, 1);
+    b.idle(6800); // both words filled, and the PSG is back to its low phase
+    check(b.writes.empty() && b.step(capture) == 0x84, "capture finished while stalled");
+    b.wait = false;
+    b.idle(100);
+    check(b.writes.size() == 2 && b.words[16] == 0x80018001 && b.words[17] == 0x7fff7fff,
+          "stalled capture lost second word");
+    check(b.step(capture) == 4, "capture queue did not drain");
 }
 
 int main() {
@@ -309,13 +496,15 @@ int main() {
         Bench b;
         pcm(b);
         compressed(b);
+        fast_adpcm(b);
         generators(b);
         mixing(b);
         stalled(b);
         capture_mix(b);
+        capture_rounding(b);
         capture_pairs(b);
         capture_stalls(b);
-        std::puts("PASS: DS PCM8/16, IMA ADPCM, PSG/noise, stereo mix, two captures, DMA waits and restart");
+        std::puts("PASS: DS PCM8/16, fast and looped IMA ADPCM, PSG/noise, stereo mix, two captures, DMA waits and restart");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "FAIL: %s\n", e.what());
         return 1;

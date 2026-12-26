@@ -24,11 +24,11 @@ module nds_audio_channel #(
     logic [21:0] length;
     logic [16:0] timer;
     logic [22:0] position;
-    logic [31:0] buffer_word;
+    logic [31:0] buffer_word, next_word;
     logic [3:0] delay_count;
     logic [2:0] phase;
     logic [14:0] noise;
-    logic buffered, tail;
+    logic buffered, prefetched, tail;
     // Predictor and step index before the next nibble, at the loop point,
     // and after the shared decoder has processed the next nibble.
     logic [22:0] predictor, saved, decoded_pair;
@@ -42,13 +42,22 @@ module nds_audio_channel #(
     wire looping = control[28:27] == 1;
     wire oneshot = control[28:27] == 2;
     wire at_end = position + 1'b1 == end_word;
+    wire wrap = at_end && looping;
+    wire [22:0] following = wrap ? loop_index : position + 1'b1;
     wire last_part = format == PCM8 ? phase == 3 : format == PCM16 ? phase == 1 : phase == 7;
     wire playable = buffered && (format != ADPCM || decoded_ready);
     wire duty_high = control[26:24] != 7 && phase >= 3'd7 - control[26:24];
 
-    assign request = control[31] && format != PSG && !buffered && end_word >= 4;
-    assign word_addr = source + {2'd0, position};
-    assign adpcm_source = {buffered && !decoded_ready, predictor, buffer_word[3:0]};
+    // Keep one following word queued. A loop fetch targets the loop start
+    // immediately, but the ADPCM predictor changes only on consumption.
+    // If software loops to word zero, let the header reader handle it.
+    wire can_prefetch = !prefetched && !(at_end && oneshot) &&
+                        !(wrap && format == ADPCM && loop_point == 0);
+    assign request = control[31] && format != PSG && end_word >= 4 &&
+                     (!buffered || can_prefetch);
+    assign word_addr = source + {2'd0, buffered ? following : position};
+    wire decode = control[31] && format == ADPCM && buffered && !decoded_ready;
+    assign adpcm_source = {decode, predictor, buffer_word[3:0]};
 
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -71,6 +80,7 @@ module nds_audio_channel #(
             control <= 0;
             sample <= 0;
             buffered <= 0;
+            prefetched <= 0;
             decoded_ready <= 0;
             tail <= 0;
             position <= 0;
@@ -93,9 +103,12 @@ module nds_audio_channel #(
                     default: delay_count <= 2;
                 endcase
                 buffered <= 0;
+                prefetched <= 0;
                 decoded_ready <= 0;
                 tail <= 0;
-                sample <= 0;
+                // HOLD preserves the old sample only for the first timer
+                // period of a restart. Remaining startup periods are quiet.
+                if (!control[15] || !next_control[15]) sample <= 0;
                 noise <= 15'h7fff;
             end else if (!next_control[31]) begin
                 // One-shot busy drops at the start of the final sample.
@@ -108,14 +121,16 @@ module nds_audio_channel #(
                 end else if (!next_control[15] || control[31]) sample <= 0;
             end else begin
                 if (accept) begin
-                    if (format == ADPCM && position == 0) begin
-                        predictor <= {word_data[15:0], word_data[22:16] > 88 ?
-                                      7'd88 : word_data[22:16]};
+                    if (buffered) begin
+                        next_word <= word_data;
+                        prefetched <= 1;
+                    end else if (format == ADPCM && position == 0) begin
+                        predictor <= {word_data[15:0], word_data[22:16]};
                         position <= 1;
                     end else begin
                         buffer_word <= word_data;
                         buffered <= 1;
-                        if (position == loop_index) saved <= predictor;
+                        if (position == loop_index && format == ADPCM) saved <= predictor;
                     end
                 end
                 if (decoded && format == ADPCM && buffered) begin
@@ -128,6 +143,7 @@ module nds_audio_channel #(
                 else if (delay_count != 0) begin
                     timer <= {period, 1'b0};
                     delay_count <= delay_count - 1'b1;
+                    sample <= 0;
                 end else if (format == PSG) begin
                     timer <= {period, 1'b0};
                     if (NUMBER >= 14) begin
@@ -158,12 +174,16 @@ module nds_audio_channel #(
                     phase <= phase + 1'b1;
                     if (last_part) begin
                         phase <= 0;
-                        position <= position + 1'b1;
-                        buffered <= 0;
-                        if (at_end && looping) begin
-                            position <= loop_index;
-                            predictor <= saved;
-                        end else if (at_end && oneshot) begin
+                        position <= following;
+                        // Bypass a response arriving on the last sample.
+                        buffered <= prefetched || accept;
+                        prefetched <= 0;
+                        buffer_word <= prefetched ? next_word : word_data;
+                        if (format == ADPCM) begin
+                            if (wrap) predictor <= saved;
+                            else if (following == loop_index) saved <= decoded_pair;
+                        end
+                        if (at_end && oneshot) begin
                             control[31] <= 0;
                             tail <= 1;
                         end

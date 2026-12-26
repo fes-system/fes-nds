@@ -1,30 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// One line of Z/color storage is scanned out while the other is rendered.
+// Render two rows ahead so scanout can inspect all four edge neighbors.
+// Four rolling buffers hold the previous, visible, next and building rows.
 // Test positive-area triangles at pixel centers. Triangle setup supplies
 // a fixed-point reciprocal, avoiding per-pixel division.
 module nds_video_raster (
     input  logic clk, reset, ce,
     input  logic [8:0] line,
     input  logic [11:0] line_cycle,
+    input  logic [2:0] phase,
     input  logic [8:0] read_x,
     input  logic [8:0] list_length,
     output logic [7:0] list_index,
-    input  logic [378:0] polygon,
-    input  logic texturing,
+    input  logic [388:0] polygon,
+    input  logic texturing, highlight,
+    input  logic [31:0][14:0] toon_table,
     output logic compressed,
     output logic [2:0][18:2] tex_addr,
     input  logic [2:0][31:0] tex_data,
-    input  logic [34:0] rear,
+    input  logic [41:0] rear,
     input  logic blend,
     input  logic [4:0] threshold,
     output logic late,
-    output logic [19:0] pixel
+    output logic [35:0] scanout,
+    output logic [3:0] mark
 );
     localparam logic [2:0] IDLE=0, FETCH=1, SETUP=2, DRAW=3, DRAIN=4;
     logic [2:0] state;
     logic [4:0] drain;
-    wire build = line != 262 && !line[0];
-    wire [8:0] target = line == 262 ? 9'd0 : line + 9'd1;
+    wire [8:0] target = line >= 261 ? line - 9'd261 : line + 9'd2;
+    wire [1:0] build = target[1:0];
     wire [2:0][47:0] vertex = polygon[143:0];
 
     function automatic [8:0] minimum(input logic [8:0] a,b,c);
@@ -38,7 +42,7 @@ module nds_video_raster (
     wire [8:0] y_min = minimum(vertex[0][38:30], vertex[1][38:30], vertex[2][38:30]);
     wire [8:0] y_max = maximum(vertex[0][38:30], vertex[1][38:30], vertex[2][38:30]);
     logic [8:0] x;
-    logic [2:0] covered;
+    logic [2:0] covered, on_edge;
     logic [2:0][15:0] weight_q;
     logic [1:0][15:0] weights;
     logic [2:0][29:0] attrib, attrib_q;
@@ -55,16 +59,24 @@ module nds_video_raster (
         logic signed [20:0] delta;
         logic signed [10:0] stride;
         logic inclusive;
+        // The largest single step toward the outside of this edge is
+        // twice max(abs(dx),abs(dy)). Only boundary pixels can be marked.
+        wire [9:0] ax = dx < 0 ? -dx : dx;
+        wire [9:0] ay = dy < 0 ? -dy : dy;
+        logic [10:0] radius;
         always_ff @(posedge clk) begin
             if (ce && state == SETUP) begin
                 delta <= dx * v - dy * u;
                 stride <= -$signed({dy,1'b0});
                 inclusive <= dy < 0 || (dy == 0 && dx > 0);
+                radius <= {ax > ay ? ax : ay,1'b0};
                 attrib[n] <= vertex[n][29:0];
             end else if (ce && state == DRAW)
                 delta <= delta + {{10{stride[10]}},stride};
         end
         assign covered[n] = delta > 0 || (delta == 0 && inclusive);
+        assign on_edge[n] = delta < $signed({10'd0,radius}) ||
+                            (delta == $signed({10'd0,radius}) && !inclusive);
         // delta is twice the triangle sub-area. Reduce to unsigned Q1.15.
         if (n < 2) begin : g_weight
             wire [41:0] fraction = delta[16:0] * inverse;
@@ -75,17 +87,28 @@ module nds_video_raster (
 
     // Keep uniform colors and coplanar depths exact despite truncation.
     wire [15:0] third_weight = 16'd32768 - weights[0] - weights[1];
+    wire [5:0] id = polygon[386:381];
+    wire shadow = polygon[379:378] == 3;
+    wire mask = shadow && id == 0;
+    wire wireframe = polygon[173:169] == 0;
+    wire boundary = |(on_edge & {polygon[388:387],1'b1});
+    wire [4:0] face_alpha = wireframe ? 31 : polygon[173:169];
     wire intersects = target >= y_min && target < y_max && x_min < x_max &&
-                      polygon[173:169] > threshold;
-    wire last = {1'b0,list_index}+9'd1 == list_length;
+                      (mask || face_alpha > threshold);
+    // Present the next sorted index one cycle before FETCH so the
+    // synchronous indirection RAM adds no bubbles between polygons.
+    logic [7:0] position;
+    wire advance = (state == SETUP && !intersects) || (state == DRAIN && drain == 0);
+    assign list_index = line_cycle <= 255 ? 8'd0 : position + {7'd0,advance};
+    wire last = {1'b0,position}+9'd1 == list_length;
     assign late = line_cycle == 2104 && state != IDLE && !(state == DRAIN && last);
     always_ff @(posedge clk) begin
         if (reset) begin
             state <= IDLE;
-            list_index <= 0;
+            position <= 0;
         end else if (ce) begin
             if (line_cycle == 255 && target < 192 && list_length != 0) begin
-                list_index <= 0;
+                position <= 0;
                 state <= FETCH;
             end else if (line_cycle >= 2104)
                 state <= IDLE;
@@ -96,11 +119,11 @@ module nds_video_raster (
                         state <= DRAW;
                         x <= x_min;
                         inverse <= polygon[168:144];
-                        alpha <= polygon[173:169];
+                        alpha <= face_alpha;
                         equal_z <= polygon[175];
                         write_z <= polygon[174];
                     end else begin
-                        list_index <= list_index + 1'b1;
+                        position <= position + 1'b1;
                         state <= last ? IDLE : FETCH;
                     end
                 end
@@ -116,7 +139,7 @@ module nds_video_raster (
                 DRAIN: begin
                     drain <= drain - 1'b1;
                     if (drain == 0) begin
-                        list_index <= list_index + 1'b1;
+                        position <= position + 1'b1;
                         state <= last ? IDLE : FETCH;
                     end
                 end
@@ -125,7 +148,7 @@ module nds_video_raster (
         end
     end
 
-    logic valid_1, valid_2;
+    logic valid_1, valid_2, edge_1, edge_2;
     logic [7:0] x_1, x_2;
     logic [4:0] alpha_1, alpha_2;
     logic equal_1, equal_2, write_1, write_2;
@@ -137,11 +160,12 @@ module nds_video_raster (
     // interpolation edge. Delay that pixel's metadata by the same count.
     localparam int LATENCY = 15;
     logic [LATENCY-1:0][44:0] pipe_data;
-    logic [LATENCY-1:0] pipe_valid;
+    logic [LATENCY-1:0] pipe_valid, pipe_edge;
     always_ff @(posedge clk) begin
         if (reset) pipe_valid <= 0;
         else if (ce) begin
             pipe_valid <= {pipe_valid[LATENCY-2:0],valid_2};
+            pipe_edge <= {pipe_edge[LATENCY-2:0],edge_2};
             pipe_data <= {pipe_data[LATENCY-2:0],
                            x_2,depth,equal_2,write_2,alpha_2,color};
         end
@@ -156,18 +180,45 @@ module nds_video_raster (
         .clk, .ce, .setup(state == SETUP),
         .vertex(polygon[334:176]), .weights(weight_q),
         .image(polygon[364:335]), .palette(polygon[377:365]),
-        .enable(texturing), .decal(polygon[378]), .compressed,
+        .enable(texturing), .mode(polygon[379:378]), .highlight, .toon_table, .compressed,
         .tex_addr, .tex_data, .fragment(fragment[19:0]), .shaded
     );
     wire [4:0] opacity = shaded[19:15];
     wire [14:0] shaded_rgb = shaded[14:0];
-    logic [1:0][34:0] samples;
-    wire [34:0] prior = samples[build];
+    // Keep distinct opaque and translucent IDs. A second translucent
+    // pixel with the same ID cannot blend its own surface a second time.
+    // The current polygon stays stable through the final DRAIN cycle.
+    logic [3:0][49:0] taps, samples;
+    wire [49:0] prior = taps[build];
+    wire translucent = opacity < 31;
+    wire duplicate = (translucent || shadow) && prior[49] && prior[48:43] == id;
+    wire fog = polygon[380] && ((!translucent && !shadow) || prior[35]);
+    wire [6:0] outline = translucent ? prior[42:36] : {pipe_edge[LATENCY-1],id};
     wire [14:0] old_z = prior[34:20];
     wire [4:0] old_alpha = prior[19:15];
     wire [14:0] difference = new_z < old_z ? old_z - new_z : new_z - old_z;
     wire depth_pass = equal_test ? difference <= 1 : new_z < old_z;
-    wire mix_on = blend && old_alpha != 0 && opacity < 31;
+    // A closed shadow volume contains the target where the back face
+    // fails depth and the front face passes. Each mask group accumulates
+    // stencil coverage without writing color, depth, polygon IDs or fog.
+    // Only the row being built uses the stencil. Clear it even when
+    // this row intersects a shadow but none of its mask polygons.
+    logic [255:0] stencil;
+    logic shadow_drawn;
+    always_ff @(posedge clk) begin
+        if (reset || (ce && line_cycle == 0)) begin
+            stencil <= 0;
+            shadow_drawn <= 0;
+        end else if (ce) begin
+            if (state == SETUP && intersects && shadow) begin
+                if (mask && shadow_drawn) stencil <= 0;
+                shadow_drawn <= !mask;
+            end else if (mask && pipe_valid[LATENCY-1] && !depth_pass)
+                stencil[address] <= 1;
+        end
+    end
+    wire shadow_pass = !shadow || (!mask && stencil[address] && prior[41:36] != id);
+    wire mix_on = blend && old_alpha != 0 && translucent;
     wire [4:0] new_alpha = mix_on && old_alpha > opacity ? old_alpha : opacity;
     logic [14:0] mixed;
     for (genvar n=0; n<15; n+=5) begin : g_color
@@ -175,9 +226,10 @@ module nds_video_raster (
                         attrib_q[1][n+:5]*weight_q[1] +
                         attrib_q[2][n+:5]*weight_q[2] + 21'd16384;
         always_ff @(posedge clk) if (ce) color[n+:5] <= c[19:15];
-        wire [9:0] amount = shaded_rgb[n+:5]*({5'd0,opacity}+1'b1) +
-                            prior[n+:5]*(10'd31-{5'd0,opacity});
-        assign mixed[n+:5] = mix_on ? amount[9:5] : shaded_rgb[n+:5];
+        wire [5:0] src = {shaded_rgb[n+:5],|shaded_rgb[n+:5]};
+        wire [5:0] dst = {prior[n+:5],|prior[n+:5]};
+        wire [10:0] amount = src*({6'd0,opacity}+1'b1) + dst*(11'd31-{6'd0,opacity});
+        assign mixed[n+:5] = mix_on ? amount[10:6] : shaded_rgb[n+:5];
         wire unused = &{1'b0,c,amount};
     end
     always_ff @(posedge clk) begin
@@ -185,7 +237,9 @@ module nds_video_raster (
             valid_1 <= 0;
             valid_2 <= 0;
         end else if (ce) begin
-            valid_1 <= state == DRAW && &covered;
+            valid_1 <= state == DRAW && &covered && (!wireframe || boundary);
+            edge_1 <= |on_edge;
+            edge_2 <= edge_1;
             attrib_q <= attrib;
             weight_q <= {third_weight,weights};
             x_1 <= x[7:0];
@@ -201,22 +255,58 @@ module nds_video_raster (
         end
     end
 
-    for (genvar n=0; n<2; n++) begin : g_line
-        logic [34:0] buffer [0:255];
+    // One synchronous read port per row. The 2D engine samples GX on
+    // phase 1 and capture samples it on phase 5. On either side of the
+    // enabled center read (phase 0 or 4), the free master edges fetch
+    // the left and right neighbors. Repeated idle edges keep the same
+    // address during a pause. The row being built instead serves Z tests.
+    function automatic [20:0] metadata(input logic [49:0] unused_cell);
+        metadata = {unused_cell[41:36],unused_cell[34:20]};
+    endfunction
+    logic [8:0] sx;
+    logic enabled_q;
+    always_ff @(posedge clk) begin
+        enabled_q <= ce;
+        if (ce) sx <= read_x;
+    end
+    wire consuming = phase == 1 || phase == 5;
+    wire [7:0] display_x = ce ? read_x[7:0] :
+                           consuming ? sx[7:0]+8'd1 : read_x[7:0]-8'd1;
+    // Merge clear and fragment writes before the RAM so each row has
+    // a single write address and a single write enable.
+    wire clear_row = line_cycle < 256;
+    wire paint = pipe_valid[LATENCY-1] && depth_pass &&
+                 opacity > threshold && !duplicate && shadow_pass;
+    wire [7:0] write_x = clear_row ? line_cycle[7:0] : address;
+    wire [49:0] write_data = clear_row ? {8'd0,rear} :
+        {translucent,id,outline,fog,preserve && translucent ? old_z : new_z,new_alpha,mixed};
+    logic [3:0][20:0] left;
+    for (genvar n=0; n<4; n++) begin : g_line
+        wire render = build == n && line_cycle < 2124;
+        wire [7:0] fetch_x = render ? pipe_data[LATENCY-2][44:37] : display_x;
+        nds_video_raster_row storage (
+            .clk, .read_en(ce || !render), .read_x(fetch_x), .q(taps[n]),
+            .write_en(ce && build == n && (clear_row || paint)),
+            .write_x, .data(write_data)
+        );
         always_ff @(posedge clk) begin
-            if (ce) begin
-                samples[n] <= buffer[build == n && line_cycle < 2124 ?
-                                     pipe_data[LATENCY-2][44:37] : read_x[7:0]];
-                if (build == n && line_cycle < 256)
-                    buffer[line_cycle[7:0]] <= rear;
-                else if (build == n && pipe_valid[LATENCY-1] && depth_pass && opacity > threshold)
-                    buffer[address] <= {preserve && opacity < 31 ? old_z : new_z, new_alpha, mixed};
-            end
+            if (enabled_q) samples[n] <= taps[n];
+            if (ce) left[n] <= metadata(taps[n]);
         end
     end
-    logic transparent;
-    always_ff @(posedge clk) if (ce) transparent <= read_x[8];
-    wire [34:0] scanout = samples[line_cycle >= 2124 ? build : !build];
-    assign pixel = transparent ? 0 : scanout[19:0];
-    wire unused = &{1'b0,scanout[34:20],z};
+    wire [8:0] sy = line_cycle < 2124 ? line : line == 262 ? 9'd0 : line + 9'd1;
+    wire [1:0] row = sy[1:0];
+    wire [49:0] center = samples[row];
+    wire [20:0] border = metadata({8'd0,rear});
+    function automatic logic behind(input logic [20:0] other);
+        behind = other[20:15] != center[41:36] && other[14:0] > center[34:20];
+    endfunction
+    wire outline_visible = center[42] && !sx[8] &&
+        (behind(sx == 0   ? border : left[row]) ||
+         behind(sx == 255 ? border : metadata(taps[row])) ||
+         behind(sy == 0   ? border : metadata(samples[row-2'd1])) ||
+         behind(sy == 191 ? border : metadata(samples[row+2'd1])));
+    assign mark = {outline_visible,center[41:39]};
+    assign scanout = sx[8] ? 0 : center[35:0];
+    wire unused = &{1'b0,center[49:43],z};
 endmodule

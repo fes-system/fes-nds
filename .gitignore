@@ -5,3 +5,5 @@
 *.sav
 *.bin
 *.ppm
+*.ndsstate
+/boards/**/OWNER

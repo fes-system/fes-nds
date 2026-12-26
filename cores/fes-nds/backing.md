@@ -1,0 +1,81 @@
+# DE25 external backing store
+
+[nds_backing](rtl/nds_backing.sv) connects the machine's RAM, card, save and
+firmware ports to one AXI4 manager. [nds_system](rtl/nds_system.sv) wires
+the clock enables and resets. The target is the
+[DE25 FPGA-side LPDDR4 Bank B user port](https://github.com/fes-system/fes/blob/6b20acf1450957da417ee4d1d890429a060eb24c/sources/misteross/boards/de25nano/mister_shell/fes_mister_lpddr_board.v#L65).
+The shell supplies the controller, calibration, loader and clock.
+
+## Byte addresses
+
+| Bank B range | Contents |
+| --- | --- |
+| `00000000–007fffff` | [Machine backing offsets](README.md#backing-store), including WRAM and BIOS |
+| `00800000–008fffff` | Save bytes, with chip size and write protection handled by the card |
+| `00900000–0093ffff` | Optional 256 KiB read-only SPI firmware |
+| `20000000–3fffffff` | Plain card image, up to 512 MiB |
+
+Load the guest RAM, boot records, save and any ROM or firmware while the
+machine is held in reset and the bridge has drained. Supply the actual card
+byte length on `rom_bytes` and keep it stable during the run. A card word
+extending beyond the image returns `ffffffff` without any AXI access. The
+last valid word can still fetch a whole 32-byte line, so reserve the image
+extent rounded up to 32 bytes. Set `firmware_present` only with a full image.
+Other Bank B clients must leave these regions alone during execution.
+
+## Transfers and cache
+
+The machine completes a RAM word, card word or save byte at a rising edge
+with `bus_ce && valid && ready` on that port. Hold each request until its
+transfer. The bridge arbitrates round-robin after each completion. RAM and
+card addresses must be word-aligned. RAM strobe bit 0 selects the low byte.
+Zero strobes request a read.
+
+An 8 KiB direct-mapped cache holds 256 clean 32-byte lines across all three
+ports. The bridge samples a candidate row on the intervening master clock,
+checks the index and tag again at acceptance, and can complete a hot read
+every bus enable. A write hit updates the selected bytes only after a
+successful write response. Write misses leave the cache untouched. CPU,
+DMA and audio traffic share the same physical RAM view.
+
+Firmware has its own 32-byte buffer because the SPI byte port cannot wait
+locally. A miss pauses the entire guest through `firmware_ready`. Keep the
+bridge and AXI clock running during that pause. The bridge can fetch a
+firmware line while holding a completed guest reply. The SPI address can
+also change during command assembly, so a partially assembled address may
+cause a refill.
+
+## AXI and reset
+
+Use one clock, a fixed ID, 30-bit byte addresses, 256-bit data, 32 byte
+strobes, INCR bursts and size 5. Each transaction is a single aligned beat
+with length zero. Wire both two-bit response fields and `RLAST` from the
+controller. The bridge holds AW and W independently through backpressure.
+Only one transaction can be outstanding, so a subsequent read cannot pass
+a pending write.
+
+* Assert `axi_reset` at startup and when resetting both AXI endpoints.
+  It abandons outstanding traffic. Hold guest `reset` through calibration,
+  controller readiness and loading.
+* For guest restart, assert `reset` for at least one rising edge. This clears
+  cache validity and guest replies. A launched write still completes, even
+  if only its address or data had been accepted. Read replies are discarded.
+  Keep `reset` high and wait for `drained` before changing the memory owner
+  or contents. Pausing `ce` alone can leave a completed reply pending.
+* A non-OKAY response or missing `RLAST` sets sticky `fault`
+  (`memory_fault` on the system). No guest success is reported. A malformed
+  read still needs its last beat to drain. A guest reset clears the fault.
+  If the controller never responds, recovery requires resetting both ends.
+
+## Verification
+
+Run `make build/backing/Vnds_backing && build/backing/Vnds_backing` in
+`cores/fes-nds`. The [standalone test](sim/backing.cpp) uses two sparse
+software memories and checks masked writes, colliding tags, a hot instruction
+stream, card bounds, simultaneous firmware and RAM requests, independent
+AXI stalls, reset between write handshakes, errors and 12,288 seeded mixed
+transfers. The cache and bridge have no dependency on generated EMIF files.
+
+These are functional tests. Real-time throughput, cache conflict rates for
+guest workloads, FPGA resource use and board timing still need measurement.
+The board loader, persistent save export and display path remain shell work.

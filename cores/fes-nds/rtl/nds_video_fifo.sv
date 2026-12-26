@@ -31,7 +31,8 @@ module nds_video_fifo (
     logic [4:0] pos;
     logic [7:0] head, tail;
     logic [39:0] fifo [0:255];
-    logic [39:0] output_q;
+    logic [39:0] read_q, bypass_q;
+    logic bypass;
     wire [5:0] length = words(packet[7:0]);
     wire direct = port >= 'h10;
     wire auto_word = packet != 0 && length == 0;
@@ -61,8 +62,20 @@ module nds_video_fifo (
 
     assign ready = !auto_word && !count[8];
     assign expanding = auto_word;
-    assign {opcode,param} = output_q;
+    assign {opcode,param} = bypass ? bypass_q : read_q;
     assign last = {1'b0,arg}+6'd1 >= words(opcode);
+
+    // Keep the RAM read independent of the bypass mux. Forward a
+    // push into an empty queue or concurrent replacement of its last
+    // entry regardless of the memory's read-during-write behaviour.
+    always_ff @(posedge clk) begin
+        if (ce && !reset) begin
+            if (push) fifo[tail] <= next_word;
+            read_q <= fifo[read_addr];
+            bypass <= push && read_addr == tail;
+            if (push) bypass_q <= next_word;
+        end
+    end
 
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -81,18 +94,13 @@ module nds_video_fifo (
                     pos <= 0;
                 end else pos <= pos + 1'b1;
             end
-            if (push) begin
-                fifo[tail] <= next_word;
-                tail <= tail + 1'b1;
-            end
+            if (push) tail <= tail + 1'b1;
             if (consume) begin
                 head <= read_addr;
                 arg <= last ? 5'd0 : arg + 1'b1;
             end
             if (push && !consume) count <= count + 1'b1;
             if (consume && !push) count <= count - 1'b1;
-            if (push && read_addr == tail) output_q <= next_word;
-            else output_q <= fifo[read_addr];
         end
     end
 endmodule

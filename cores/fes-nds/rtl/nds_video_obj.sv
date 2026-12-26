@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Sprite evaluation runs one scanline ahead. Each physical line buffer has
-// one read and one write port. A smaller priority wins, then lower OAM index.
+// Sprite evaluation runs one scanline ahead. A smaller priority wins, then
+// lower OAM index. nds_machine leaves at least one free clock between bus
+// enables. Use it for the second read and commit writes exactly once.
 module nds_video_obj #(
     parameter bit SUB = 0
 ) (
@@ -22,8 +23,7 @@ module nds_video_obj #(
 );
     localparam logic [2:0] IDLE=0, LOOKUP=1, ATTR=2, MATRIX=3, DRAW=4;
     logic [2:0] state;
-    logic [63:0] entries [0:127];
-    logic [63:0] fetched, cpu_q;
+    logic [63:0] fetched;
     logic [6:0] number;
     logic [47:0] attr;
     logic [2:0] matrix_step;
@@ -36,18 +36,42 @@ module nds_video_obj #(
     wire bitmap = attr[11:10] == 3;
     wire eight = attr[13];
 
+    // Read the CPU entry on the enabled clock. The following clock
+    // fetches the sprite entry and commits a merged word. A concurrent
+    // fetch of the same entry always sees the old CPU read, including
+    // during an extended pause, independent of RAM collision behavior.
+    logic pending = 0;
+    logic [9:2] cpu_addr;
+    logic [6:0] sprite_addr;
+    logic [31:0] data;
+    logic [1:0] lanes;
+    logic [63:0] cpu_hold;
+    logic [31:0] lo_q, hi_q;
+    wire [63:0] entries_q = {hi_q,lo_q};
+    wire [6:0] entry_index = ce ? addr[9:3] : sprite_addr;
     always_ff @(posedge clk) begin
+        pending <= ce;
         if (ce) begin
-            if (oam && powered && write) begin
-                if (half_en[0] && !addr[2]) entries[addr[9:3]][15:0] <= wdata[15:0];
-                if (half_en[1] && !addr[2]) entries[addr[9:3]][31:16] <= wdata[31:16];
-                if (half_en[0] && addr[2]) entries[addr[9:3]][47:32] <= wdata[15:0];
-                if (half_en[1] && addr[2]) entries[addr[9:3]][63:48] <= wdata[31:16];
-            end
-            cpu_q <= entries[addr[9:3]];
-            fetched <= entries[fetch_number];
+            cpu_addr <= addr;
+            sprite_addr <= fetch_number;
+            data <= wdata;
+            lanes <= oam && powered && write ? half_en : 0;
         end
+        if (pending) cpu_hold <= entries_q;
     end
+    (* ramstyle = "M20K, no_rw_check" *) logic [31:0] entries_lo [0:127];
+    (* ramstyle = "M20K, no_rw_check" *) logic [31:0] entries_hi [0:127];
+    wire [31:0] old_word = cpu_addr[2] ? hi_q : lo_q;
+    wire [31:0] merged = {lanes[1] ? data[31:16] : old_word[31:16],
+                          lanes[0] ? data[15:0] : old_word[15:0]};
+    always_ff @(posedge clk) begin
+        if (pending && |lanes && !cpu_addr[2]) entries_lo[cpu_addr[9:3]] <= merged;
+        if (pending && |lanes &&  cpu_addr[2]) entries_hi[cpu_addr[9:3]] <= merged;
+        lo_q <= entries_lo[entry_index];
+        hi_q <= entries_hi[entry_index];
+    end
+    wire [63:0] cpu_q = pending ? entries_q : cpu_hold;
+    assign fetched = cpu_addr[9:3] == sprite_addr ? cpu_hold : entries_q;
     assign rdata = powered ? (addr[2] ? cpu_q[63:32] : cpu_q[31:0]) : 0;
 
     // Width and height as log2(pixel count), indexed by shape and size.
@@ -175,10 +199,10 @@ module nds_video_obj #(
     wire opaque = type_q == 3 ? raw[15] && |bank_q : (eight_q ? |idx : |idx[3:0]);
     wire build = line != 262 && !line[0];
     wire [7:0] scan_x = line_cycle >= 2124 ? 8'd0 : dot + 8'd1;
-    logic [1:0][27:0] prior;
+    logic [27:0] prior;
     logic [27:0] updated;
     always_comb begin
-        updated = prior[build];
+        updated = prior;
         // Transparent samples still carry mosaic and priority in holes.
         if (type_q == 2) begin
             if (!updated[25]) {updated[27],updated[25]} = {mosaic_q,opaque};
@@ -188,21 +212,33 @@ module nds_video_obj #(
                              type_q == 3 ? raw[14:0] : {7'd0,idx}};
         end
     end
-    for (genvar n = 0; n < 2; n++) begin : g_line
-        logic [27:0] pixels [0:255];
-        always_ff @(posedge clk) begin
-            if (ce) begin
-                prior[n] <= pixels[build == n && line_cycle < 2124 ? dest[7:0] : scan_x];
-                if (build == n && line_cycle < 256)
-                    pixels[line_cycle[7:0]] <= 0;
-                else if (build == n && draw_q)
-                    pixels[dest_q] <= updated;
-            end
+    // One 512-word RAM holds both lines. Read the building line for
+    // priority on ce. Read the opposite line on the free clock while
+    // committing the previous texel. The ports never hit the same row.
+    (* ramstyle = "M20K, no_rw_check" *) logic [27:0] pixels [0:511];
+    logic [8:0] scan_addr, write_addr;
+    logic [27:0] line_q, write_data;
+    logic write_pixel;
+    wire clear_line = line_cycle < 256;
+    wire [8:0] read_addr = ce ? {build,line_cycle < 2124 ? dest[7:0] : scan_x} : scan_addr;
+    always_ff @(posedge clk) begin
+        if (ce) begin
+            scan_addr <= {!build,scan_x};
+            write_addr <= {build,clear_line ? line_cycle[7:0] : dest_q};
+            write_data <= clear_line ? 28'd0 : updated;
+            write_pixel <= clear_line || draw_q;
         end
+        if (pending) prior <= line_q;
+    end
+    always_ff @(posedge clk) begin
+        if (pending && write_pixel) pixels[write_addr] <= write_data;
+        line_q <= pixels[read_addr];
     end
     // Horizontal mosaic acts on the resolved OBJ scanline. A non-mosaic
     // pixel or higher-priority sprite breaks the current horizontal run.
-    wire [27:0] current = prior[line_cycle >= 2124 ? build : !build];
+    // The final six enables prefetch dot zero of the new line.
+    wire scan_bank = line_cycle >= 2124 ? build : !build;
+    wire [27:0] current = scan_bank == scan_addr[8] ? line_q : prior;
     logic [27:0] held;
     wire replace_color = block_start || !current[26] || !held[26] ||
                          current[23:22] < held[23:22];

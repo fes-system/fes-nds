@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// FPGA-side DE25 LPDDR4 Bank B. One 32-byte AXI beat per line, one
+// transaction outstanding. See backing.md for the map and reset contract.
+module nds_backing (
+    input  logic clk, reset, axi_reset, bus_ce,
+    input  logic mem_valid,
+    input  logic [22:0] mem_addr,
+    input  logic [3:0] mem_wstrb,
+    input  logic [31:0] mem_wdata,
+    output logic mem_ready,
+    output logic [31:0] mem_rdata,
+    input  logic rom_valid,
+    input  logic [31:0] rom_addr,
+    input  logic [29:0] rom_bytes,
+    output logic rom_ready,
+    output logic [31:0] rom_rdata,
+    input  logic save_valid, save_write,
+    input  logic [19:0] save_addr,
+    input  logic [7:0] save_wdata,
+    output logic save_ready,
+    output logic [7:0] save_rdata,
+    input  logic firmware_present,
+    input  logic [17:0] firmware_addr,
+    output logic firmware_ready,
+    output logic [7:0] firmware_data,
+    output logic drained, fault,
+
+    output logic [29:0] axi_araddr, axi_awaddr,
+    output logic [7:0] axi_arlen, axi_awlen,
+    output logic axi_arvalid, axi_awvalid, axi_wvalid, axi_wlast,
+    input  logic axi_arready, axi_awready, axi_wready,
+    output logic [255:0] axi_wdata,
+    output logic [31:0] axi_wstrb,
+    input  logic axi_bvalid, axi_rvalid, axi_rlast,
+    input  logic [1:0] axi_bresp, axi_rresp,
+    input  logic [255:0] axi_rdata,
+    output logic axi_bready, axi_rready
+);
+    localparam logic [1:0] RAM=0, ROM=1, SAVE=2;
+    localparam logic [2:0] IDLE=0, READ_ADDR=1, READ_DATA=2, WRITE=3, WRITE_RESP=4;
+    logic [2:0] state;
+    logic discard, done, firmware;
+    logic [1:0] turn, owner, selected;
+    logic [29:0] request_addr, held_addr;
+    logic [31:0] reply;
+    logic aw_pending, w_pending;
+    wire running = !axi_reset && !reset && !discard && !fault;
+    assign drained = state == IDLE && !done;
+
+    // The SPI byte port has no wait input. The surrounding shell gates
+    // machine.ce with firmware_ready. A refill uses the free-running clock,
+    // even while a completed machine response awaits its next bus enable.
+    logic fw_valid;
+    logic [17:5] fw_tag;
+    logic [255:0] fw_line;
+    wire fw_miss = firmware_present && (!fw_valid || fw_tag != firmware_addr[17:5]);
+    assign firmware_ready = running && !fw_miss;
+    assign firmware_data = fw_line[{firmware_addr[4:0],3'd0}+:8];
+
+    // Arbitration advances on a guest transfer, including a cache hit.
+    // Upper address bits and the entire word must be in the loaded image.
+    wire any_request = mem_valid || rom_valid || save_valid;
+    wire rom_outside = |rom_addr[31:29] || {1'b0,rom_addr[28:2],2'b11} >= rom_bytes;
+    always_comb begin
+        case (turn)
+            ROM: selected = rom_valid ? ROM : save_valid ? SAVE : RAM;
+            SAVE: selected = save_valid ? SAVE : mem_valid ? RAM : ROM;
+            default: selected = mem_valid ? RAM : rom_valid ? ROM : SAVE;
+        endcase
+        case (selected)
+            ROM: request_addr = {1'b1,rom_addr[28:2],2'b00};
+            SAVE: request_addr = {10'h008,save_addr};
+            default: request_addr = {7'd0,mem_addr[22:2],2'b00};
+        endcase
+    end
+    wire writing = selected == RAM ? |mem_wstrb : selected == SAVE && save_write;
+    wire open_bus = selected == ROM && rom_outside;
+
+    // 256 direct-mapped lines. Mix in the bank number so that ARM7 WRAM,
+    // ARM9 main RAM and the card can sustain streams at the same offset.
+    wire [7:0] set_index = request_addr[12:5] ^ {request_addr[29],request_addr[23:17]};
+    wire [7:0] held_index = held_addr[12:5] ^ {held_addr[29],held_addr[23:17]};
+    logic [272:0] cache [0:255];
+    logic [255:0] present;
+    logic [272:0] row;
+    logic [7:0] row_index;
+    logic row_present, sampled;
+    wire lookup = firmware_ready && state == IDLE && !done && any_request;
+    wire indexed = sampled && row_index == set_index;
+    wire hit = indexed && row_present && row[272:256] == request_addr[29:13];
+    wire read_hit = lookup && !writing && (open_bus || hit);
+    wire [1:0] dest = done ? owner : selected;
+    wire ready = firmware_ready && (done || read_hit);
+    assign mem_ready = ready && dest == RAM;
+    assign rom_ready = ready && dest == ROM;
+    assign save_ready = ready && dest == SAVE;
+    wire [31:0] hit_word = row[{1'b0,request_addr[4:2],5'd0}+:32];
+    assign mem_rdata = done ? reply : hit_word;
+    assign rom_rdata = done ? reply : open_bus ? 32'hffffffff : hit_word;
+    assign save_rdata = done ? reply[7:0] : row[{1'b0,request_addr[4:0],3'd0}+:8];
+
+    // A speculative synchronous row read need not wait for bus_ce. Compare
+    // both the index and tag again at acceptance in case arbitration changed.
+    // External reads and writes start only from a locked guest request.
+    wire launch = lookup && bus_ce && (writing || (indexed && !hit && !open_bus));
+    wire refill = running && state == IDLE && fw_miss;
+    assign axi_araddr = {held_addr[29:5],5'd0};
+    assign axi_awaddr = axi_araddr;
+    assign axi_awlen = 0;
+    assign axi_arlen = 0;
+    assign axi_wlast = 1;
+    assign axi_arvalid = !axi_reset && state == READ_ADDR;
+    assign axi_awvalid = !axi_reset && state == WRITE && aw_pending;
+    assign axi_wvalid = !axi_reset && state == WRITE && w_pending;
+    assign axi_bready = !axi_reset && state == WRITE_RESP;
+    assign axi_rready = !axi_reset && state == READ_DATA;
+    wire take_r = axi_rvalid && axi_rready;
+    wire take_b = axi_bvalid && axi_bready;
+    wire finish = (take_r && axi_rlast) || take_b;
+    wire failed = (take_r && (!axi_rlast || |axi_rresp)) || (take_b && |axi_bresp);
+    wire commit = running && finish && !failed;
+
+    // Write through. No dirty evictions and no speculative write success.
+    // The row sampled at launch stays pinned until its B response.
+    wire update = take_b && row_present && row[272:256] == held_addr[29:13];
+    wire fill = commit && !firmware && (take_r || update);
+    logic [255:0] merged;
+    for (genvar n=0; n<32; ++n) begin : lane
+        assign merged[n*8+:8] = axi_wstrb[n] ? axi_wdata[n*8+:8] : row[n*8+:8];
+    end
+    always_ff @(posedge clk) begin
+        if (lookup) begin
+            row <= cache[set_index];
+            row_present <= present[set_index];
+            row_index <= set_index;
+        end
+        if (fill) cache[held_index] <= {held_addr[29:13],take_b ? merged : axi_rdata};
+        if (axi_reset || reset) begin
+            present <= 0;
+            sampled <= 0;
+        end else begin
+            sampled <= lookup;
+            if (fill) present[held_index] <= 1;
+        end
+    end
+
+    // A guest reset invalidates all responses, but must never withdraw an
+    // AXI VALID, even if only one of AW and W has reached the controller.
+    // Only a simultaneous controller reset can abandon the transaction.
+    always_ff @(posedge clk) begin
+        if (axi_reset) begin
+            state <= IDLE;
+            discard <= 0;
+        end else begin
+            if (reset && state != IDLE) discard <= 1;
+            case (state)
+                IDLE: if (refill || launch) begin
+                    firmware <= refill;
+                    held_addr <= refill ? {10'h009,2'b00,firmware_addr} : request_addr;
+                    if (refill || !writing) state <= READ_ADDR;
+                    else begin
+                        state <= WRITE;
+                        aw_pending <= 1;
+                        w_pending <= 1;
+                        axi_wdata <= selected == SAVE ? {32{save_wdata}} : {8{mem_wdata}};
+                        axi_wstrb <= selected == SAVE ? 32'd1 << save_addr[4:0] :
+                                     {28'd0,mem_wstrb} << {mem_addr[4:2],2'b00};
+                    end
+                end
+                READ_ADDR: if (axi_arready) state <= READ_DATA;
+                WRITE: begin
+                    if (axi_awready) aw_pending <= 0;
+                    if (axi_wready) w_pending <= 0;
+                    if ((!aw_pending || axi_awready) && (!w_pending || axi_wready))
+                        state <= WRITE_RESP;
+                end
+                default: if (finish) begin
+                    state <= IDLE;
+                    discard <= 0;
+                end
+            endcase
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (axi_reset || reset) begin
+            turn <= RAM;
+            fw_valid <= 0;
+            done <= 0;
+            fault <= 0;
+        end else begin
+            if (failed && !discard) fault <= 1;
+            if (launch) owner <= selected;
+            if (commit && firmware) begin
+                fw_valid <= 1;
+                fw_tag <= held_addr[17:5];
+                fw_line <= axi_rdata;
+            end
+            if (commit && !firmware) begin
+                done <= 1;
+                reply <= take_b ? 32'd0 : owner == SAVE ? {24'd0,axi_rdata[{held_addr[4:0],3'd0}+:8]} :
+                                        axi_rdata[{held_addr[4:2],5'd0}+:32];
+            end
+            if (bus_ce && ready) begin
+                done <= 0;
+                turn <= dest == SAVE ? RAM : dest + 1'b1;
+            end
+        end
+    end
+    wire unused = &{1'b0,mem_addr[1:0],rom_addr[1:0]};
+endmodule

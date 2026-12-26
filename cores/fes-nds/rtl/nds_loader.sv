@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Single-clock stopped-machine loader. Host controls and memory windows
+// are documented in loader.md. The host supplies a validated direct image.
+module nds_loader (
+    input  logic clk, reset, axi_reset, ce, memory_ready,
+    input  logic host_read, host_write,
+    input  logic [31:0] host_address, host_writedata,
+    input  logic [3:0] host_byteenable,
+    output logic host_waitrequest, host_readdatavalid, host_error,
+    output logic [31:0] host_readdata,
+    output logic running, loaded,
+
+    input  logic [55:0] rtc_bcd,
+    input  logic signed [11:0] mic_sample,
+    input  logic [11:0] keys, touch_x, touch_y,
+    input  logic pen_down, lid_closed,
+    output logic sample_valid,
+    output logic signed [15:0] left, right,
+    output logic pixel_valid,
+    output logic [7:0] pixel_x, pixel_y,
+    output logic [14:0] top_rgb, bottom_rgb,
+    output logic [1:0] fault, unmapped,
+    output logic [1:0][31:0] pc,
+    output logic guest_ce, drained, memory_fault,
+
+    output logic [29:0] axi_araddr, axi_awaddr,
+    output logic [7:0] axi_arlen, axi_awlen,
+    output logic axi_arvalid, axi_awvalid, axi_wvalid, axi_wlast,
+    input  logic axi_arready, axi_awready, axi_wready,
+    output logic [255:0] axi_wdata,
+    output logic [31:0] axi_wstrb,
+    input  logic axi_bvalid, axi_rvalid, axi_rlast,
+    input  logic [1:0] axi_bresp, axi_rresp,
+    input  logic [255:0] axi_rdata,
+    output logic axi_bready, axi_rready
+);
+    localparam logic [31:0] LOAD=32'h4c4f4144, RUN=32'h52554e21, STOP=32'h53544f50;
+    localparam logic [2:0] IDLE=0, READ_ADDR=1, READ_DATA=2, WRITE=3, WRITE_RESP=4;
+    logic [2:0] state;
+    logic loading, firmware_present, guest_drained, guest_fault, save_erasing;
+    logic [2:0] save_kind;
+    logic [29:0] rom_bytes, progress;
+    logic [3:0] covered;
+    logic [15:0] boot_bytes;
+    wire active = state != IDLE;
+    wire request = host_read || host_write;
+    wire control = !active && host_write && !host_read && &host_byteenable;
+    wire command = control && host_address == 8;
+    wire stop = command && host_writedata == STOP;
+    wire hold = reset || axi_reset || !memory_ready;
+    wire guest_reset = !running || stop || hold || guest_fault;
+    assign drained = !active && guest_drained && !running;
+    wire stopped = drained && !hold;
+    assign loaded = stopped && loading && !memory_fault && &boot_bytes && progress == rom_bytes;
+
+    // One owner until the last response. The guest has its own drain logic
+    // and may need AXI handshakes even after its reset is asserted.
+    logic [29:0] g_araddr, g_awaddr;
+    logic [7:0] g_arlen, g_awlen;
+    logic g_arvalid, g_awvalid, g_wvalid, g_wlast, g_bready, g_rready;
+    logic [255:0] g_wdata;
+    logic [31:0] g_wstrb;
+    nds_system guest (
+        .clk, .reset(guest_reset), .axi_reset, .ce, .entry(64'h027ffa00_027ff900),
+        .rom_bytes, .save_kind, .firmware_present, .rtc_bcd,
+        .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
+        .sample_valid, .left, .right, .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,
+        .fault, .unmapped, .pc, .guest_ce, .drained(guest_drained), .memory_fault(guest_fault), .save_erasing,
+        .axi_araddr(g_araddr), .axi_awaddr(g_awaddr), .axi_arlen(g_arlen), .axi_awlen(g_awlen),
+        .axi_arvalid(g_arvalid), .axi_awvalid(g_awvalid), .axi_wvalid(g_wvalid), .axi_wlast(g_wlast),
+        .axi_arready(axi_arready && !active), .axi_awready(axi_awready && !active),
+        .axi_wready(axi_wready && !active), .axi_wdata(g_wdata), .axi_wstrb(g_wstrb),
+        .axi_bvalid(axi_bvalid && !active), .axi_rvalid(axi_rvalid && !active),
+        .axi_rlast, .axi_bresp, .axi_rresp, .axi_rdata,
+        .axi_bready(g_bready), .axi_rready(g_rready)
+    );
+
+    // Byte offsets in Bank B appear at host base 0x40000000. Check the
+    // full host address before dropping the window bits. Never map holes.
+    wire [29:0] address = host_address[29:0];
+    wire [29:0] card_offset = {1'b0,address[28:0]};
+    wire card = address[29] && card_offset < rom_bytes;
+    logic [29:0] save_end;
+    always_comb case (save_kind)
+        1: save_end = 'h800200;
+        2: save_end = 'h802000;
+        3: save_end = 'h840000;
+        4: save_end = 'h880000;
+        5: save_end = 'h900000;
+        default: save_end = 'h810000;
+    endcase
+    wire window = host_address[31:30] == 1 && address[1:0] == 0 &&
+                  (address < 'h418000 || (address >= 'h430000 && address < 'h435000) ||
+                   (address >= 'h800000 && address < save_end) ||
+                   (address >= 'h900000 && address < 'h940000) || card);
+    logic [3:0] lanes;
+    always_comb begin
+        lanes = 4'hf;
+        if (card) case (rom_bytes - card_offset)
+            1: lanes = 1;
+            2: lanes = 3;
+            3: lanes = 7;
+            default: ;
+        endcase
+    end
+    wire can_write = loading && |host_byteenable && !(|(host_byteenable & ~lanes)) &&
+                     (!card || card_offset == progress);
+    wire start = stopped && window && (host_read != host_write) && (host_read || can_write);
+    wire configure_size = control && host_address == 12 &&
+                          host_writedata >= 512 && host_writedata <= 32'h20000000;
+    wire configure_media = control && host_address == 16 &&
+                           host_writedata[31:4] == 0 && host_writedata[2:0] <= 5;
+    wire begin_load = stopped && command && host_writedata == LOAD && rom_bytes != 0;
+    wire launch = loaded && command && host_writedata == RUN;
+
+    // The host can withdraw a request on reset. Never let a later transfer
+    // consume its reply, or release AW/W early if only one channel fired.
+    logic [29:0] saved_addr;
+    logic [31:0] saved_data;
+    logic [3:0] saved_be, saved_lanes;
+    logic write, aw_pending, w_pending, abandoned, bad_read;
+    wire same = host_address == {2'b01,saved_addr} && host_read != host_write &&
+                write == host_write && (!write || (saved_data == host_writedata &&
+                saved_be == host_byteenable));
+    assign axi_araddr = active ? {saved_addr[29:5],5'd0} : g_araddr;
+    assign axi_awaddr = active ? {saved_addr[29:5],5'd0} : g_awaddr;
+    assign axi_arlen = active ? 0 : g_arlen;
+    assign axi_awlen = active ? 0 : g_awlen;
+    assign axi_wlast = active || g_wlast;
+    assign axi_arvalid = active ? !axi_reset && state == READ_ADDR : g_arvalid;
+    assign axi_awvalid = active ? !axi_reset && state == WRITE && aw_pending : g_awvalid;
+    assign axi_wvalid = active ? !axi_reset && state == WRITE && w_pending : g_wvalid;
+    assign axi_wdata = active ? {8{saved_data}} : g_wdata;
+    assign axi_wstrb = active ? {28'd0,saved_be} << {saved_addr[4:2],2'd0} : g_wstrb;
+    assign axi_bready = active ? !axi_reset && state == WRITE_RESP : g_bready;
+    assign axi_rready = active ? !axi_reset && state == READ_DATA : g_rready;
+    wire take_r = active && axi_rready && axi_rvalid;
+    wire finish = (take_r && axi_rlast) || (active && axi_bready && axi_bvalid);
+    wire failed = write ? |axi_bresp : bad_read || |axi_rresp;
+    // STOP resets the guest before it drains. Observe the shared AXI
+    // handshakes here too, including a failed response on the STOP edge.
+    wire response_fault = (axi_bvalid && axi_bready && |axi_bresp) ||
+                          (axi_rvalid && axi_rready && (!axi_rlast || |axi_rresp));
+    wire reject = active && (abandoned || !same || hold);
+    always_ff @(posedge clk) begin
+        if (axi_reset) state <= IDLE;
+        else if (start) begin
+            saved_addr <= address;
+            saved_data <= host_writedata;
+            saved_be <= host_byteenable;
+            saved_lanes <= lanes;
+            write <= host_write;
+            aw_pending <= 1;
+            w_pending <= 1;
+            abandoned <= 0;
+            bad_read <= 0;
+            state <= host_write ? WRITE : READ_ADDR;
+        end else if (active) begin
+            if (reject) abandoned <= 1;
+            if (take_r && !axi_rlast) bad_read <= 1;
+            if (state == READ_ADDR && axi_arready) state <= READ_DATA;
+            if (state == WRITE) begin
+                if (axi_awready) aw_pending <= 0;
+                if (axi_wready) w_pending <= 0;
+                if ((!aw_pending || axi_awready) && (!w_pending || axi_wready))
+                    state <= WRITE_RESP;
+            end
+            if (finish) state <= IDLE;
+        end
+    end
+
+    // Avalon-style host response. STOP first resets the guest, then waits
+    // until ownership can return to the host before acknowledging the word.
+    assign host_waitrequest = reset || axi_reset || (!running && !guest_drained) ||
+                              (active ? !finish || reject : start || (stop && running));
+    wire accept = request && !host_waitrequest;
+    wire config_write = stopped && (configure_size || configure_media);
+    wire reg_write_ok = config_write || begin_load || launch || (stop && !memory_fault);
+    logic [31:0] reg_value;
+    logic reg_read_ok;
+    always_comb begin
+        reg_read_ok = host_read && !host_write;
+        case (host_address)
+            0: reg_value = 32'h4e445331;
+            4: reg_value = {26'd0,loading,drained,loaded,memory_fault,running,memory_ready};
+            12: reg_value = {2'd0,rom_bytes};
+            16: reg_value = {28'd0,firmware_present,save_kind};
+            20: reg_value = {2'd0,progress};
+            default: begin reg_read_ok = 0; reg_value = '1; end
+        endcase
+    end
+    wire error = active ? failed : !(reg_write_ok || reg_read_ok);
+    wire [31:0] word = axi_rdata[{saved_addr[4:2],5'd0}+:32];
+    wire [31:0] read_mask = {{8{saved_lanes[3]}},{8{saved_lanes[2]}},
+                             {8{saved_lanes[1]}},{8{saved_lanes[0]}}};
+    always_ff @(posedge clk) begin
+        host_error <= accept && error;
+        host_readdatavalid <= accept && host_read;
+        if (accept && host_read)
+            host_readdata <= error ? '1 : active ? word | ~read_mask : reg_value;
+    end
+
+    // Stage completion counts successful responses, never issued commands.
+    // The host validates the file and stages the complete RAM image. Here
+    // require the card prefix and every byte of both reset and entry words.
+    always_ff @(posedge clk) begin
+        if (axi_reset) begin
+            rom_bytes <= 0;
+            save_kind <= 0;
+            firmware_present <= 0;
+        end else if (config_write) begin
+            if (configure_size) rom_bytes <= host_writedata[29:0];
+            if (configure_media) begin
+                save_kind <= host_writedata[2:0];
+                firmware_present <= host_writedata[3];
+            end
+        end
+        if (hold || begin_load) begin
+            memory_fault <= 0;
+            running <= 0;
+        end else begin
+            if (stop || guest_fault) running <= 0;
+            if (launch) running <= 1;
+            // A flash erase is a sequence of byte stores. AXI drain alone
+            // cannot prove the whole sector reached the save window.
+            if (guest_fault || response_fault || (stop && save_erasing)) memory_fault <= 1;
+        end
+        if (hold || begin_load || config_write || stop || guest_fault || launch ||
+            reject || (accept && error && (active || (host_write && host_address != 8)))) begin
+            loading <= begin_load;
+            progress <= 0;
+            covered <= 0;
+            boot_bytes <= 0;
+        end else if (finish && write && !failed) begin
+            if (saved_addr[29]) begin
+                if ((covered | saved_be) == saved_lanes) begin
+                    progress <= saved_lanes == 15 ? progress + 30'd4 : rom_bytes;
+                    covered <= 0;
+                end else covered <= covered | saved_be;
+            end
+            case (saved_addr)
+                'h3ff900: boot_bytes[3:0]   <= boot_bytes[3:0] | saved_be;
+                'h3ffa00: boot_bytes[7:4]   <= boot_bytes[7:4] | saved_be;
+                'h3ffe24: boot_bytes[11:8]  <= boot_bytes[11:8] | saved_be;
+                'h3ffe34: boot_bytes[15:12] <= boot_bytes[15:12] | saved_be;
+                default: ;
+            endcase
+        end
+    end
+endmodule

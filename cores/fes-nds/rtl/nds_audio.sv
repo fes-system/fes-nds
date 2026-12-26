@@ -25,7 +25,7 @@ module nds_audio (
     logic [1:0][7:0] capture_control;
     logic [1:0][24:0] destination;
     logic [1:0][31:0] captured;
-    logic [1:0][15:0] mixed, direct;
+    logic [1:0][16:0] mixed, direct;
     logic [1:0] addition;
     logic [15:0][27:0] adpcm_source;
     logic [22:0] adpcm_result;
@@ -125,7 +125,7 @@ module nds_audio (
     end
 
     nds_audio_adpcm decoder (
-        .clk, .reset, .ce, .channel(cycle[3:0]), .source(adpcm_source[cycle[3:0]]),
+        .clk, .reset, .ce, .voices(adpcm_source),
         .decoded, .result(adpcm_result)
     );
     // Visit each odd channel before its even partner for pre-pan addition.

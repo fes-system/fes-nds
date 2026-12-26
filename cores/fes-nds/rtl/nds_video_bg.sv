@@ -53,7 +53,7 @@ module nds_video_bg #(
     logic cache_write, upper;
     logic [6:0] cache_dest;
     wire [1:0] cache_layer = {1'b0, phase == 0};
-    wire [7:0] cache_x = phase == 5 ? (line_cycle == 2123 ? 0 : fx + 8'd1) : fx;
+    wire [7:0] cache_x = phase == 5 ? (line_cycle == 2123 ? 8'd0 : fx + 8'd1) : fx;
     wire [3:0] cache_mx = phase == 5 ? next_mx : mx;
     wire [8:0] cache_u = hofs[cache_layer] + {1'b0, cache_x} -
                          (cnt[cache_layer][6] ? {5'd0,cache_mx} : 9'd0);
@@ -106,7 +106,7 @@ module nds_video_bg #(
     end
     wire [19:0] xmask = (20'd1 << width_log) - 1'b1;
     wire [19:0] ymask = (20'd1 << height_log) - 1'b1;
-    wire within_bounds = !|(ax & ~xmask) && !|(ay & ~ymask);
+    wire within_bounds = ~|(ax & ~xmask) && ~|(ay & ~ymask);
     wire [9:0] u = text_bg ? {1'b0, tx} : ax[9:0] & xmask[9:0];
     wire [9:0] v = text_bg ? {1'b0, ty} : ay[9:0] & ymask[9:0];
 

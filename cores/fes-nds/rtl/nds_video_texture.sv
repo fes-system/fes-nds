@@ -8,7 +8,9 @@ module nds_video_texture (
     input  logic [2:0][15:0] weights,
     input  logic [29:0] image,
     input  logic [12:0] palette,
-    input  logic enable, decal,
+    input  logic enable, highlight,
+    input  logic [1:0] mode,
+    input  logic [31:0][14:0] toon_table,
     output logic compressed,
     output logic [2:0][18:2] tex_addr,
     input  logic [2:0][31:0] tex_data,
@@ -17,7 +19,7 @@ module nds_video_texture (
 );
     logic [29:0] cfg;
     logic [12:0] pal;
-    logic decal_q, active;
+    logic decal_q, toon_q, active;
     wire [2:0] format = cfg[28:26];
     assign compressed = active && format == 5;
 
@@ -34,7 +36,8 @@ module nds_video_texture (
             cfg <= image;
             pal <= palette;
             active <= enable && image[28:26] != 0;
-            decal_q <= decal;
+            decal_q <= mode == 1;
+            toon_q <= mode == 2;
             for (int n=0; n<3; n++) begin
                 inv_w[n] <= vertex[n][47:32] >> (vertex[n][52:48]-exponent);
                 st[0][n] <= vertex[n][15:0] ^ 16'h8000;
@@ -122,7 +125,7 @@ module nds_video_texture (
     wire [7:0] octet = lane[0] ? raw[15:8] : raw[7:0];
     wire [1:0] packed_index = tex_data[0][{block_lane,1'b0}+:2];
     wire [15:0] descriptor = lane[2] ? tex_data[1][31:16] : tex_data[1][15:0];
-    wire [1:0] mode = descriptor[15:14];
+    wire [1:0] compression = descriptor[15:14];
     logic [7:0] index;
     logic [4:0] alpha;
     always_comb begin
@@ -134,8 +137,8 @@ module nds_video_texture (
             3: index = {4'd0,sub_index[0] ? octet[7:4] : octet[3:0]};
             4: index = octet;
             5: begin
-                index = {6'd0,packed_index[1] && !mode[0],packed_index[0]};
-                if (!mode[1] && packed_index == 3) alpha = 0;
+                index = {6'd0,packed_index[1] && !compression[0],packed_index[0]};
+                if (!compression[1] && packed_index == 3) alpha = 0;
             end
             6: begin index = {5'd0,octet[2:0]}; alpha = octet[7:3]; end
             7: alpha = {5{raw[15]}};
@@ -157,8 +160,8 @@ module nds_video_texture (
             direct_q <= raw[14:0];
             upper <= palette_address[1];
             mix_first <= 0;
-            if (compressed && mode[0] && packed_index[1])
-                mix_first <= !mode[1] ? 4 : packed_index[0] ? 3 : 5;
+            if (compressed && compression[0] && packed_index[1])
+                mix_first <= !compression[1] ? 4 : packed_index[0] ? 3 : 5;
         end
     end
 
@@ -167,15 +170,18 @@ module nds_video_texture (
     function automatic [5:0] expand(input logic [4:0] c);
         expand = {c,|c};
     endfunction
-    function automatic [4:0] modulate(input logic [4:0] a,b);
+    function automatic [5:0] modulate(input logic [4:0] a,b);
         logic [12:0] unused_amount;
         begin
             unused_amount = ({7'd0,expand(a)}+1'b1)*({7'd0,expand(b)}+1'b1)-1'b1;
-            modulate = unused_amount[11:7];
+            modulate = unused_amount[11:6];
         end
     endfunction
-    assign shaded[19:15] = !active || decal_q ? fragment[19:15] :
-                             modulate(fragment[19:15],alpha_q);
+    wire [5:0] opacity = modulate(fragment[19:15],alpha_q);
+    assign shaded[19:15] = !active || decal_q ? fragment[19:15] : opacity[5:1];
+    // NITRO Programming Manual, tables 6-12/6-13. Highlight modulates
+    // each channel by vertex red and adds the per-channel table offset.
+    wire [14:0] toon = toon_table[fragment[4:0]];
     for (genvar n=0; n<15; n+=5) begin : g_color
         wire [4:0] c0 = tex_data[2][n+:5];
         wire [4:0] c1 = tex_data[2][16+n+:5];
@@ -186,8 +192,12 @@ module nds_video_texture (
         wire [11:0] decal_amount = expand(texel)*expand(alpha_q) +
                                   expand(base)*(12'd63-{6'd0,expand(alpha_q)});
         wire [4:0] decal_color = alpha_q == 0 ? base : alpha_q == 31 ? texel : decal_amount[11:7];
-        assign shaded[n+:5] = !active ? base : decal_q ? decal_color : modulate(texel,base);
-        wire unused = &{1'b0,mixed,decal_amount};
+        wire [4:0] entry = toon[n+:5];
+        wire [4:0] intensity = !toon_q ? base : highlight ? fragment[4:0] : entry;
+        wire [5:0] lit = active ? modulate(texel,intensity) : expand(intensity);
+        wire [6:0] sum = {1'b0,lit} + (toon_q && highlight ? {1'b0,expand(entry)} : 7'd0);
+        assign shaded[n+:5] = active && decal_q ? decal_color : sum[6] ? 31 : sum[5:1];
+        wire unused = &{1'b0,mixed,decal_amount,sum[0]};
     end
-    wire unused = &{1'b0,palette_address[0],tex_data[2],divisor[12]};
+    wire unused = &{1'b0,palette_address[0],tex_data[2],divisor[12],opacity[0]};
 endmodule

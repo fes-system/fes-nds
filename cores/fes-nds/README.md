@@ -1,6 +1,6 @@
 # Original DS machine
 
-[nds_machine](rtl/nds_machine.sv) instantiates two [shared FES processors](https://github.com/fes-system/fes/blob/4c6e5119cf4ae74e873cbb19bebdf23749af3ab9/sources/misteross/cores/fes-common/rtl/arm/README.md).
+[nds_machine](rtl/nds_machine.sv) instantiates two [shared FES processors](https://github.com/fes-system/fes/blob/6b20acf1450957da417ee4d1d890429a060eb24c/sources/misteross/cores/fes-common/rtl/arm/README.md).
 Port 0 runs the ARMv5TE subset for ARM9. Port 1 runs ARMv4T for ARM7. All
 RAM mapping, clock enables, arbitration, device state and rendering belong to
 this family. Register definitions follow the published [GBATEK hardware descriptions](https://mgba-emu.github.io/gbatek/#ds-technical-data).
@@ -38,6 +38,12 @@ A processor reserves its writable RAM or video port from a swap read
 through the matching write. The bus test races two swap requests against
 a pending DMA transfer and injects stalls between the beats.
 
+The ARM7 and its DMA controller present the next request before the free
+master edge between bus enables. [Wi-Fi RAM](rtl/nds_wifi.sv) reads both
+halfwords on this edge so a store followed by a load through the mirrored
+address sees the new value. The local baseband port uses the same timing.
+The bus test reads adjacent words through both the processor and DMA.
+
 ## Backing store
 
 [nds_memory](rtl/nds_memory.sv) translates both views into byte offsets.
@@ -67,8 +73,8 @@ of main RAM are reserved by the loader. No Slot-2 card is emulated.
 | [Timers and arithmetic](rtl/nds_aux.sv) | Four timers per CPU, prescalers, cascade, keypad IRQ, signed division and integer square root | Hardware timing comparisons, including reload races. |
 | [SPI](rtl/nds_aux_spi.sv) | Touch ADC, signed microphone input, gain, power registers and reads from a supplied flash or built-in synthetic profile | Analog behaviour, variable pressure, firmware writes. |
 | [DMA](rtl/nds_dma.sv) | Four channels per CPU, priority, fill, halfword and word transfers, repeat, reload, immediate, blanking, visible line start, display FIFO, card, Wi-Fi IRQ and geometry triggers | Hardware burst scheduling. Geometry requests are checked between words. |
-| [Card](rtl/nds_card.sv) | Plain block reads, busy, DRQ, transfer IRQ, EXMEM controls, serial EEPROM and flash with busy polling, BCD calendar and alarms | Fixed ID, approximate command and erase timing, no protected card protocol, infrared or RTC frequency output. |
-| [Sound](rtl/nds_audio.sv) | Sixteen streaming PCM8/16, IMA ADPCM, square and noise voices, pan, looping, volume, bias, output routing and two 8/16-bit capture channels | Analog path and exact capture timing. One buffered word per voice. Underflow holds the last sample. |
+| [Card](rtl/nds_card.sv) | Plain block reads, busy, DRQ, transfer IRQ, EXMEM controls, serial EEPROM and flash with busy polling, BCD calendar, alarms and periodic interrupts | Fixed ID, approximate command and erase timing, no protected card protocol, infrared or clock drift correction. |
+| [Sound](rtl/nds_audio.sv) | Sixteen streaming PCM8/16, IMA ADPCM, square and noise voices, pan, looping, volume, bias, output routing and two 8/16-bit capture channels | Analog path and exact capture timing. Two buffered words per voice. Underflow holds the last sample. |
 | [Wi-Fi](rtl/nds_wifi.sv) | Local register access, BB/RF control, 8 KiB memory, power, clock and compare IRQ | Offline idle state only. No radio or host network. |
 
 The FIFO bench drives 10,000 seeded transaction pairs. The arithmetic bench
@@ -80,6 +86,13 @@ bus enables. The SDL runner plays the stream at 32,728 Hz. Slow host
 simulation leaves gaps between sample batches. The signed 12-bit microphone
 input uses zero for silence. Holding M in the runner injects pseudorandom
 samples without opening a recording device.
+
+The [RTC guest](diagnostic/clock9.S) sets a leap date over serial GPIO and
+rolls it back, checks PM encoding and tests the RCNT interrupt gate. ARM9
+checks the snapshots after IPC. The [card bench](sim/card.cpp) uses an
+accelerated clock to exercise rollovers, simultaneous alarms, output
+latches and frequency modes. The adjustment register retains its value.
+The model seeds a new calendar on each cold boot.
 
 The [save test](diagnostic/save.md) checks two 128-byte page writes, readback
 and a second boot on an unchanged file. The serial model streams writes to
@@ -103,9 +116,26 @@ starting on the next frame and stopping at VBlank. The bus bench verifies
 a complete main-memory frame with memory waits.
 Software must initialize its own maps, tiles, palettes and object attributes.
 
+The two memory ports in each [VRAM bank](rtl/nds_video_bank.sv) read on
+the bus enable and commit writes on the following master edge. Each word
+uses three ten-bit lanes for the low 15 bits of each halfword. A fourth
+lane packs the high bits of four adjacent words into one byte. When
+capture and CPU writes share an entry, both changes are merged. Capture
+wins a collision on the same halfword. Bank tests cover both collisions
+and unrelated halfwords sharing the high-bit array.
+
+The bank, sprite and raster interfaces require at least one free master edge
+between bus enables. The machine supplies this spacing through its phase
+divider. Each sprite engine shares one RAM between its current scanline
+and the one under construction. OAM fetches concurrent with a CPU write
+consume the original entry. The rasterizer uses free edges for horizontal
+neighbor reads so each rolling row has one read port and one write port.
+
 [Geometry](rtl/nds_video_gx.sv) takes packed and direct commands through a
 FIFO. It transforms vertices, clips convex polygons against six planes,
 swaps lists at VBlank and feeds a scanline Z rasterizer. The
+[FIFO bench](sim/geometry_fifo.cpp) checks forwarding into empty and
+single-entry queues, pointer wrap, a full queue and pauses. The
 [visibility test](rtl/nds_video_box.sv) runs all six faces of a bounding
 box through the transform and clip stages without adding them to the
 polygon list. Tests include a box that encloses the entire view volume
@@ -118,19 +148,30 @@ A–D and texture palettes in E–G. The tests cover all seven texture formats,
 including both compressed descriptor halves. [Cube](diagnostic/cube.md) checks
 the FIFO, six quads, two projections and their raw pixel coverage.
 
+[Polygon sorting](rtl/nds_video_fx_order.sv) keeps clipped fans together,
+draws opaque groups first and supports automatic or manual translucent
+ordering. The rasterizer applies depth and polygon-ID tests, translucent
+blending, wireframe and shadow masks. Four rolling rows supply neighbors
+for [edge marking and fog](rtl/nds_video_fx.sv). Toon and highlight modes
+use the programmable color table. Pixel tests drive the registers and
+check raw colors, ordering, fog interpolation, silhouettes and shadows.
+
 The prototype holds 256 triangles per list and has a bounded scanline budget.
-Clipping, projection and perspective use fixed-point approximations.
-Lighting precision, shadows, fog, toon shading, antialiasing and accurate
-memory contention remain open.
+Clipping, projection, perspective, Z, lighting and color use fixed-point
+approximations. W buffering, antialiasing and accurate memory contention
+remain open. Textured shadows need further comparison.
 
 ## DE25 integration
 
-The [DE25 memory budget](https://github.com/fes-system/fes/blob/475c4437665a789146981b43d84df8cac152a2b9/sources/misteross/boards/de25nano/dreamcast/README.md#L435)
+The [DE25 memory budget](https://github.com/fes-system/fes/blob/6b20acf1450957da417ee4d1d890429a060eb24c/sources/misteross/boards/de25nano/dreamcast/README.md#L435)
 is 358 M20Ks before shell use. The DS has 656 KiB of VRAM alone. Main RAM,
 WRAM, BIOS, card, save and firmware are external interfaces here.
-A board design needs measured latency and bandwidth, a clock plan, provision
-for the line buffers and polygon lists, dual-panel presentation, pen mapping
-and a producer for [fes.core 2.0 and format 6](https://github.com/fes-system/fes/blob/main/docs/adr/0016-unified-core-abi-and-declarative-slots.md).
-Generic Yosys checks do not establish device fit. Replace standalone CI with
-the family assembly workflow when a board recipe exists. Quartus Pro timing,
-package sealing and hardware acceptance at the distribution pin remain open.
+The [Bank B bridge](backing.md) and [host loader](loader.md) connect
+these ports to the [DE25 session](../../boards/de25nano/nds/README.md).
+The session also publishes paired panel frames and stereo samples to
+the FES host window. Physical memory bandwidth, fit, clock integration,
+pen mapping, runtime launch and a producer for
+[fes.core 2.0 and format 6](https://github.com/fes-system/fes/blob/main/docs/adr/0016-unified-core-abi-and-declarative-slots.md)
+remain open. Replace standalone CI with the family assembly workflow
+when a board recipe exists. The distribution pin needs a timed, sealed
+package and hardware acceptance.

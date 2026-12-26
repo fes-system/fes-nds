@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <stdexcept>
 
 #ifndef TEST_RTC_HZ
@@ -10,7 +11,7 @@
 #endif
 
 static constexpr uint32_t AUX=0x040001a0, CTRL=0x040001a4, CMD=0x040001a8,
-                          EXMEM=0x04000204, DATA=0x04100010, RTC=0x04000138;
+                          EXMEM=0x04000204, DATA=0x04100010, RTC=0x04000138, RCNT=0x04000134;
 
 static void check(bool result, const char* what) {
     if (!result) throw std::runtime_error(what);
@@ -20,7 +21,7 @@ struct Bench {
     Vnds_card d;
     uint64_t events;
     std::array<uint8_t,1048576> save;
-    unsigned reads, writes;
+    unsigned reads, writes, rtc_edges;
     int cpu;
     bool stall_save;
 
@@ -38,6 +39,7 @@ struct Bench {
         check(d.hit == (miss ? 0 : d.valid),"MMIO decode");
         uint32_t value = d.rdata >> (32*cpu);
         events |= d.events;
+        if (d.events & (1ULL << 39)) ++rtc_edges;
         if (ce && d.rom_ready && d.rom_valid) ++reads;
         if (ce && d.save_ready && d.save_valid && d.save_write) {
             save[d.save_addr] = d.save_wdata;
@@ -48,7 +50,7 @@ struct Bench {
         return value;
     }
     void reset() {
-        cpu = reads = writes = 0;
+        cpu = reads = writes = rtc_edges = 0;
         events = 0;
         d.save_kind = 0;
         stall_save = false;
@@ -100,27 +102,57 @@ struct Bench {
         }
         throw std::runtime_error("write cycle timed out");
     }
+    void advance(unsigned count) {
+        while (count--) step();
+    }
+    void rtc_pin(unsigned value) {
+        step(RTC,value,3);
+        advance(TEST_RTC_HZ/200000); // at least 5 us per driven half-clock
+    }
     void rtc_start() {
-        step(RTC,0x72,1);
-        step(RTC,0x76,1);
+        rtc_pin(0x72);
+        rtc_pin(0x76);
     }
     void rtc_send(uint8_t value) {
         for (int i=0; i<8; ++i) {
-            step(RTC,0x74 | (value&1),1);
-            step(RTC,0x76 | (value&1),1);
+            rtc_pin(0x74 | (value&1));
+            rtc_pin(0x76 | (value&1));
             value >>= 1;
         }
     }
     uint8_t rtc_recv() {
         uint8_t value = 0;
         for (int i=0; i<8; ++i) {
-            step(RTC,0x64,1);
-            step(RTC,0x66,1);
+            rtc_pin(0x64);
+            rtc_pin(0x66);
             value |= (step(RTC)&1) << i;
         }
         return value;
     }
-    void rtc_stop() { step(RTC,0x72,1); }
+    void rtc_stop() { rtc_pin(0x72); }
+    void rtc_write(uint8_t command, std::initializer_list<uint8_t> bytes) {
+        rtc_start();
+        rtc_send(command);
+        for (auto v : bytes) rtc_send(v);
+        rtc_stop();
+    }
+    void rtc_expect(uint8_t command, std::initializer_list<uint8_t> bytes) {
+        rtc_start();
+        rtc_send(command);
+        for (auto expected : bytes) {
+            uint8_t actual = rtc_recv();
+            if (actual != expected) {
+                std::fprintf(stderr, "RTC command %02x expected %02x got %02x\n",
+                             command, expected, actual);
+                throw std::runtime_error("RTC register mismatch");
+            }
+        }
+        rtc_stop();
+    }
+    void rcnt(unsigned value) {
+        // nds_io owns RCNT. The card block observes the write for IRQ routing.
+        step(RCNT,value,3,true,true);
+    }
 };
 
 static void gamecard(Bench &b) {
@@ -354,57 +386,164 @@ static void backup_types(Bench& b) {
         b.spi(6,false);
         at(0xdb,true);
         for (int i=0; i<300; ++i) b.step();
-        check(b.writes == 3 && !b.d.save_valid,"page erase before deselection");
+        check(b.writes == 3 && !b.d.save_valid && !b.d.save_erasing,"page erase before deselection");
         b.step(AUX,0,3);
         b.stall_save = true;
         check(b.status() == 1 && b.status() == 1,"WIP lost during stalled erase");
-        check(b.d.save_valid && b.d.save_addr == top-255 && b.writes == 3,
+        check(b.d.save_valid && b.d.save_erasing && b.d.save_addr == top-255 && b.writes == 3,
               "stalled erase advanced");
         b.stall_save = false;
         b.spi(5,true);
         check(b.spi(0,false) == 1, "WIP during page erase");
         for (int i=0; i<256; ++i) b.step();
         check(b.save[top] == 255 && b.save[top-255] == 255, "flash erase");
-        check(b.status() == 0 && b.writes == 259,"erase completion");
+        check(b.status() == 0 && b.writes == 259 && !b.d.save_erasing,"erase completion");
         b.spi(6,false);
         b.spi(1,true);
         b.spi(4,false);
         b.finish(4);
         b.spi(6,false);
         at(0xdb,false);
-        check(b.status() == 4 && b.writes == 259,"protected flash erase");
+        check(b.status() == 4 && b.writes == 259 && !b.d.save_erasing,"protected flash erase");
     }
 }
 
-static void rtc(Bench &b) {
+static void calendar(Bench& b) {
     b.reset();
     b.cpu = 1;
-    b.rtc_start();
-    b.rtc_send(0x46); // status 2
-    b.rtc_send(2); // per-minute
-    b.rtc_stop();
-    for (int i=0; i<TEST_RTC_HZ; ++i) b.step();
-    check(b.events == (1ULL<<39),"RTC minute interrupt");
-    b.rtc_start();
-    b.rtc_send(0xa6); // date/time
-    for (int c : {0x24,0x02,0x29,0,0,0,0}) check(b.rtc_recv() == c,"leap day");
-    b.rtc_stop();
-    for (int status : {0x12,2}) {
-        b.rtc_start();
-        b.rtc_send(0x86);
-        check(b.rtc_recv() == status,"status read-to-clear");
-        b.rtc_stop();
+    // Start the read just before midnight. The whole response must
+    // represent the time when the command byte was accepted.
+    b.advance(TEST_RTC_HZ - 30*(1+TEST_RTC_HZ/200000));
+    b.rtc_expect(0xa6,{0x24,0x02,0x28,6,0x63,0x59,0x59});
+    b.rtc_expect(0x65,{0x24,0x02,0x29,0,0,0,0}); // reversed command
+    b.rtc_write(0x26,{0x25,0x10,0x11}); // CS dropped partway through
+    b.rtc_expect(0xa6,{0x24,0x02,0x29,0,0,0,0});
+
+    // Roll back across a month and rewrite all seven fields. Reserved
+    // bits in the counters must read as zero.
+    b.rtc_write(0x64,{0x23,0xe2,0xe8,0xfa,0x23,0xd9,0xd9});
+    b.rtc_expect(0xa6,{0x23,0x02,0x28,2,0x63,0x59,0x59});
+    b.advance(TEST_RTC_HZ);
+    b.rtc_expect(0xa6,{0x23,0x03,1,3,0,0,0});
+    b.rtc_write(0x26,{0x99,0x12,0x31,6,0x23,0x59,0x59});
+    b.advance(TEST_RTC_HZ);
+    b.rtc_expect(0xa6,{0,1,1,0,0,0,0});
+    b.rtc_write(0x26,{0x00,0x04,0x30,5,0x23,0x59,0x59});
+    b.advance(TEST_RTC_HZ);
+    b.rtc_expect(0xa6,{0,5,1,6,0,0,0});
+
+    b.rtc_write(0x06,{0}); // 12-hour mode
+    b.rtc_write(0x66,{0x11,0x59,0x59});
+    b.advance(TEST_RTC_HZ);
+    b.rtc_expect(0x67,{0x40,0,0}); // noon
+    b.rtc_write(0x66,{0x49,0x35,0x42});
+    b.rtc_write(0x06,{2});
+    b.rtc_expect(0xe6,{0x61,0x35,0x42});
+    b.rtc_write(0x06,{0});
+    b.rtc_write(0x66,{0x51,0x59,0x59});
+    b.advance(TEST_RTC_HZ);
+    b.rtc_expect(0xa6,{0,5,2,0,0,0,0});
+
+    b.rtc_write(0x76,{0xa5});
+    b.rtc_write(0x36,{0x42});
+    b.rtc_expect(0xf6,{0xa5});
+    b.rtc_expect(0xb6,{0x42});
+    b.rtc_write(0x06,{0x0b}); // reset with 24-hour mode and one user bit
+    b.rtc_expect(0x86,{0x0a});
+    b.rtc_expect(0xc6,{0});
+    b.rtc_expect(0xa6,{0,1,1,0,0,0,0});
+    b.rtc_expect(0xf6,{0});
+    b.rtc_expect(0xb6,{0});
+}
+
+static void alarms(Bench& b) {
+    b.reset();
+    b.cpu = 1;
+    b.rcnt(0x8144);
+    b.rtc_write(0x46,{0x44});
+    b.rtc_write(0x16,{0xfe,0xd2,0x80}); // weekday 6, 12 PM, minute 0
+    b.rtc_write(0x56,{1,0x11,0x80}); // weekday and hour ignored
+    b.rtc_expect(0x96,{0x86,0xd2,0x80});
+    b.rtc_expect(0xd6,{1,0x11,0x80});
+    b.rtc_write(0x66,{0x11,0x59,0x59});
+    b.advance(TEST_RTC_HZ + 3);
+    check(b.events == (1ULL<<39) && b.rtc_edges == 1,"shared alarm edge");
+    b.rtc_expect(0x86,{0x32});
+    b.rtc_expect(0x61,{2}); // reversed status read, flags cleared
+    b.rtc_write(0x66,{0x11,0x59,0x59});
+    b.advance(TEST_RTC_HZ + 3);
+    check(b.rtc_edges == 1,"status read incorrectly released INT");
+    b.rtc_write(0x46,{0});
+    b.rtc_write(0x46,{0x44});
+    b.rtc_expect(0x86,{0x32});
+    b.rtc_write(0x66,{0x23,0x59,0x59});
+    b.advance(TEST_RTC_HZ + 3);
+    check(b.rtc_edges == 2,"independent alarm 2 edge");
+    b.rtc_expect(0x86,{0x22});
+    b.rtc_write(0x46,{4});
+    b.rtc_write(0x16,{0x81,0x81,0x80}); // only the weekday is wrong
+    b.rtc_write(0x66,{0,0x59,0x59});
+    b.advance(TEST_RTC_HZ + 3);
+    check(b.rtc_edges == 2,"nonmatching alarm");
+    b.rtc_expect(0x86,{2});
+    b.rtc_write(0x16,{0x80,0,0x80});
+    b.rtc_write(0x66,{1,0x59,0x59});
+    b.advance(TEST_RTC_HZ + 3);
+    check(b.rtc_edges == 3,"independent alarm 1 edge");
+    b.rtc_expect(0x86,{0x12});
+}
+
+static void clock_output(Bench& b) {
+    b.reset();
+    b.cpu = 1;
+    b.rtc_write(0x46,{2}); // per-minute edge while RCNT is disabled
+    b.advance(TEST_RTC_HZ);
+    b.rcnt(0x8100);
+    b.advance(5);
+    check(!b.events,"enabling RCNT generated a spurious interrupt");
+    b.rtc_write(0x46,{0});
+    b.rtc_write(0x46,{6});
+    b.rtc_write(0x66,{0x15,0x45,0x59});
+    b.advance(TEST_RTC_HZ + 3);
+    check(b.rtc_edges == 1,"per-minute interrupt");
+    b.rtc_expect(0x86,{2}); // status flags belong to alarms
+    b.rtc_expect(0x67,{0x55,0x46,0});
+
+    // The frequency mask and the alarm 1 minute byte share a register.
+    b.rtc_write(0x46,{4});
+    b.rtc_write(0x16,{1,2,0x85});
+    b.rtc_write(0x46,{0});
+    b.rtc_expect(0x96,{0x85});
+    b.rtc_write(0x16,{0x10});
+    b.rtc_write(0x46,{4});
+    b.rtc_expect(0x96,{1,2,0x10});
+    b.rtc_write(0x46,{1});
+    b.advance(3);
+    b.rtc_edges = 0;
+    for (unsigned i=0; i<512; ++i) b.step(0,0,0,false);
+    b.advance(TEST_RTC_HZ);
+    check(b.rtc_edges == 16,"16 Hz output or CE gating");
+    b.rcnt(0xc100);
+    b.advance(TEST_RTC_HZ);
+    check(b.rtc_edges == 16,"IRQ outside RCNT GPIO mode");
+    if (TEST_RTC_HZ >= 65536) {
+        b.rcnt(0x8144);
+        b.rtc_write(0x46,{8});
+        b.advance(3);
+        b.rtc_edges = 0;
+        b.advance(TEST_RTC_HZ);
+        check(b.rtc_edges == 32768,"32.768 kHz output");
     }
-    b.rtc_start();
-    b.rtc_send(0x66); // time
-    b.rtc_send(0x15);
-    b.rtc_send(0x45);
-    b.rtc_send(0x34);
-    b.rtc_stop();
-    b.rtc_start();
-    b.rtc_send(0x67); // reversed time read command
-    for (int c : {0x55,0x45,0x34}) check(b.rtc_recv() == c,"time readback");
-    b.rtc_stop();
+    // At accelerated rates exercise two consecutive physical minute carries.
+    // Edge mode stays asserted, the two periodic outputs recover themselves.
+    if (TEST_RTC_HZ <= 65536) for (uint8_t mode : {2,3,7}) {
+        b.reset();
+        b.cpu = 1;
+        b.rcnt(0x8144);
+        b.rtc_write(0x46,{mode});
+        b.advance(61u * TEST_RTC_HZ);
+        check(b.rtc_edges == (mode == 2 ? 1u : 2u),"RTC minute pulse rearm");
+    }
 }
 
 int main() {
@@ -414,6 +553,8 @@ int main() {
     eeprom_pages(bench);
     stalled_finish(bench);
     backup_types(bench);
-    rtc(bench);
-    std::puts("nds_card PASS: EXMEM, ROM stalls, DRQ, IRQ, EEPROM, flash, WIP and CS, RTC");
+    calendar(bench);
+    alarms(bench);
+    clock_output(bench);
+    std::puts("nds_card PASS: EXMEM, ROM stalls, DRQ, IRQ, EEPROM, flash, WIP and CS, RTC calendar, alarms and IRQ");
 }

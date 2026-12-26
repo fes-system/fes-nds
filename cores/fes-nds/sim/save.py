@@ -40,6 +40,15 @@ def main(simulator, rom):
         if (save.read_bytes() != expected or current.st_ino != original.st_ino
                 or current.st_mtime_ns != original.st_mtime_ns):
             raise RuntimeError("read-only boot changed the persisted EEPROM")
+        # A failed optional export must still preserve a successful guest save.
+        another = folder / "progress.sav"
+        result = subprocess.run([simulator, rom, "--frames", "2", "--save", another,
+                                 "--checkpoint", folder / "absent" / "state.ndsstate"],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, timeout=90)
+        if (result.returncode != 1 or "could not create temporary file" not in result.stdout
+                or another.read_bytes() != expected):
+            raise RuntimeError(f"checkpoint error lost guest progress: {result.stdout}")
     print("PASS dual-CPU EEPROM programming, WIP polling, readback and second-boot restore")
 
 

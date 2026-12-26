@@ -1,0 +1,6 @@
+`verilator_config
+// This shared FES source defines the window bridge and the reset hold.
+lint_off -rule DECLFILENAME -file "*fes_de25_hps_window_capture.v"
+// The shared DE25 reset derivation feeds the synchronously released
+// p0_local_reset both to p0_hold_sync and to the guard's reset synchronizer.
+lint_off -rule SYNCASYNCNET -file "*fes_de25_hps_window_capture.v" -lines 43

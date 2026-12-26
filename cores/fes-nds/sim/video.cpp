@@ -3,13 +3,17 @@
 #include "Vnds_video.h"
 #include <cstdint>
 #include <iostream>
+#include <random>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 constexpr uint32_t io = 0x04000000, banks = io + 0x240, power = io + 0x304,
     pal = 0x05000000, bg = 0x06000000, ob = 0x06400000, lcdc = 0x06800000,
     oam = 0x07000000;
 constexpr uint32_t red = 31, green = 31 << 5, blue = 31 << 10;
+constexpr unsigned offsets[] = {0,0x20000,0x40000,0x60000,0x80000,
+                               0x90000,0x94000,0x98000,0xa0000,0xa4000};
 static void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
@@ -17,6 +21,8 @@ struct Video {
     Vnds_video dut;
     unsigned clock = 0;
     void step(bool enable = true) {
+        // One bus enable per two master clocks, as in nds_machine.
+        if (enable && dut.ce) step(false);
         dut.ce = enable;
         dut.line_cycle = clock % 2130;
         dut.line = clock / 2130;
@@ -70,13 +76,14 @@ struct Video {
     }
     template<class Expected>
     void frame(const char* label, Expected expected, unsigned lines = 192) {
-        // The last hidden line fetches the first line's sprites and tile maps.
+        // Prime two GX rows and the first line's sprites and tile maps.
         while (clock % 2130) step();
-        clock = 262 * 2130;
+        clock = 261 * 2130;
         do step(); while (clock);
         unsigned count = 0;
         for (unsigned i = 0; i < 2130*lines; i++) {
             if (i % 43 == 5) {
+                step(false);
                 step(false);
                 check(!dut.pixel_valid, "duplicate dot on stall");
             }
@@ -101,8 +108,6 @@ static void memory(Video& v) {
     v.write(banks,0x80808080);
     v.write(banks+4,0x00808080);
     v.write(banks+8,0x8080);
-    constexpr unsigned offsets[] = {0,0x20000,0x40000,0x60000,0x80000,
-                                   0x90000,0x94000,0x98000,0xa0000,0xa4000};
     for (unsigned n = 0; n < 9; ++n) {
         v.write(lcdc+offsets[n], 1u << n);
         v.write(lcdc+offsets[n+1]-4, 0x12000000u + n);
@@ -142,6 +147,43 @@ static void memory(Video& v) {
         v.write(base,0,2);
         v.expect(base,0x1234abcd);
     }
+}
+
+static void packed_vram(Video& v) {
+    v.reset();
+    v.write(banks,0x80808080);
+    v.write(banks+4,0x00808080);
+    v.write(banks+8,0x8080);
+    std::mt19937 rng(0x06238a9);
+    std::vector<uint32_t> memory(offsets[9]/4);
+    for (unsigned i=0; i<memory.size(); ++i) {
+        memory[i] = rng();
+        v.write(lcdc+4*i,memory[i]);
+    }
+    // Sample all nine banks independently. Partial byte lanes must
+    // leave the corresponding halfword unchanged, including bit 15.
+    for (unsigned bank=0; bank<9; ++bank) {
+        unsigned start = offsets[bank]/4, words = offsets[bank+1]/4-start;
+        for (unsigned n=0; n<2048; ++n) {
+            unsigned i = start + rng()%words;
+            uint32_t data = rng();
+            unsigned strobe = 1+rng()%15;
+            v.write(lcdc+4*i,data,strobe);
+            uint32_t mask = ((strobe&3)==3 ? 0xffffu : 0u) |
+                            ((strobe&12)==12 ? 0xffff0000u : 0u);
+            memory[i] = (memory[i]&~mask) | (data&mask);
+            if (n%7==0) v.step(false);
+            v.expect(lcdc+4*i,memory[i]);
+        }
+    }
+    // Isolate retained data across remaps and writes to adjacent words.
+    v.write(banks,0x8a828181);
+    v.write(banks+4,0x00999181);
+    v.write(banks+8,0x8181);
+    v.write(banks,0x80808080);
+    v.write(banks+4,0x00808080);
+    v.write(banks+8,0x8080);
+    for (unsigned i=0; i<memory.size(); ++i) v.expect(lcdc+4*i,memory[i]);
 }
 
 static void framebuffer(Video& v) {
@@ -660,6 +702,323 @@ static void lighting(Video& v) {
     v.expect(io+0x60,0);
 }
 
+static void effects(Video& v) {
+    auto scene = [&] {
+        v.reset();
+        v.write(power,0x820f);
+        v.write(io,0x10108);
+        v.write(pal,blue);
+        v.write(io+0x350,0);
+        v.write(io+0x354,0x7fff);
+        v.write(io+0x580,0xbf1fa800); // top-left 32x24 viewport
+    };
+    auto vertex = [&](int x,int y,int z) {
+        v.write(io+0x48c,(uint32_t((12-y)*4096/12)<<16)|uint16_t((x-16)*256));
+        v.write(io+0x48c,uint16_t((z-0x4000)/4));
+    };
+    auto rect = [&](unsigned attr,unsigned rgb,int left,int right,int top,int bottom,int z,
+                    unsigned faces=0xc0) {
+        v.write(io+0x4a4,attr|faces);
+        v.write(io+0x500,1);
+        v.write(io+0x480,rgb);
+        vertex(left,top,z); vertex(left,bottom,z);
+        vertex(right,bottom,z); vertex(right,top,z);
+        v.write(io+0x504,0);
+    };
+    auto draw = [&](unsigned quads,unsigned next_order = 0) {
+        for (unsigned i=0; i<2000; i++) {
+            if (i%37 == 0) v.step(false);
+            v.step();
+        }
+        v.expect(io+0x600,0x06000000);
+        v.expect(io+0x604,(quads*4<<16)|quads);
+        v.write(io+0x540,next_order);
+        while (v.clock%2130) v.step();
+        v.clock = 191*2130;
+        while (v.clock<192*2130) v.step();
+    };
+
+    // Vertex red interpolates from 0 to 31, one toon index per column.
+    // Re-render this list with the texture enabled, then add highlights.
+    scene();
+    auto entry = [](unsigned i) { return i | ((31-i)<<5) | (((9*i+17)%32)<<10); };
+    for (unsigned i=0; i<32; i+=2) {
+        v.write(io+0x380+i*2,entry(i)|0x8000,3);
+        v.write(io+0x380+i*2,(entry(i+1)|0x8000)<<16,12);
+    }
+    v.expect(io+0x380,0);
+    constexpr unsigned texture = 3 | (18<<5) | (20<<10);
+    v.write(banks,0x80);
+    v.write(lcdc,texture|0x8000);
+    v.write(banks,0x83);
+    v.write(io+0x4a8,7u<<26);
+    v.write(io+0x4a4,0x1f00e0);
+    v.write(io+0x500,1);
+    v.write(io+0x480,green);
+    vertex(0,0,0x4000); vertex(0,24,0x4000);
+    v.write(io+0x480,red|blue);
+    vertex(32,24,0x4000); vertex(32,0,0x4000);
+    v.write(io+0x504,0);
+    draw(1);
+    for (unsigned mode : {0u,1u,3u,2u}) {
+        v.write(io+0x60,mode);
+        v.frame("toon and highlight",[&](unsigned x,unsigned y) {
+            if (x>=32 || y>=24) return blue;
+            auto expand = [](unsigned c) { return c ? 2*c+1 : 0; };
+            unsigned result = 0;
+            for (int c=0; c<15; c+=5) {
+                unsigned table = expand((entry(x)>>c)&31);
+                unsigned light = mode&2 ? expand(x) : table;
+                unsigned tex = mode&1 ? expand((texture>>c)&31) : 63;
+                unsigned val = ((tex+1)*(light+1)-1)/64;
+                if (mode&2) val += table;
+                result |= (val>63 ? 31 : val/2)<<c;
+            }
+            return result;
+        },26);
+    }
+
+    // Eight depth bands. Test both sides of the density curve, the
+    // clamped ends, the rear plane flag and an opaque fog-disabled face.
+    scene();
+    v.write(io+0x60,0x280); // interval = 0x100
+    v.write(io+0x350,0x1fffff);
+    v.write(io+0x358,green);
+    v.write(io+0x358,31u<<16,4);
+    v.write(io+0x35c,0x1000,3);
+    v.write(io+0x360,0x40200000);
+    v.write(io+0x360,0x6000,2);
+    v.write(io+0x37c,0xff000000,8);
+    v.expect(io+0x358,0);
+    v.expect(io+0x360,0);
+    const int z[] = {0xf00,0x1100,0x1180,0x1200,0x1240,0x1400,0x3000,0x3000};
+    for (int i=0; i<8; i++) rect(i==7 ? 0x1f0000 : 0x1f8000,red,4*i,4*i+4,0,24,z[i]);
+    draw(8);
+    v.frame("fog depth bands",[](unsigned x,unsigned y) {
+        if (x>=32 || y>=24) return green;
+        constexpr unsigned density[] = {0,0,48,96,80,64,128,0};
+        unsigned d = density[x/4];
+        return (63*(128-d)/256) | ((63*d/256)<<5);
+    },26);
+    v.write(io+0x60,0x2c0);
+    v.write(io+0x358,0,4); // full fog makes the underlying BG visible
+    v.frame("fog alpha only",[](unsigned x,unsigned y) {
+        return x>=32 || y>=24 || x/4==6 ? blue : red;
+    },26);
+    v.write(io+0x60,0);
+    v.frame("fog disabled",[](unsigned x,unsigned y) {
+        return x>=32 || y>=24 ? 0x7fffu : red;
+    },26);
+
+    // Repeated translucent ID 7 is suppressed in the overlap. ID 8
+    // participates in blending and clears fog where it touches ID 7.
+    scene();
+    v.write(io+0x60,0x88);
+    v.write(io+0x350,0x1f8000);
+    v.write(io+0x358,(31u<<16)|blue);
+    v.write(io+0x37c,0x7f7f7f7f);
+    rect(0x070f8000,red,0,24,0,24,0x4000);
+    rect(0x070f0000,green,8,32,0,24,0x3000);
+    rect(0x080f0000,green,12,20,0,24,0x2000);
+    draw(3);
+    for (unsigned rear_fog : {1u,0u}) {
+        v.write(io+0x350,0x1f0000|(rear_fog<<15));
+        v.frame("translucent ID and fog",[&](unsigned x,unsigned y) {
+            if (x>=32 || y>=24) return rear_fog ? blue : 0u;
+            if (x>=24) return 15u<<5;
+            if (x>=12 && x<20) return (15u<<5)|7u;
+            return rear_fog ? blue : 15u;
+        },26);
+    }
+
+    // Two back faces share ID 9 at different depths. The two closer
+    // faces touch at equal depth. Neither join may produce an outline.
+    scene();
+    v.write(io+0x60,0x20);
+    v.write(io+0x350,63u<<24);
+    v.write(io+0x330,red<<16,12);
+    v.write(io+0x334,blue,3);
+    v.write(io+0x338,green,3);
+    v.expect(io+0x330,0);
+    rect(0x091f0000,0x7fff,0,16,0,24,0x3000);
+    rect(0x091f0000,0x7fff,16,32,0,24,0x3800);
+    rect(0x201f0000,red|green,8,24,6,18,0x2000);
+    rect(0x111f0000,red|green,4,8,6,18,0x2000);
+    draw(4);
+    v.frame("edge depth and ID",[](unsigned x,unsigned y) {
+        if (x>=32 || y>=24) return blue;
+        if (x==0 || x==31 || y==0 || y==23) return red;
+        if (x<4 || x>=24 || y<6 || y>=18) return 0x7fffu;
+        if (x==4 || x==23 || y==6 || y==17) return x<8 ? blue : green;
+        return red|green;
+    },26);
+
+    // Check the opposite screen boundaries, and that fog blends the
+    // edge color instead of being overwritten by it at the last stage.
+    scene();
+    v.write(io+0x580,0x17ff00e0); // bottom-right 32x24 viewport
+    v.write(io+0x60,0xa0);
+    v.write(io+0x330,red<<16,12);
+    v.write(io+0x358,(31u<<16)|green);
+    v.write(io+0x36c,64u<<24,8); // depth 0x4000 selects entry 15
+    rect(0x091f8000,0x7fff,0,32,0,24,0x4000);
+    draw(1);
+    v.frame("fog after edge marking",[](unsigned x,unsigned y) {
+        if (x<224 || y<168) return blue;
+        if (x==224 || x==255 || y==168 || y==191) return 15u | (15u<<5);
+        return 15u | green | (15u<<10);
+    });
+
+    // Select manual order for the next list. Submit all the receivers
+    // last. Opaque polygons must still be processed before the masks.
+    scene();
+    draw(0,1);
+    while (v.clock) v.step();
+    v.write(io+0x60,8);
+    rect(0x070f0000,0x7fff,16,20,0,24,0x3000);
+    rect(0x000f0030,green,0,12,0,24,0x5000);
+    rect(0x000f0030,green,12,24,0,24,0x5000);
+    rect(0x070f0030,0,0,32,0,24,0x2000);
+    rect(0x070f0030,0,0,32,0,24,0x2000);
+    // This second volume must not reuse stencil bits from the first.
+    rect(0x000f0030,green,24,28,0,24,0x5000);
+    rect(0x080f0030,red,0,32,0,24,0x2000);
+    rect(0x091f0000,0x7fff,0,32,0,24,0x6000);
+    rect(0x071f0000,0x7fff,0,4,0,24,0x4000);
+    rect(0x091f0000,0x7fff,4,8,0,24,0x1000);
+    rect(0x091f0000,0x7fff,12,32,0,24,0x4000);
+    draw(11);
+    v.frame("shadow volume and receiver ID",[](unsigned x,unsigned y) {
+        if (x>=32 || y>=24) return blue;
+        // Outside the volume, ahead of the front face, behind the back
+        // face, or matching either the opaque or translucent shadow ID.
+        if (x<12 || (x>=16 && x<20) || x>=28) return 0x7fffu;
+        return (x<24 ? 15u : red) | (15u<<5) | (15u<<10);
+    },26);
+
+    // The mask stops halfway down the receiver. The taller shadow
+    // must not inherit coverage from a previously rendered scanline.
+    scene();
+    v.write(io+0x60,8);
+    rect(0x091f0000,0x7fff,0,32,0,24,0x4000);
+    rect(0x000f0030,green,8,24,0,12,0x5000);
+    rect(0x070f0030,0,0,32,0,24,0x2000);
+    draw(3);
+    v.frame("shadow mask height",[](unsigned x,unsigned y) {
+        if (x>=32 || y>=24) return blue;
+        if (x<8 || x>=24 || y>=12) return 0x7fffu;
+        return 15u | (15u<<5) | (15u<<10);
+    },26);
+
+    // Nonzero shadow IDs need stencil coverage even with a passing Z.
+    // The mask has no visible color, and a nearer receiver is required.
+    scene();
+    v.write(io+0x60,8);
+    rect(0x000f0030,red,0,32,0,24,0x4000);
+    rect(0x030f0030,green,0,32,0,24,0x3000);
+    draw(2);
+    v.frame("shadow over empty space",[](unsigned,unsigned){return blue;},26);
+
+    // Send the volume twice. The mask pass culls the front face. On
+    // the left only the translucent receiver is inside the volume.
+    // The shadow excludes its pixels from otherwise fully red fog.
+    scene();
+    v.write(io+0x60,0x88);
+    v.write(io+0x358,(31u<<16)|red);
+    v.write(io+0x36c,0x7f7f7f7f);
+    v.write(io+0x370,0x7f7f7f7f);
+    v.write(io+0x378,0x7f7f7f7f);
+    rect(0x061f8000,0x7fff,0,16,0,24,0x6000);
+    rect(0x061f8000,0x7fff,16,32,0,24,0x4000);
+    rect(0x04108800,green,0,16,0,24,0x4000);
+    for (unsigned id : {0u,5u}) {
+        unsigned attr = (id<<24)|0x0f0030, faces = id ? 0xc0 : 0x40;
+        rect(attr,0,24,8,0,24,0x5000,faces);
+        rect(attr,0,8,24,0,24,0x3000,faces);
+    }
+    draw(6);
+    for (unsigned threshold : {0u,15u}) {
+        v.write(io+0x340,threshold);
+        v.write(io+0x60,0x8c);
+        v.frame("shadow over translucent target",[&](unsigned x,unsigned y) {
+            if (x>=32 || y>=24) return blue;
+            if (threshold || x<8 || x>=24) return red;
+            unsigned rb = x<16 ? 7u : 15u;
+            return (rb<<10) | (15u<<5) | rb;
+        },26);
+    }
+
+    // The nearer translucent face writes depth only on the left.
+    scene();
+    v.write(io+0x350,0x1f0000);
+    v.write(io+0x60,8);
+    rect(0x010f0800,red,0,16,0,24,0x3000);
+    rect(0x010f0000,red,16,32,0,24,0x3000);
+    rect(0x020f0000,green,0,32,0,24,0x5000);
+    draw(3);
+    v.frame("translucent depth write",[](unsigned x,unsigned y) {
+        if (x>=32 || y>=24) return 0u;
+        return x<16 ? 15u : (7u | (15u<<5));
+    },26);
+
+    // Manual sorting uses submission order. Automatic sorting uses
+    // maximum Y, minimum Y, then submission order, for each whole quad.
+    for (unsigned manual : {0u,1u}) {
+        scene();
+        if (manual) {
+            draw(0,1);
+            while (v.clock) v.step();
+        }
+        v.write(io+0x350,0x1f0000);
+        v.write(io+0x60,8);
+        rect(0x010f0000,red,0,32,0,24,0x4000);
+        rect(0x020f0000,green,0,32,6,18,0x3000);
+        rect(0x030f0000,blue,8,24,0,18,0x2000);
+        draw(3,!manual);
+        v.frame(manual ? "manual order" : "automatic order",[&](unsigned x,unsigned y) {
+            if (x>=32 || y>=24) return 0u;
+            bool g = y>=6 && y<18, b = x>=8 && x<24 && y<18;
+            unsigned r = 15u >> (unsigned(g)+unsigned(b));
+            if (manual) return r | (g ? (b ? 7u : 15u)<<5 : 0u) | (b ? 15u<<10 : 0u);
+            return 15u | (g ? 7u<<5 : 0u) | (b ? (g ? 3u : 7u)<<10 : 0u);
+        },26);
+    }
+
+    // Alpha zero is wireframe. Fan triangulation must not reveal a
+    // diagonal, even though each half takes a separate raster pass.
+    scene();
+    rect(0,red,0,32,0,24,0x4000);
+    draw(1);
+    v.frame("wireframe quad",[](unsigned x,unsigned y) {
+        bool frame = x<32 && y<24 && (x==0 || x==31 || y==0 || y==23);
+        return frame ? red : blue;
+    },26);
+
+    // Fill every list entry in descending LCD row order. Allow a real
+    // VBlank to sort all 256 polygons, then verify every index by color.
+    scene();
+    v.write(io+0x4a4,0x1f00c0);
+    for (unsigned i=0; i<256; i++) {
+        unsigned x=(i%2)*8, y=64+i/2;
+        v.write(io+0x580,(y<<24)|((x+7)<<16)|(y<<8)|x);
+        v.write(io+0x500,0);
+        v.write(io+0x480,0x400|i);
+        vertex(0,0,0x4000); vertex(0,24,0x4000); vertex(32,0,0x4000);
+        v.write(io+0x504,0);
+    }
+    for (unsigned i=0; i<6000; i++) v.step();
+    v.expect(io+0x600,0x06000000);
+    v.expect(io+0x604,0x03000100);
+    v.write(io+0x540,0);
+    while (v.clock%2130) v.step();
+    v.clock=191*2130;
+    while (v.clock<261*2130) v.step();
+    v.frame("full triangle list",[](unsigned x,unsigned y) {
+        if (x>=16 || y>=128 || x%8>=4) return blue;
+        return 0x400u | (2*(127-y)+x/8);
+    },130);
+}
+
 static void clipping(Video& v) {
     auto scene = [&] {
         v.reset();
@@ -961,9 +1320,11 @@ int main() try {
     box_test(v);
     geometry(v);
     lighting(v);
+    effects(v);
     clipping(v);
     textures(v);
-    std::cout << "PASS VRAM A-I, CPU read stalls, LCDC, capture, display FIFO, affine bitmap, text priorities, windows, effects, BG/OBJ mosaic, GX FIFO, box tests, matrices, lighting, clipping, Z, raster and all 7 texture formats\n";
+    packed_vram(v);
+    std::cout << "PASS packed VRAM A-I, CPU read stalls, LCDC, capture, display FIFO, affine bitmap, text priorities, windows, effects, BG/OBJ mosaic, GX FIFO, box tests, matrices, lighting, toon, fog, edges, shadows, sorting, wireframes, clipping, Z, raster and all 7 texture formats\n";
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << '\n';
     return 1;

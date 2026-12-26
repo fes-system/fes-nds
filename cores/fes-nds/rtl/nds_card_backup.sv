@@ -8,7 +8,7 @@ module nds_card_backup (
     input  logic [7:0] tx,
     output logic busy,
     output logic [7:0] rx,
-    output logic save_valid, save_write,
+    output logic save_valid, save_write, save_erasing,
     output logic [19:0] save_addr,
     output logic [7:0] save_wdata,
     input  logic save_ready,
@@ -49,6 +49,10 @@ module nds_card_backup (
     wire erase_command = flash && (opcode == 8'hdb || opcode == 8'hd8 || opcode == 8'h20);
     wire program_read = flash && opcode == 2 && !programmed;
     assign busy = ticks != 0;
+    // Include the deselection pending after the final address byte. STOP
+    // samples this before reset clears the erase cursor and backend valid.
+    wire deselect = !busy && (release_cs || !enabled);
+    assign save_erasing = erasing || (deselect && phase == COMMIT && erase_command && wel && !blocked);
     assign save_addr = address & mask;
     assign save_write = erasing || (writing && wel && !blocked && !program_read);
     assign save_valid = !reset && (erasing || (ticks == 1 && phase == TRANSFER &&
@@ -88,7 +92,7 @@ module nds_card_backup (
                 // A clear HOLD bit applies to the *next* byte. A completed
                 // non-held byte or disabling AUXSPI ends the transaction.
                 // Wait for any outstanding backend beat before committing.
-                if (release_cs || !enabled) begin
+                if (deselect) begin
                     if (phase == COMMIT) begin
                         case (opcode)
                             8'h06,8'h04: wel <= opcode == 8'h06;

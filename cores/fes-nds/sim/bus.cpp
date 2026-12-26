@@ -61,14 +61,23 @@ struct Bus {
     // Return the accepted CPU mask. Check the memory contract on every
     // cycle, including DMA beats that do not acknowledge either CPU.
     unsigned step(Access a = {}, Access b = {}, bool ready = true, bool ce = true) {
-        d.clk = 0;
-        d.cpu_ce = d.ce = ce;
-        d.mem_ready = ready;
+        // Between bus enables VRAM commits the previous write and Wi-Fi
+        // samples the next ARM7 or DMA request for a synchronous read.
         d.valid = (a.addr != 0) | ((b.addr != 0) << 1);
         d.fetch9 = a.fetch;
         d.addr = a.addr | (uint64_t(b.addr) << 32);
         d.wdata = a.data | (uint64_t(b.data) << 32);
         d.wstrb = a.strobe | (b.strobe << 4);
+        if (ce) {
+            d.cpu_ce = d.ce = 0;
+            d.clk = 0;
+            d.eval();
+            d.clk = 1;
+            d.eval();
+        }
+        d.clk = 0;
+        d.cpu_ce = d.ce = ce;
+        d.mem_ready = ready;
         d.eval();
         if (waiting)
             check(d.mem_valid && held.addr == d.mem_addr && held.data == d.mem_wdata &&
@@ -373,6 +382,17 @@ static void display(Bus& b) {
 static void wireless(Bus& b) {
     b.reset();
     b.access(arm7, 0x04000304, 3, 1);
+    constexpr uint32_t wifi = 0x04804000;
+    b.access(arm7, wifi, 0xa123b456, 15);
+    b.access(arm7, wifi + 4, 0x11223344, 15);
+    b.access(arm7, wifi + 0x8000, 0x56780000, 12);
+    check(b.access(arm7, wifi) == 0x5678b456 &&
+          b.access(arm7, wifi + 0x8004) == 0x11223344, "Wi-Fi RAM CPU prefetch");
+    b.setup(arm7, 0, wifi, main_ram + 32);
+    b.access(arm7, dma(0)+8, enable | words | 2, 15);
+    b.drain();
+    check(b.ram(32) == 0x5678b456 && b.ram(36) == 0x11223344, "Wi-Fi RAM DMA prefetch");
+    b.writes.clear();
     b.access(arm7, 0x04800010, 0x40000000, 12);
     b.ram(0) = 0xfeed1234;
     for (int ch = 0; ch < 4; ++ch) {

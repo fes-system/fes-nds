@@ -114,9 +114,9 @@ module nds_video_engine #(
     logic [1:0][3:0] mx, my, next_mx, next_my;
     for (genvar n = 0; n < 2; n++) begin : g_mosaic
         assign next_mx[n] = line_cycle == 2123 || mx[n] >= mosaic[n*8+:4] ?
-                            0 : mx[n] + 1'b1;
+                            4'd0 : mx[n] + 4'd1;
         assign next_my[n] = line == 262 || my[n] >= mosaic[n*8+4+:4] ?
-                            0 : my[n] + 1'b1;
+                            4'd0 : my[n] + 4'd1;
         always_ff @(posedge clk) begin
             if (reset) begin
                 mx[n] <= 0;

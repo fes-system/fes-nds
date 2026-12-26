@@ -37,10 +37,11 @@ module nds_video_3d_clip (
     assign valid = state == RESULT && position >= 2;
     assign first = position == 2;
 
+    logic [5:0] outside, any_out, all_out;
     // BOX_TEST only needs to know whether a face survives all planes.
     // Avoid projection and list emission for test geometry.
-    assign face_hit = box_active && state == SELECT && size >= 3 && !|all_out &&
-                      (far_enable || !any_out[1]) && (plane == 6 || !|any_out);
+    assign face_hit = box_active && state == SELECT && size >= 3 && ~|all_out &&
+                      (far_enable || !any_out[1]) && (plane == 6 || ~|any_out);
 
     // Plane order Z, Y, X. Negative distance means outside. Distances
     // need the guard bit even though the original coordinates are 32-bit.
@@ -52,7 +53,6 @@ module nds_video_3d_clip (
             distance = side[0] ? w - axis : w + axis;
         end
     endfunction
-    logic [5:0] outside, any_out, all_out;
     for (genvar i=0; i<6; i++) begin : g_outside
         assign outside[i] = distance(incoming[127:0],3'(i)) < 0;
     end
@@ -171,9 +171,9 @@ module nds_video_3d_clip (
                 SELECT: begin
                     if (face_hit || size < 3 || |all_out || (!far_enable && any_out[1]))
                         state <= IDLE;
-                    else if (plane == 6 || !|any_out) begin
-                        added <= size - (reuse_pair && !|any_out ? 4'd2 : 4'd0);
-                        joined <= kind[1] && !|any_out;
+                    else if (plane == 6 || ~|any_out) begin
+                        added <= size - (reuse_pair && ~|any_out ? 4'd2 : 4'd0);
+                        joined <= kind[1] && ~|any_out;
                         position <= 0;
                         state <= PROJECT;
                     end else if (any_out[plane]) begin

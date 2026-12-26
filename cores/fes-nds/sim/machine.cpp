@@ -6,13 +6,15 @@
 #include "panels.h"
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <charconv>
 #include <ctime>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
-#include <SDL.h>
+#include "controls.h"
 
 static constexpr int dots = 256*192;
 using Panels = std::array<uint16_t, dots*2>;
@@ -45,6 +47,8 @@ struct Machine {
     std::vector<int16_t> sound;
     uint64_t ticks = 0, waits = 0;
     unsigned rom_words = 0, save_reads = 0, save_writes = 0;
+    unsigned main_writes = 0;
+    std::bitset<1024> written_pages;
     unsigned frames = 0, count = 0;
     bool dirty = false, stalls = false;
     bool blowing = false;
@@ -94,12 +98,15 @@ struct Machine {
         dut.reset = 0;
     }
 
-    void frame() {
+    void frame(Controls* controls = nullptr) {
         sound.clear();
         rom_words = save_reads = save_writes = 0;
+        main_writes = 0;
+        written_pages.reset();
         for (auto& cpu : accesses) cpu.clear();
         count = 0;
         for (int i = 0; i < 2*2130*263; ++i) {
+            if (controls && !(i & 4095)) controls->poll();
             dut.clk = 0;
             dut.mem_ready = !stalls || ((ticks*37u % 19) > 4);
             dut.eval();
@@ -110,6 +117,10 @@ struct Machine {
                     if (!dut.mem_ready) ++waits;
                     else if (dut.mem_wstrb) {
                         store(image.ram, dut.mem_addr, dut.mem_wdata, dut.mem_wstrb);
+                        if (trace && dut.mem_addr < 0x400000) {
+                            ++main_writes;
+                            written_pages.set(dut.mem_addr >> 12);
+                        }
                         if (dut.mem_addr >= 0x12000 && dut.mem_addr < 0x12200 &&
                             uint32_t(dut.pc) >= 0x104 && uint32_t(dut.pc) < 0x114)
                             ++local_dma_writes;
@@ -182,6 +193,7 @@ struct Machine {
                       << std::count_if(sound.begin(), sound.end(), [](auto v) { return v != 0; })
                       << " top colors=" << std::set<uint16_t>(pixels.begin(), pixels.begin()+dots).size()
                       << " bottom colors=" << std::set<uint16_t>(pixels.begin()+dots, pixels.end()).size()
+                      << " RAM writes=" << main_writes << " pages=" << written_pages.count()
                       << "\n";
         }
         if (trace) for (int port = 0; port < 2; ++port) {
@@ -220,19 +232,23 @@ static void panels(Machine& m, const std::string& path) {
 
 #include "beacon.h"
 #include "cube.h"
+#include "checkpoint.h"
+#include "clock.h"
 
 static void play(Machine& m, unsigned limit);
 
 int main(int argc, char** argv) try {
     check(argc >= 2, "usage: Vnds_machine image.nds [--frames n] [--at FRAME,HEXKEYS[,X,Y]] [--play] [--capture file.ppm]"
-                     " [--system dir] [--save file] [--save-size bytes] [--stalls] [--trace] [--panels|--beacon|--probe|--cube]");
-    std::string system, backup, path;
+                     " [--system dir] [--save file] [--save-size bytes] [--stalls] [--trace]"
+                     " [--resume file] [--checkpoint file] [--panels|--beacon|--probe|--cube|--clock]");
+    std::string system, backup, path, resume, snapshot;
     unsigned frames = 0, capacity = 0;
     std::vector<Input> inputs;
-    bool trace = false, geometry = false, test = false, probe = false, touch = false, window = false, stalls = false;
+    bool rtc = false, trace = false, geometry = false, test = false, probe = false, touch = false, window = false, stalls = false;
     for (int i = 2; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--panels") test = true;
+        else if (arg == "--clock") rtc = true;
         else if (arg == "--trace") trace = true;
         else if (arg == "--cube") geometry = true;
         else if (arg == "--probe") probe = true;
@@ -248,6 +264,8 @@ int main(int argc, char** argv) try {
                       "list --at changes in strictly increasing frame order");
                 inputs.push_back(next);
             } else if (arg == "--capture") path = value;
+            else if (arg == "--resume") resume = value;
+            else if (arg == "--checkpoint") snapshot = value;
             else if (arg == "--system") system = value;
             else if (arg == "--save") backup = value;
             else if (arg == "--frames" || arg == "--save-size") {
@@ -259,16 +277,28 @@ int main(int argc, char** argv) try {
         }
     }
 
-    check(int(test) + geometry + probe + touch + window <= 1, "select one test or play mode");
+    check(int(test) + rtc + geometry + probe + touch + window <= 1, "select one test or play mode");
     if (!inputs.empty()) {
-        check(!test && !geometry && !probe && !touch && !window, "--at requires a headless run");
+        check(!test && !rtc && !geometry && !probe && !touch && !window, "--at requires a headless run");
         check(frames >= inputs.back().frame, "set --frames to include all --at changes");
     }
-    check_paths(path, backup, argv[1], system);
+    check((resume.empty() && snapshot.empty()) || (!test && !rtc && !geometry && !touch && !probe),
+          "guest diagnostics require a fresh boot without checkpoints");
+    check_paths(path, backup, argv[1], system, snapshot, resume);
     auto machine = std::make_unique<Machine>(argv[1], system, backup, capacity);
     auto& m = *machine;
     m.trace = trace;
-    m.stalls = stalls;
+    std::optional<checkpoint::Identity> identity;
+    if (!resume.empty() || !snapshot.empty()) identity.emplace(m);
+    if (!resume.empty()) {
+        checkpoint::restore(resume, m, *identity, !backup.empty() && std::filesystem::exists(backup));
+        std::cout << "resumed after frame " << m.frames << "\n";
+    }
+    m.stalls |= stalls;
+    if (rtc) {
+        clock_test(m);
+        return 0;
+    }
     if (geometry) {
         cube(m, path);
         return 0;
@@ -283,6 +313,8 @@ int main(int argc, char** argv) try {
         check(a == 0x39534150 && b == 0x37534150 && !m.first_fault && m.misses.empty(),
               "guest probe failure, see diagnostic/probe.md");
         check(m.local_dma_writes > 1, "ITCM execution stopped for main memory DMA");
+        if (trace) check(m.main_writes >= m.local_dma_writes && m.written_pages.count() >= 2,
+                         "missing main memory writes in trace");
         std::cout << "PASS ITCM, DTCM, HALT, WFI, DMA and both IRQ stacks, "
                   << m.local_dma_writes << " DMA writes during the ITCM loop\n";
         return 0;
@@ -312,8 +344,14 @@ int main(int argc, char** argv) try {
         m.frame();
         m.report();
     }
+    // An optional snapshot or screen capture may point to a full or
+    // unavailable volume. Persist guest progress before either export.
+    if (!backup.empty() && !m.first_fault) {
+        check(!m.dut.save_erasing, "incomplete flash erase, previous save left intact");
+        if (m.dirty) commit_save(backup, m.save);
+    }
+    if (!snapshot.empty() && !m.first_fault) checkpoint::write(snapshot, m, *identity);
     if (!path.empty()) capture(m.pixels, path);
-    if (!backup.empty() && m.dirty && !m.first_fault) commit_save(backup, m.save);
     return m.first_fault ? 2 : 0;
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << '\n';
@@ -345,29 +383,19 @@ static void play(Machine& m, unsigned limit) {
     if (audio) SDL_PauseAudioDevice(audio, 0);
     else std::cerr << "no audio output: " << SDL_GetError() << "\n";
 
-    constexpr SDL_Scancode keys[] = {
-        SDL_SCANCODE_Z, SDL_SCANCODE_X, SDL_SCANCODE_BACKSPACE, SDL_SCANCODE_RETURN,
-        SDL_SCANCODE_RIGHT, SDL_SCANCODE_LEFT, SDL_SCANCODE_UP, SDL_SCANCODE_DOWN,
-        SDL_SCANCODE_W, SDL_SCANCODE_Q, SDL_SCANCODE_A, SDL_SCANCODE_S
-    };
-    bool quit = false;
-    while (!quit && (!limit || m.frames < limit)) {
-        SDL_Event event;
-        while (SDL_PollEvent(&event)) quit |= event.type == SDL_QUIT;
-        auto pressed = SDL_GetKeyboardState(nullptr);
-        if (quit || pressed[SDL_SCANCODE_ESCAPE]) break;
-        m.dut.keys = 0;
-        for (int i = 0; i < 12; ++i) m.dut.keys |= pressed[keys[i]] << i;
-        m.blowing = pressed[SDL_SCANCODE_M];
-        m.dut.lid_closed = pressed[SDL_SCANCODE_L];
-        int x, y;
-        auto buttons = SDL_GetMouseState(&x, &y);
-        m.dut.pen_down = (buttons & SDL_BUTTON_LMASK) && x >= 0 && x < 512 && y >= 384 && y < 768;
-        if (m.dut.pen_down) {
-            m.dut.touch_x = m.image.adc(0, x/2);
-            m.dut.touch_y = m.image.adc(1, y/2-192);
+    Controls controls;
+    const unsigned start = m.frames;
+    while (!limit || m.frames-start < limit) {
+        controls.poll();
+        if (controls.quit) break;
+        if (controls.paused && !controls.step) {
+            SDL_Delay(10);
+            continue;
         }
-        m.frame();
+        controls.sample(m);
+        // Keep pumping SDL while the CPUs run. Quit, pause and input changes
+        // take effect at a complete frame boundary, including for checkpoints.
+        m.frame(&controls);
         if (audio) SDL_QueueAudio(audio, m.sound.data(), m.sound.size()*sizeof(int16_t));
         check(SDL_UpdateTexture(texture.get(), nullptr, m.pixels.data(), 512) == 0, SDL_GetError());
         check(SDL_RenderCopy(renderer.get(), texture.get(), nullptr, nullptr) == 0, SDL_GetError());
