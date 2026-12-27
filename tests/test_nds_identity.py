@@ -59,6 +59,7 @@ class NdsIdentityTest(unittest.TestCase):
                      "fraction[7]~" + site, "fraction[9]~" + site,
                      "fraction[12]~DUPLICATE_" + site, "fraction[13]~" + site, "fraction[14]~" + site,
                      "fraction[15]~" + site, "fraction[24]~" + site,
+                     "LessThan_0~1_BLOCK_INPUT_MUX_PASSTHROUGH_X118_Y29_N0_I57_dff",
                      "LessThan_0~2_BLOCK_INPUT_MUX_PASSTHROUGH_X112_Y16_N0_I37_dff",
                      "LessThan_0~3_C8_X95_Y28_N0_I1_dff",
                      "fraction[25]~BLOCK_INPUT_MUX_PASSTHROUGH_X98_Y36_N0_I64_dff",
