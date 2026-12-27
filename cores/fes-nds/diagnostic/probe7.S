@@ -19,6 +19,23 @@ init7:
     ldr r10, =irq7
     mov r12, #1
     str r12, [r4]
+    @ Read master and bias on consecutive beats, then swap through bias.
+    add r0, r8, #0x500
+    ldr r1, =0x807f
+    str r1, [r0]
+    ldr r2, =0x301
+    str r2, [r0, #4]
+    ldmia r0, {r3,r11}
+    cmp r1, r3
+    cmpeq r2, r11
+    bne fail7
+    add r0, #4
+    mov r3, #0x200
+    swp r11, r3, [r0]
+    ldr r1, [r0]
+    cmp r11, r2
+    cmpeq r1, r3
+    bne fail7
     mov r0, #0x8000
     str r0, [r8, #0x184]          @ enable IPC FIFO
     mov r0, #8
