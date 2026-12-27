@@ -219,6 +219,28 @@ static void cache(Bench& b) {
     check(b.reads==before+1,"save line failed to retain byte writes");
 }
 
+// Exercise every high RAM bit folded into the set. All 64 banks
+// below alias the same physical set, as do the ROM and save probes.
+static void ram_tags(Bench& b) {
+    b.reset();
+    unsigned before=b.reads;
+    for (unsigned bank=0; bank<64; ++bank) {
+        const unsigned addr=(bank<<17) | (bank<<5);
+        b.ram(addr); b.finish();
+        check(b.reads==++before,"colliding RAM bank looked like a hit");
+        for (unsigned offset : {28u,4u,16u,12u}) {
+            b.ram(addr+offset);
+            b.tick(false); b.tick();
+            check(!b.d.mem_valid && b.reads==before,"RAM set reconstruction lost a hot word");
+        }
+    }
+    b.card(0x1000); b.finish();
+    b.ram(0); b.finish();
+    b.backup(0x800); b.finish();
+    b.ram(0); b.finish();
+    check(b.reads==before+4,"RAM, card and backup tags must remain distinct");
+}
+
 static void firmware_wait(Bench& b) {
     b.reset();
     b.ram(0x400004); b.flash(0x3ffff);
@@ -399,6 +421,7 @@ static void mixed(Bench& b) {
 int main() try {
     Bench b;
     cache(b);
+    ram_tags(b);
     firmware_wait(b);
     resets(b);
     errors(b);

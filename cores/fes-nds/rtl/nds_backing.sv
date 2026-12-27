@@ -98,7 +98,15 @@ module nds_backing (
     wire read_hit = lookup && !writing && (open_bus || (hit && (current || paired)));
     wire [1:0] dest = done ? owner : selected;
     wire ready = firmware_ready && (done || read_hit);
-    assign mem_ready = ready && dest == RAM;
+    // A RAM hit can acknowledge a DMA transfer on this same bus edge.
+    // Undo the set hash on the resident tag so the late RAM address
+    // needs just a line comparison, independent of the card address mux.
+    // RAM has zeroes in physical bits 29:23. Bits 22:17 are row[137:132].
+    wire [7:0] ram_set = row_index ^ {2'd0, row[137:132]};
+    wire ram_hit = sampled && row_present && {7'd0, mem_addr[22:5]} == {row[144:128], ram_set} &&
+                   (paired || row_half == mem_addr[4]);
+    assign mem_ready = firmware_ready && (done ? owner == RAM :
+        state == IDLE && mem_valid && selected == RAM && !(|mem_wstrb) && ram_hit);
     assign rom_ready = ready && dest == ROM;
     assign save_ready = ready && dest == SAVE;
 
