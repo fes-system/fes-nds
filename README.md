@@ -37,7 +37,7 @@ and a synthetic Platform Designer graph.
 ## Run locally
 
 Install the tools on Debian 13. Point `FES_ROOT` at a FES checkout containing
-the [shared processor](https://github.com/fes-system/fes/tree/fb0d06b0661a5a72e571e75f02d215a9479ffa41/sources/misteross/cores/fes-common/rtl/arm).
+the [shared processor](https://github.com/fes-system/fes/tree/7ce2b4b67659aa538a20e9d60d57ff70d6e97003/sources/misteross/cores/fes-common/rtl/arm).
 For a standalone build, the following commands fetch the revision used by CI
 from the repository root.
 
@@ -48,7 +48,7 @@ mkdir -p build
 printf 'owner: fes-nds local build\npurpose: shared CPU dependency\nwhen: after simulation\n' > build/OWNER
 git init "$FES_ROOT"
 git -C "$FES_ROOT" sparse-checkout set sources/misteross/cores/fes-common/rtl/arm sources/misteross/cores/fes-common/generated sources/misteross/boards/de25nano sources/libmister-runtime/src/native/generated sources/libmister-runtime/tools
-git -C "$FES_ROOT" fetch --filter=blob:none --depth=1 https://github.com/fes-system/fes fb0d06b0661a5a72e571e75f02d215a9479ffa41
+git -C "$FES_ROOT" fetch --filter=blob:none --depth=1 https://github.com/fes-system/fes 7ce2b4b67659aa538a20e9d60d57ff70d6e97003
 git -C "$FES_ROOT" checkout --detach FETCH_HEAD
 cd cores/fes-nds
 make machine
