@@ -75,8 +75,10 @@ int main() try {
     }
     Bytes profile(0x40000);
     store(profile, 0x20, 0x7fc0);
-    profile[0x3fe70] = 127;
+    // Valid CRC16 over each 112-byte record, with counters 127 and 0.
+    store(profile, 0x3fe70, 0xf0eb007f);
     profile[0x3ff06] = 42;
+    store(profile, 0x3ff70, 0xf64a0000);
     valid.profile(profile);
     check(valid.ram[0x3ffc86] == 42, "profile generation wrap");
     bool refused = false;
