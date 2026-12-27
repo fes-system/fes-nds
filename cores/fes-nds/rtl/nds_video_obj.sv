@@ -234,9 +234,14 @@ module nds_video_obj #(
             dest_q <= dest[7:0];
         end
     end
-    wire [15:0] raw = lane_q[2] ? obj_data[31:16] : obj_data[15:0];
-    wire [7:0] idx = eight_q ? obj_data[{lane_q[2:1],3'b0} +: 8] :
-                               {bank_q,obj_data[{lane_q,2'b0} +: 4]};
+    // The free edge returns the previous enabled read, even when the
+    // CPU writes that word or the next enable stalls. Keep bank decode
+    // out of the priority and first-pixel forwarding paths.
+    logic [31:0] texel;
+    always_ff @(posedge clk) if (pending) texel <= obj_data;
+    wire [15:0] raw = lane_q[2] ? texel[31:16] : texel[15:0];
+    wire [7:0] idx = eight_q ? texel[{lane_q[2:1],3'b0} +: 8] :
+                               {bank_q,texel[{lane_q,2'b0} +: 4]};
     wire opaque = inside_q && (type_q == 3 ? raw[15] && |bank_q :
                                 eight_q ? |idx : |idx[3:0]);
     wire build = line != 262 && !line[0];
@@ -302,11 +307,17 @@ module nds_video_obj #(
     wire replace_color = block_start || !current[26] || !held[26] ||
                          current[23:22] < held[23:22];
     wire replace_window = block_start || !current[27] || !held[27];
-    assign pixel[24:0] = replace_color ? current[24:0] : held[24:0];
+    // The window participates in phase 1. Palette lookup only consumes
+    // color in phase 5, so use the resolved phase-1 mosaic sample. This
+    // also separates the tile RAM read from extended palette addressing.
+    assign pixel[24:0] = held[24:0];
     assign pixel[25] = replace_window ? current[25] : held[25];
     always_ff @(posedge clk) begin
         if (reset) held <= 0;
-        else if (ce && latch_dot) held <= {current[27:26],pixel};
+        else if (ce && latch_dot) begin
+            held[27:25] <= {current[27:26],pixel[25]};
+            if (replace_color) held[24:0] <= current[24:0];
+        end
     end
     wire unused = &{1'b0,display,attr,rise[0],rot_x[7:0],rot_y[7:0]};
 endmodule

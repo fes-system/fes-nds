@@ -429,7 +429,11 @@ or reproduce the exact tick of each access within a scanline.
 
 The line buffer erases each pixel after scanout and forwards writes
 when adjacent sprites overlap at the same destination. A register holds
-the first pixel so prefetch can overlap the last two draws. Immediately
+the first pixel so prefetch can overlap the last two draws. The free clock
+after a tile read latches its data alongside the prior pixel. Phase 1
+uses the window result directly and saves the resolved color for palette
+lookup in phase 5. This keeps tile decoding and extended palette addresses
+on separate clock edges. Immediately
 after reset the first display row has no sprites. Its evaluation of
 row 1 still starts late to clear uninitialized RAM and can end early
 under load. Normal scheduling includes the line 262 preload for row 0.

@@ -923,6 +923,17 @@ static void obj_budget(Video& v) {
     v.frame("A OBJ final pixels",[](unsigned x,unsigned) {
         return x<2 ? red : 0;
     },1);
+    // The phase-1 window needs the final write at x=0 on the same
+    // edge. Unlike palette color it cannot wait until phase 5.
+    v.write(oam+35*8,0x800);
+    v.write(io,0x19010);
+    v.write(io+0x48,0x20100000);
+    v.write(io+0x50,0xa0);
+    v.write(io+0x54,16);
+    v.frame("A OBJ final window",[](unsigned x,unsigned) {
+        return x<2 ? 0x7fffu : 0;
+    },1);
+    v.write(io,0x11010);
     row(34,normal,false,false);
     row(12,affine,true,false);  // 12*(10+2*64)
     row(15,affine,true,false);
