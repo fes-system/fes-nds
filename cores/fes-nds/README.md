@@ -38,6 +38,15 @@ A processor reserves its writable RAM or video port from a swap read
 through the matching write. The bus test races two swap requests against
 a pending DMA transfer and injects stalls between the beats.
 
+ARM9 reads of peripheral registers, palettes and OAM take effect on the
+bus tick. ARM9 consumes the registered value on the next enabled master
+edge, before another bus tick. A queued DMA cannot block that reply.
+This extra edge can delay a following access. ARM9 VRAM reads use the
+existing registered bank data directly, preserving the fetch cadence of
+code in LCDC mode. ARM7, DMA, RAM and TCM use their direct return paths.
+The bus test covers FIFO side effects, a stopped reply, simultaneous
+DMA startup, reset and a contended video swap.
+
 The ARM7 and its DMA controller present the next request before the free
 master edge between bus enables. [Wi-Fi RAM](rtl/nds_wifi.sv) reads both
 halfwords on this edge so a store followed by a load through the mirrored

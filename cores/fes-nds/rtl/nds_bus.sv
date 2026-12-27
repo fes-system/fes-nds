@@ -17,7 +17,7 @@ module nds_bus (
     input logic [7:0] firmware_data,
     output logic [17:0] firmware_addr,
     input logic clk, reset, ce, cpu_ce,
-    output logic local9,
+    output logic local9, reply9,
     input logic [1:0] valid, lock_next,
     input logic [1:0][31:0] addr, wdata,
     input logic [1:0][3:0] wstrb,
@@ -97,10 +97,12 @@ module nds_bus (
         .mapped(audio_mapped), .readonly(audio_ro), .offset(audio_offset)
     );
 
+    logic [31:0] vram9_data;
+    logic vram9_reply;
     wire [1:0] swap_ram;
     wire [1:0] swap_read = lock_next & ~use_dma;
     nds_io peripherals (
-        .swap_read, .display_req, .display_first, .line_start,
+        .swap_read, .display_req, .display_first, .line_start, .vram9_data, .vram9_reply,
         .firmware_present, .firmware_data, .firmware_addr,
         .clk, .reset, .ce, .valid(io_sel), .addr(a), .wdata(d), .wstrb(lanes),
         .rdata(io_data), .hit(io_hit), .stall(io_stall), .irq, .wake(unused_wake),
@@ -120,11 +122,13 @@ module nds_bus (
 
     for (genvar i = 0; i < 2; i++) begin : port
         logic mapped, readonly;
-        wire private_access = i == 0 && local9;
+        // A pending ARM9 reply retires between bus ticks. Like TCM it
+        // does not issue another request or wait for a new DMA grant.
+        wire off_bus = i == 0 && (local9 || reply9);
         wire boot_flag = a[i] == 32'h04000300;
         assign use_dma[i] = dma_active[i] && !cpu_wait[i];
-        assign hold_cpu[i] = (!private_access && !cpu_wait[i] && (dma_active[i] || queued[i])) || (i == 1 && sleep7);
-        assign req[i] = !reset && (use_dma[i] || (valid[i] && !private_access && !hold_cpu[i]));
+        assign hold_cpu[i] = (!off_bus && !cpu_wait[i] && (dma_active[i] || queued[i])) || (i == 1 && sleep7);
+        assign req[i] = !reset && (use_dma[i] || (valid[i] && !off_bus && !hold_cpu[i]));
         assign a[i] = use_dma[i] ? dma_addr[i] : addr[i];
         assign d[i] = use_dma[i] ? dma_data[i] : wdata[i];
         assign lanes[i] = use_dma[i] ? dma_lanes[i] : wstrb[i];
@@ -158,11 +162,30 @@ module nds_bus (
         assign mem_req[i] = req[i] && ram && !(readonly && |lanes[i]);
         assign io_sel[i] = req[i] && !ram;
         assign done[i] = req[i] && (mem_req[i] ? (grant == i && mem_ready) : !io_stall[i]);
-        assign ready[i] = private_access ? local_ready : done[i] && !use_dma[i];
-        assign rdata[i] = private_access ? local_data : response[i];
-        assign response[i] = ram ? mem_rdata : io_hit[i] ? io_data[i] : dma_hit[i] ?
+        wire [31:0] peripheral = io_hit[i] ? io_data[i] : dma_hit[i] ?
                           dma_read[i] : card_hit[i] ? card_data[i] : i == 1 && audio_hit ?
                           audio_data : i == 1 && wifi_hit ? wifi_data : boot_flag ? {31'd0, post[i]} : 0;
+        assign response[i] = ram ? mem_rdata : peripheral;
+        if (i == 0) begin : arm9
+            // Capture side-effecting reads exactly once on the bus tick.
+            // Retire on the next enabled ARM9 edge, before the next bus
+            // tick. cpu_wait keeps SWP ownership through the write.
+            logic [31:0] payload;
+            // VRAM already has a registered reply. Take it directly
+            // so instructions in LCDC mode keep their fetch cadence.
+            wire read_io = !ram && !vram9_reply && !(|lanes[i]);
+            always_ff @(posedge clk) begin
+                if (reset) reply9 <= 0;
+                else if (cpu_ce) reply9 <= ce && done[i] && !use_dma[i] && read_io;
+                if (ce) payload <= peripheral;
+            end
+            assign ready[i] = reply9 || (local9 ? local_ready : done[i] && !use_dma[i] && !read_io);
+            assign rdata[i] = reply9 ? payload : local9 ? local_data :
+                              vram9_reply ? vram9_data : mem_rdata;
+        end else begin : arm7
+            assign ready[i] = done[i] && !use_dma[i];
+            assign rdata[i] = response[i];
+        end
         assign transaction_addr[i] = a[i];
         assign transaction_valid[i] = done[i] && io_sel[i];
         assign transaction_write[i] = |lanes[i];

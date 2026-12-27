@@ -11,6 +11,8 @@ module nds_io (
     input  logic [1:0][31:0] addr, wdata,
     input  logic [1:0][3:0] wstrb,
     output logic [1:0][31:0] rdata,
+    output logic [31:0] vram9_data,
+    output logic vram9_reply,
     output logic [1:0] hit, stall, irq, wake,
     input  logic [1:0][31:0] external_events,
     output logic [1:0] wramcnt,
@@ -86,7 +88,7 @@ module nds_io (
         .valid(|video_req), .arm7(chosen), .addr(addr[0]), .addr7(addr[1]),
         .wdata(wdata[chosen]), .wstrb(wstrb[chosen]),
         .gx_irq, .gx_request, .display_req, .display_first, .hit(video_hit), .ready(video_ready),
-        .rdata(video_data[0]), .rdata7(video_data[1]),
+        .rdata(video_data[0]), .rdata7(video_data[1]), .vram9_data, .vram9_reply,
         .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb
     );
     nds_ipc ipc (
