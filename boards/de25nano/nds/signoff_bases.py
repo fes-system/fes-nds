@@ -83,6 +83,9 @@ BASES = (
     # tick accumulator and comparison. Coordinates vary between placements.
     # Fitted C4 copies of the Avalon STOP latch share its system clock.
     # Bank B checks setup and hold on each synchronous reset load.
+    # The fitted loader STOP term drives the loader's i1551~3 via
+    # a system-clock block input distinct from the host STOP latch.
+    _tension('nds-loader-stop', _LOADER + re.escape('stop~1_') + _BLOCK_INPUT),
     _tension('nds-stop-c4', _SESSION + re.escape('port|stopping~C4_') + _SITE),
     _tension('nds-stop', _SESSION + re.escape('port|stopping~') + _BLOCK_INPUT),
     _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-5]|2[124-6])\]~|LessThan_0~(?:[1-6]|[13]xsyn)_)' +
