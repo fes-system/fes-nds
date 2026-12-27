@@ -560,6 +560,22 @@ textured depth boundary, saturation and a flat W = 3584 plane with a
 two-unit depth margin. Accurate memory contention and textured shadows
 need further comparison.
 
+## Kites
+
+![Native upper strips and lower magnifier](../../.github/kites.png)
+
+[Kites](diagnostic/kites9.S) submits 16 triangles as four paper kites.
+ARM9 swaps the list once, then captures the top 64 lines of raw GX four
+times. It stores three strips in LCDC bank A. The first uses pixel
+centers, the second enables antialiasing and the third adds edge marking.
+The fourth capture repeats the second in bank C. At x=28 and 29, y=11,
+ARM9 compares the pair of captured pixels in every strip with constants.
+A mismatch leaves the lower screen red. On success it maps C to engine B
+and displays the second kite at four times its original size. The
+[runner](sim/kites.py) computes every expected pixel from the vertices,
+ink and paper colors, including the magnified crop. These values test the
+model's coverage estimate. A physical DS may round edge pixels differently.
+
 ## DE25 integration
 
 The [DE25 memory budget](https://github.com/fes-system/fes/blob/6b230b34f871e87c4c74864e9bf64e08fbbe3065/sources/misteross/boards/de25nano/dreamcast/README.md#L435)

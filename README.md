@@ -30,6 +30,8 @@ The [geometry DMA guest](cores/fes-nds/diagnostic/gxdma9.S) measures a
 and completion interrupt after VBlank.
 The [depth test](cores/fes-nds/diagnostic/wdepth.md) uses ARM9 display
 capture to compare Z and W buffering in both draw orders.
+[Kites](cores/fes-nds/README.md#kites) compares unfiltered, antialiased and
+outlined faces, then magnifies the second kite on the lower display.
 [Ribbons](cores/fes-nds/diagnostic/ribbons9.S) drives two scrolling
 backgrounds with different DMA operations on every visible scanline.
 [The lid test](cores/fes-nds/README.md#lid-and-system-sleep) sleeps
@@ -110,7 +112,7 @@ build/machine/Vnds_machine build/cube.nds --frames 3 --capture build/sample.ppm
 ```
 
 - `test` lints the complete machine and checks the loader, peripherals, memory arbitration, audio, video, backup devices and offline Wi-Fi registers.
-- `diagnostic` builds thirteen images and checks guest results on both CPUs. It writes the three raw 256 × 384 PPM captures under `build/`.
+- `diagnostic` builds fourteen images and checks guest results on both CPUs. It writes the three raw 256 × 384 PPM captures under `build/`.
 - `synth` runs generic Yosys hierarchy, memory and structural checks. This check gives no board fit or timing evidence.
 - `board-guest` boots Beacon through the board transport, loader and display path.
 
