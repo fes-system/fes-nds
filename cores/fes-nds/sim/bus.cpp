@@ -415,6 +415,29 @@ static void display(Bus& b) {
     check(!(b.access(arm9, dma(3)+8) & enable), "display DMA still active at VBlank");
 }
 
+static void sound_reads(Bus& b) {
+    b.reset();
+    constexpr uint32_t sound = 0x04000400;
+    for (unsigned n=0; n<16; ++n)
+        b.access(arm7, sound+16*n, (n<<16)|(n+1), 15);
+    for (unsigned n=0; n<16; ++n) {
+        Access read{sound+16*(15-n)};
+        if (n&1) b.step({}, read, false, false);
+        check(b.step({wramstat}, read) == 3 &&
+              (b.result>>32) == (((15-n)<<16)|(16-n)), "ARM7 sound register select");
+        check(b.access(arm7, read.addr+4) == 0, "write-only sound address");
+    }
+    // Master control and bias are contiguous. DMA takes both words
+    // under memory waits and delivers its normal completion interrupt.
+    b.access(arm7, sound+0x100, 0x807f, 3);
+    b.access(arm7, sound+0x104, 0x123, 3);
+    b.setup(arm7, 0, sound+0x100, main_ram+32);
+    b.access(arm7, dma(0)+8, enable|irq|words|2, 15);
+    b.drain();
+    check(b.ram(32) == 0x807f && b.ram(36) == 0x123, "ARM7 sound DMA readback");
+    check(b.access(arm7, flags) & (1<<8), "ARM7 sound DMA IRQ");
+}
+
 static void wireless(Bus& b) {
     b.reset();
     b.access(arm7, 0x04000304, 3, 1);
@@ -834,6 +857,7 @@ int main() {
         immediate(b);
         triggered(b);
         display(b);
+        sound_reads(b);
         wireless(b);
         replies(b);
         halt(b);

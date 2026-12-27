@@ -45,7 +45,8 @@ module nds_video (
     // Only the VRAM banks share an address mux. Engine and GX registers
     // are always addressed from port 0 and are disabled during ARM7 grants.
     wire [31:0] shared_addr = arm7 ? addr7 : addr;
-    wire vram = shared_addr[31:24] == 8'h06;
+    // Decode the region before selecting the port for the wait cycle.
+    wire vram = arm7 ? addr7[31:24] == 8'h06 : addr[31:24] == 8'h06;
     wire pal = !arm7 && addr[31:24] == 8'h05;
     wire oam = !arm7 && addr[31:24] == 8'h07;
     wire mem_read = valid && !reset && (vram || pal || oam) && wstrb == 0;

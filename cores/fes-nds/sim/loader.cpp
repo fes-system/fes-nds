@@ -197,6 +197,28 @@ struct Test {
         d.axi_rlast=1;
         finish(true);
         check(d.memory_fault && d.drained,"malformed R failed to drain");
+        // Only a joint controller reset cancels a split host write.
+        // Neither the missing beat nor an old response may reappear.
+        for (unsigned first : {unsigned(AW),unsigned(W)}) {
+            write(8,load);
+            request(mem+0x80,true,0xbad00000|first);
+            check(!step() && !step(first),"early host response before AXI reset");
+            check(aw==(first==AW) && w==(first==W),"split before AXI reset");
+            d.axi_reset=1;
+            check(!step() && !d.axi_awvalid && !d.axi_wvalid && !d.axi_bready,
+                  "AXI transfer on controller reset");
+            aw=w=false; // the controller also dropped its partial write
+            d.host_write=0;
+            d.axi_reset=0;
+            step();
+            check(!aw && !w && d.drained && !d.memory_fault && !d.loaded,
+                  "stale split survived controller reset");
+            write(12,515);
+            write(16,1);
+            write(8,load);
+            write(mem+0x80,0xfed00000|first);
+            check(read(mem+0x80)==(0xfed00000|first),"first store after AXI reset");
+        }
         check(guest_cycles==0,"guest ran during staging");
     }
 
