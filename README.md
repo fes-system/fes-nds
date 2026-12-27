@@ -7,7 +7,8 @@ The Verilator runner executes both guest programs on FES ARM processor RTL.
 It boots a plain dual-program `.nds` image and models the machine in a single
 clock domain. The host supplies backing storage, keys, pen and clock settings,
 and collects the two panel streams and stereo samples. Simulation is much
-slower than real time. There is no FPGA package or qualified game list yet.
+slower than real time. A sealed development package has run original
+homebrew on DE25. There is no qualified game list yet.
 
 | [Beacon](cores/fes-nds/diagnostic/touch.md) | [Cube](cores/fes-nds/diagnostic/cube.md) | Input panels |
 | --- | --- | --- |
@@ -33,13 +34,15 @@ The [DE25 board diagnostic](boards/de25nano/nds/README.md#board-diagnostic)
 stages the HPS-first project with Bank B memory, a scanout endpoint and
 stereo audio. The standalone tests use a simulated memory controller
 and a synthetic Platform Designer graph. The [native recipe](fes/core.toml)
-builds a DE25 Linux computer from the assembled sources. Package admission,
-runtime launch and board acceptance are still in development.
+builds a DE25 Linux computer from the assembled sources. An initial
+[hardware run](boards/de25nano/nds/README.md#first-hardware-run) verified
+buttons, pen input, raw frames and a save across two launches. The
+distribution build still needs its own qualification.
 
 ## Run locally
 
 Install the tools on Debian 13. Point `FES_ROOT` at a FES checkout containing
-the [shared processor](https://github.com/fes-system/fes/tree/6b230b34f871e87c4c74864e9bf64e08fbbe3065/sources/misteross/cores/fes-common/rtl/arm).
+the [shared processor](https://github.com/fes-system/fes/tree/62731327b6f8ec1aed089cee2ba40c68c15af276/sources/misteross/cores/fes-common/rtl/arm).
 For a standalone build, the following commands fetch the revision used by CI
 from the repository root.
 
@@ -50,7 +53,7 @@ mkdir -p build
 printf 'owner: fes-nds local build\npurpose: shared CPU dependency\nwhen: after simulation\n' > build/OWNER
 git init "$FES_ROOT"
 git -C "$FES_ROOT" sparse-checkout set sources/misteross/cores/fes-common sources/misteross/boards/de25nano sources/libmister-runtime/src/native sources/libmister-runtime/tools
-git -C "$FES_ROOT" fetch --filter=blob:none --depth=1 https://github.com/fes-system/fes 6b230b34f871e87c4c74864e9bf64e08fbbe3065
+git -C "$FES_ROOT" fetch --filter=blob:none --depth=1 https://github.com/fes-system/fes 62731327b6f8ec1aed089cee2ba40c68c15af276
 git -C "$FES_ROOT" checkout --detach FETCH_HEAD
 cd cores/fes-nds
 make machine

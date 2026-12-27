@@ -4,7 +4,8 @@
 FPGA-side LPDDR4 AXI port and the shared FES capture path. The session
 tests use two modeled memories. The [board diagnostic](#board-diagnostic)
 places the session in the FES HPS-first design for Platform Designer.
-Physical calibration, host launch and a sealed package remain open.
+The [native package](#native-package) adds the producer, timing checks
+and sealed archive for the Linux runtime.
 
 ## Board diagnostic
 
@@ -25,8 +26,8 @@ reset withdraws the capture grant without resetting the DRAM PHY.
 The standard FES computer mailbox owns execution hold, keyboard,
 two controller snapshots and session display. The loader owns image
 upload, guest launch, local inputs and stopped readback. The standalone
-test uses a simulated HPS bridge. The DS-specific interface still needs
-runtime registration, media handling and persistent storage.
+test uses a simulated HPS bridge. The [runtime integration](https://github.com/fes-system/fes/pull/1388)
+provides the DS loader, media handling and persistent storage.
 
 The host must initialize the guest storage before RUN, grant capture
 memory, read complete FV56 frames and prepare scanout buffers. The
@@ -106,6 +107,24 @@ reviews on its own fitted database, including the four FIFO reset chains,
 the Bank B calibration path, stereo clocks and the shared scanout. Kit
 acceptance requires the resulting sealed artifact and verified restore.
 
+### First hardware run
+
+The first sealed development build used family `0521abd` and FES
+`6b230b34f87` (assembly `85366913c7`). Quartus Pro 26.3 passed 111
+numerical checks with 0.101 ns setup slack at 100 MHz. The full board
+used 39,840 ALMs, 351 M20Ks and 62 DSPs. The archive SHA-256 was
+`25ac6d34edd58145a3d1775b2a43ca3c7992d27cfa196aa326855ec84e7b0069`.
+
+On DE25 with [runtime ec8c5c9bc8](https://github.com/fes-system/fes/pull/1388),
+all six raw FV56 captures matched the simulated images. Beacon scored
+with A and the pen, then reset with B. The EEPROM program wrote a
+64 KiB backup, stopped and read it on the next launch. All three
+sessions returned to idle. The original software and MENU were restored
+and verified. This run covers those revisions and those two original
+cards. It leaves physical video and audio output, performance and
+commercial game compatibility open. Rebuild and qualify the exact
+distribution pin separately.
+
 ## Running a session
 
 1. Reset both endpoints of the Bank B connection with `axi_reset` and
@@ -162,7 +181,8 @@ fault before using any save. An interrupted frame is unusable.
 
 [nds_host_port](nds_host_port.sv) exposes one 64-byte Avalon-MM slave in
 the user clock domain. The offsets below are hexadecimal byte addresses
-relative to the slave. No physical HPS address has been allocated.
+relative to the slave at lightweight bridge offset `0x10800` in the
+board design.
 
 | Offset | Access | Data |
 | --- | --- | --- |
@@ -240,7 +260,7 @@ python3 -B boards/de25nano/nds/test_native.py "$FES_ROOT" cores/fes-nds "$OUTPUT
 The test drives the RTL through the FES GP, display and DE25 MMIO drivers.
 The [original dual-CPU guest](sim/keys.S) reports inputs through shared
 memory. The session starts with stale backing data and uses the
-[streaming loader](https://github.com/fes-system/fes/blob/6b230b34f871e87c4c74864e9bf64e08fbbe3065/sources/libmister-runtime/src/native/de25_nds_stream.hpp) to initialize and
+[streaming loader](https://github.com/fes-system/fes/blob/62731327b6f8ec1aed089cee2ba40c68c15af276/sources/libmister-runtime/src/native/de25_nds_stream.hpp) to initialize and
 read back both images, including an unaligned card tail. A second boot
 supplies a saved cartridge image. The test checks rejected identities,
 pause, stop, release, regrant and loss of the transport reset epoch.

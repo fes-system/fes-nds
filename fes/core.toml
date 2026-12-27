@@ -1,6 +1,6 @@
 version = 1
 family = "nds"
-fes_ref = "6b230b34f871e87c4c74864e9bf64e08fbbe3065"
+fes_ref = "62731327b6f8ec1aed089cee2ba40c68c15af276"
 cores = ["fes.nds"]
 
 [de25]
