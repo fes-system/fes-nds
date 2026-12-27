@@ -106,7 +106,9 @@ module nds_audio (
         end
     end
 
+    wire [15:0][15:0] settings;
     for (genvar i = 0; i < 16; i++) begin : voice
+        assign settings[i] = {control[i][22:16], control[i][9:8], control[i][6:0]};
         nds_audio_channel #(.NUMBER(i)) ch (
             .clk, .reset, .ce, .reg_id(addr[3:2]), .wdata,
             .wstrb(channel_access && channel == i ? wstrb : 4'd0),
@@ -138,13 +140,10 @@ module nds_audio (
         .clk, .reset, .ce, .voices(adpcm_source),
         .decoded, .result(adpcm_result)
     );
-    // Visit each odd channel before its even partner for pre-pan addition.
-    wire [3:0] source_id = cycle[3:0] ^ 4'd1;
     nds_audio_mixer mixer (
-        .clk, .reset, .ce, .cycle, .samples, .source_id,
+        .clk, .reset, .ce, .cycle, .samples, .settings,
         .addition, .even_enabled({control[2][31], control[0][31]}), .mixed, .direct,
-        .volume(control[source_id][6:0]), .divider(control[source_id][9:8]),
-        .pan(control[source_id][22:16]), .master_volume(master[6:0]),
+        .master_volume(master[6:0]),
         .routing(master[13:8]), .master_enable(master[15]), .bias, .sample_valid, .left, .right
     );
 endmodule

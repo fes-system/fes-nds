@@ -4,12 +4,9 @@
 module nds_audio_mixer (
     input  logic clk, reset, ce,
     input  logic [9:0] cycle,
-    input  logic [15:0][15:0] samples,
-    input  logic [3:0] source_id,
+    input  logic [15:0][15:0] samples, settings,
     input  logic [1:0] addition, even_enabled,
     output logic [1:0][16:0] mixed, direct,
-    input  logic [6:0] volume, pan,
-    input  logic [1:0] divider,
     input  logic [6:0] master_volume,
     input  logic [13:8] routing,
     input  logic master_enable,
@@ -56,7 +53,13 @@ module nds_audio_mixer (
         output_level = {~level[9], level[8:0], 6'd0};
     endfunction
 
-    logic [15:0][15:0] snapshot;
+    // Visit each odd channel before its even partner for pre-pan addition.
+    // A restart during the sweep must never re-amplify the old sample.
+    wire [3:0] source_id = cycle[3:0] ^ 4'd1;
+    logic [15:0][15:0] snapshot, mix_settings;
+    wire [6:0] pan, volume;
+    wire [1:0] divider;
+    assign {pan, divider, volume} = mix_settings[source_id];
     logic snapshot_valid;
     wire signed [19:0] divided = $signed({snapshot[source_id], 4'b0}) >>>
                                 (divider == 3 ? 3'd4 : {1'b0, divider});
@@ -93,6 +96,7 @@ module nds_audio_mixer (
             // sources together every 32 clocks without extra multipliers.
             if (phase == 31) begin
                 snapshot <= samples;
+                mix_settings <= settings;
                 mix_route <= routing;
                 mix_volume <= master_volume;
                 mix_enabled <= master_enable;

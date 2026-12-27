@@ -408,6 +408,61 @@ static void atomic_mix(Bench& b) {
           b.words[17] == 0x10001000, "partial stereo update in mixer capture");
 }
 
+static void silent_retrigger(Bench& b) {
+    // At the last mixer snapshot (991) channel 2 has a nonzero sample
+    // at zero gain. Its slot is 995. Neither a full-word stop nor a
+    // restart on silent data can make that sample audible at the new gain.
+    for (unsigned phase : {991u, 992u, 993u}) for (bool restart : {false, true}) {
+        b.reset();
+        b.words = {0x60006000, 0x60006000, 0x60006000, 0x60006000};
+        b.words[16] = b.words[17] = 0xffffffff;
+        b.voice(2, pcm16 | loop | pan_right);
+        b.recorder(0, 16, 1, 0xfff0);
+        b.recorder(1, 17, 1, 0xfff0);
+        b.silent(4);
+        b.idle(phase);
+        if (restart) {
+            b.step(channel(2), 0, 8);
+            b.step(channel(2) + 4, ram + 16, 15);
+        }
+        b.step(channel(2), pcm16 | 127 | (restart ? start | loop : 0), 15);
+        b.step(capture, 0x8684, 3); // left mixer and pre-pan channel 2
+        b.sample();
+        b.idle(96);
+        check(b.writes.size() == 2 && !b.words[16] && !b.words[17],
+              "stale channel sample in mixer or direct capture");
+        b.silent(4);
+    }
+
+    // A paused stop cannot discard a held tail. A real HOLD restart
+    // keeps it for the first period, including the pending DAC tick.
+    b.reset();
+    b.words = {0x60006000, 0x60006000, 0x60006000, 0x60006000};
+    constexpr auto held = pcm16 | oneshot | hold | pan_right | 127;
+    b.voice(14, held);
+    b.silent(3);
+    for (int i = 0; i < 9; ++i) b.sample(0, 24576);
+    b.idle(992);
+    b.step(channel(14), 0, 15, false);
+    b.sample(0, 24576);
+    b.idle(992);
+    b.step(channel(14), start | held, 15);
+    b.sample(0, 24576);
+    b.sample(0, 24576);
+    b.silent(2);
+    b.sample(0, 24576);
+
+    // An ordinary right-only stream can stop before or after this
+    // snapshot reaches the DAC. Its old sample must never move left.
+    b.idle(992);
+    b.step(channel(14), 0, 8);
+    b.step(channel(14) + 4, ram + 16, 15);
+    b.step(channel(14), start | pcm16 | loop | 127, 15);
+    do b.step(); while (!b.d.sample_valid);
+    check(!b.d.left && (!b.d.right || b.d.right == 24576), "old sample repanned on restart");
+    b.silent(4);
+}
+
 static void stalled(Bench& b) {
     b.reset();
     b.wait = true;
@@ -598,6 +653,7 @@ int main() {
         generators(b);
         mixing(b);
         atomic_mix(b);
+        silent_retrigger(b);
         stalled(b);
         capture_mix(b);
         capture_rounding(b);

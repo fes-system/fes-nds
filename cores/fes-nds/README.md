@@ -237,13 +237,13 @@ at both ends of each buffer. Both LCDs turn green on success or red on
 a mismatch. The [runner](sim/green.py) checks for exactly 64 capture
 writes, no extra writes in the next frame and silence at the speakers.
 
-Each 32-clock mixer pass takes a snapshot of the 16 samples, shared
-routing and volume controls, capture addition bits and paired channel
-enables. This prevents a single ARM7 control write from muting a routed
+Each 32-clock mixer pass snapshots the sample, volume, divider and pan
+of all 16 channels together with shared routing and volume, capture addition
+bits and paired channel enables. This prevents a single ARM7 control write from muting a routed
 channel halfway through a mix or changing only one of two simultaneous
 captures. A control write arriving after the snapshot can reach the
-speakers one DAC tick later. Channel volume and pan are sampled as
-each channel is processed.
+speakers one DAC tick later. Stopping or restarting a channel during the
+pass cannot apply its new gain or pan to the previous stream's sample.
 
 The audio mixer emits a signed stereo sample every 1,024
 bus enables. The SDL runner plays the stream at 32,728 Hz. Slow host
