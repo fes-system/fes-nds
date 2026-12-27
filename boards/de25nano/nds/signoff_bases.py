@@ -12,6 +12,7 @@ from boards.de25nano.scanout.machine_findings import E, advisory
 TABLE = 'boards/de25nano/nds/signoff_bases.py'
 TOGGLE_ASSIGNMENT = ()
 SOURCES = {
+    'boards/de25nano/nds/nds_session.sv': '088b89a678c44a555baaf7fc8742384998f2dd9e31e2d4bf07ed510a8b0d3579',
     'boards/de25nano/nds/nds_emif.sv': '0d2c8f8247717b0905730f8e57a86cfc7579883797e9ebf7c8d3b6ea60a1de95',
     'boards/de25nano/nds/fes_de25_nds.sv': '1d1d94d0a0dd9dd84573cd159daeaee5b6c4c45b54b68a7caa1e925f9c3a6d8d',
     'boards/de25nano/nds/physical.py': '7cc59cb3167ef21e505a5f0678f3925b6b062ac09ef287d30dc238c4a37a6a1c',
@@ -53,7 +54,8 @@ _LOADER = _SESSION + re.escape('loader|')
 _GUEST = _LOADER + re.escape('guest|')
 _REGISTER = r'[A-Za-z0-9_.~\[\]]+(?:\|[A-Za-z0-9_.~\[\]]+)*'
 _COPY = r'(?:~DUPLICATE)?'
-_BLOCK_INPUT = r'BLOCK_INPUT_MUX_PASSTHROUGH_X\d+_Y\d+_N\d+_I\d+_dff'
+_SITE = r'X\d+_Y\d+_N\d+_I\d+_dff'
+_BLOCK_INPUT = 'BLOCK_INPUT_MUX_PASSTHROUGH_' + _SITE
 
 BASES = (
     _storage('window-command', _window('cmd'), 160, '0.8', 4),
@@ -73,7 +75,11 @@ BASES = (
     # Block inputs for the host STOP latch and the session's fractional
     # tick accumulator and comparison. Coordinates vary between placements.
     _tension('nds-stop', _SESSION + re.escape('port|stopping~') + _BLOCK_INPUT),
-    _tension('nds-enable', _SESSION + r'(?:fraction\[1[0-2]\]~|LessThan_0~[346]_)' + _BLOCK_INPUT),
+    _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-2]|22)\]~|LessThan_0~(?:[346]|3xsyn)_)' +
+             _BLOCK_INPUT),
+    # Retiming moves bits 13 and 14 to R6 and bit 15 to R4. Only
+    # these three copies of the 27-bit accumulator were observed.
+    _tension('nds-fraction', _SESSION + r'fraction\[(?:1[34]\]~R6|15\]~R4)_' + _SITE),
     _tension('nds-transport', E + r'transport\|(?:first_seen|healthy|fault_flags\[[1-4]\])' + _COPY),
     _tension('nds-mailbox', E + re.escape('mailbox_core|exec_reset') + _COPY),
     _tension('nds-bank-ready', r'fpga_ddr\|(?:ready_q|bank\|port_reset\|sync_regs\[1\])'),
