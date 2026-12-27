@@ -201,8 +201,15 @@ module nds_video_raster (
     wire advance = (state == SCAN && !in_row) ||
                    (state == SETUP && (!intersects || plain));
     wire prefetched = state == DRAW && draw_tag[8];
-    assign list_read = state == FETCH || advance;
+    // During a plain DRAW the list output is already position+1. If
+    // that triangle misses this row, fetch its successor while drawing.
+    // Leave shadow group transitions, live alpha tests and the last
+    // entry to SETUP. The widened comparison also guards index wrap.
+    wire skip = prefetched && !in_row && !face_shadow &&
+                {1'b0,position} + 10'd2 < list_length;
+    assign list_read = state == FETCH || advance || skip;
     assign list_index = state == IDLE || state == WAIT_LIST ? 9'd0 :
+                        skip ? position + 9'd3 :
                         advance || prefetched ? position + 9'd2 : position + 9'd1;
     wire last = {1'b0,position}+10'd1 == list_length;
     // On a steep right edge, radius = 2*dy and a tie is outside.
@@ -276,9 +283,10 @@ module nds_video_raster (
                         // SETUP separates the closest same-X DRAWs by
                         // two enables. The first commits on the free edge
                         // after DRAW+17, before the next read at DRAW+18.
-                        position <= position + 1'b1;
+                        position <= skip ? position + 9'd2 : position + 9'd1;
                         state <= last ? IDLE : SETUP;
                     end else if (span_end) state <= DRAIN;
+                    else if (skip) position <= position + 9'd1;
                 end
                 DRAIN: begin
                     drain <= drain - 1'b1;

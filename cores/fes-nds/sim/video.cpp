@@ -1119,11 +1119,18 @@ static void raster_budget(Video& v) {
     // first, 255 fit during clear. A visible first span blocks that scan.
     // Sampler: (506-255) + 5*(2+256+17) + 2 + 221 = 1849.
     // Plain Z: (505-255) + 6*(1+256) + 2 + 55 = 1849.
+    // A plain first span hides 256 misses, including one on its final
+    // DRAW. (505-256) + 6*(1+256) + 2 + 56 = 1849. Start it at row 2
+    // so frame() stalls CE repeatedly during those prefetched skips.
     struct Budget { bool sampler, leading; unsigned misses, limit; };
     for (auto budget : {
              Budget{true,true,506,221}, Budget{false,true,505,55},
-             Budget{true,false,507,240}, Budget{false,false,506,56}})
+             Budget{true,false,507,240}, Budget{false,false,506,56},
+             Budget{false,false,505,56}})
     for (unsigned extra : {0u,1u}) {
+        bool overlap = !budget.leading && !budget.sampler;
+        unsigned row = overlap && budget.misses==505 ? 2 : 0;
+        unsigned top = (191-row)<<24;
         v.reset();
         v.write(power,0x820f);
         v.write(io,0x10108);
@@ -1135,9 +1142,9 @@ static void raster_budget(Video& v) {
         for (unsigned i=0; i<512; ++i) {
             // At maximum Y=191 the top-aligned span sorts before the
             // misses. All other spans have maximum Y=192.
-            if (!budget.leading && !i) v.write(io+0x580,0xbfff0100);
+            if (!budget.leading && !i) v.write(io+0x580,top|0xff0100);
             else if (i<budget.misses+!budget.leading) v.write(io+0x580,0x02070100);
-            else v.write(io+0x580,0xbf000000 | ((i==511 ? budget.limit+extra-1 : 255)<<16));
+            else v.write(io+0x580,top | ((i==511 ? budget.limit+extra-1 : 255)<<16));
             v.write(io+0x480,i==511 ? green : red);
             for (auto xy : {0x1000f000u,0x10001000u,0xf0000000u}) {
                 v.write(io+0x48c,xy);
@@ -1151,10 +1158,13 @@ static void raster_budget(Video& v) {
         while (v.clock%2130) v.step();
         v.clock=191*2130;
         while (v.clock<261*2130) v.step();
-        v.frame("full-list raster deadline",[&](unsigned x,unsigned) {
-            return x<budget.limit ? green : red;
-        },1);
-        v.expect(io+0x60,extra ? 0x1000 : 0);
+        // The former 506-miss plain deadline now fits both widths.
+        bool recovered = overlap && budget.misses==506;
+        v.frame("full-list raster deadline",[&](unsigned x,unsigned y) {
+            if (y<row) return blue;
+            return x<budget.limit+(recovered ? extra : 0) ? green : red;
+        },row+1);
+        v.expect(io+0x60,extra && !recovered ? 0x1000 : 0);
     }
 }
 
@@ -1385,7 +1395,7 @@ static void edge_overlap(Video& v,unsigned width,bool mirror) {
     v.expect(io+0x60,0x18);
 }
 
-static void overlapping_dots(Video& v,bool closer) {
+static void overlapping_dots(Video& v,bool closer,bool skip_dot=false) {
     v.reset();
     v.write(power,0x820f);
     v.write(io,0x10108);
@@ -1396,12 +1406,12 @@ static void overlapping_dots(Video& v,bool closer) {
     v.write(banks,0x80);
     v.write(lcdc,0x8000); // opaque black
     v.write(banks,0x83);
-    auto dots = [&](unsigned count,unsigned attr,unsigned color,int z) {
+    auto dots = [&](unsigned count,unsigned attr,unsigned color,int z,unsigned x=0) {
         v.write(io+0x4a4,attr|0x20c0);
         v.write(io+0x500,0);
         v.write(io+0x480,color);
         for (unsigned i=0; i<3*count; ++i) {
-            v.write(io+0x48c,0);
+            v.write(io+0x48c,x);
             v.write(io+0x48c,uint16_t(z));
         }
         v.write(io+0x504,0);
@@ -1410,13 +1420,20 @@ static void overlapping_dots(Video& v,bool closer) {
     // depth and blends only once. The final direct-texture dot changes
     // sampler state while those fragments are in flight. Its black
     // texel must darken that result only when it passes depth.
-    dots(closer ? 1 : 509,0x031f0000,red,0x200);
+    dots(skip_dot ? 508 : closer ? 1 : 509,0x031f0000,red,0x200);
     dots(1,0x070f0810,green,0);
     dots(1,0x070f0000,blue,-0x200);
+    if (skip_dot) {
+        // Entry 509 has just one DRAW. Its prefetched successor at
+        // X=256 misses, so the very next SETUP needs textured entry 511.
+        v.write(io+0x580,0xbfffa8f0);
+        dots(1,0x060f0000,green,-0x300,0x1000);
+        v.write(io+0x580,0xbf1fa800);
+    }
     v.write(io+0x4a8,7u<<26);
     dots(1,0x080f0000,blue,closer ? -0x300 : 0x100);
     for (int i=0; i<6000; ++i) v.step();
-    v.expect(io+0x604,closer ? 0x000c0004 : 0x06000200);
+    v.expect(io+0x604,closer && !skip_dot ? 0x000c0004 : 0x06000200);
     v.expect(io+0x60,9);
     v.write(io+0x540,0);
     while (v.clock%2130) v.step();
@@ -2600,8 +2617,8 @@ static void effects(Video& v) {
     // front of the left receiver, enclosing only the right receiver.
     // Reject the first render by alpha, then skip the first render or
     // the second mask on the bottom rows. Each must still split groups.
-    enum Skip { filtered, short_render, short_mask };
-    for (Skip skip : {filtered,short_render,short_mask}) {
+    enum Skip { filtered, short_render, short_mask, after_plain };
+    for (Skip skip : {filtered,short_render,short_mask,after_plain}) {
         scene();
         draw(0,1); // manual order for the following translucent list
         while (v.clock) v.step();
@@ -2609,17 +2626,24 @@ static void effects(Video& v) {
         v.write(io+0x340,skip==filtered ? 10 : 0);
         rect(0x091f0000,0x7fff,0,16,0,24,0x4000);
         rect(0x091f0000,0x7fff,16,32,0,24,0x2800);
-        int height = skip==short_render ? 12 : 24;
+        int height = skip==short_render || skip==after_plain ? 12 : 24;
         rect(0x00080030,0,16,0,0,24,0x5000,0x40);
+        if (skip==after_plain) {
+            // Both plain quads fail Z. On rows 12..23 the first can
+            // skip the second while drawing, but skipping the following
+            // off-row shadow renders would leak the first stencil.
+            rect(0x010f0000,red,0,32,0,24,0x6000);
+            rect(0x010f0000,red,0,32,0,12,0x6000);
+        }
         rect(0x07080030,0,16,0,0,height,0x5000);
         rect(0x07080030,0,0,16,0,height,0x2000);
         rect(0x000f0030,0,32,0,0,skip==short_mask ? 12 : 24,0x3000,0x40);
         rect(0x080f0030,0,32,0,0,24,0x3000);
         rect(0x080f0030,0,0,32,0,24,0x1000);
-        draw(8);
+        draw(skip==after_plain ? 10 : 8);
         v.frame("shadow group boundary",[=](unsigned x,unsigned y) {
             if (x>=32 || y>=24) return blue;
-            if (x<16) return skip==filtered || (skip==short_render && y>=12) ? 0x7fffu : 22u*0x421;
+            if (x<16) return skip==filtered || y>=unsigned(height) ? 0x7fffu : 22u*0x421;
             return skip==short_mask && y>=12 ? 0x7fffu : 15u*0x421;
         },26);
         v.expect(io+0x60,0x0c);
@@ -3101,6 +3125,7 @@ int main() try {
     obj_budget(v);
     box_test(v);
     for (bool closer : {false,true}) overlapping_dots(v,closer);
+    overlapping_dots(v,true,true);
     for (unsigned width : {2u,3u,4u}) narrow_spans(v,width);
     for (unsigned extra : {0u,1u}) steep_deadline(v,extra);
     for (unsigned width : {4u,8u,16u})

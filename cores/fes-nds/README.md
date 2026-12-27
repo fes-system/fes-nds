@@ -654,16 +654,17 @@ clearing the row, it can skip up to 255 leading triangles whose bounds
 miss that row. The first possible hit waits for cycle 257, when setup
 can sample the alpha test and texture controls as usual. If sorting is
 still busy when the row starts, the rasterizer checks again at 255.
-Later misses cost one enable each. Skipping leading misses brings
-visible faces forward. A register or VRAM write during the scanline
+Each later miss costs an enable unless the current span can hide it.
+Skipping misses brings visible faces forward. A register or VRAM write during the scanline
 can therefore affect a different face even if the whole row finishes
 on time. The timing of mid-row writes has not been verified on a DS.
 
 With Z buffering, format-zero modulation and decal faces fetch the
 next triangle during setup. The current span retains its end column,
-edge flags, wireframe bit and fragment tags. Even a one-sample span
-leaves the following sorted index ready if its successor misses this
-row. Two dots at the same X can issue two enables apart. The first
+edge flags, wireframe bit and fragment tags. Each draw enable can skip
+one prefetched triangle that misses the row, including on the last dot
+of a span. Shadow polygons and the final list entry always go through
+setup. Two dots at the same X can issue two enables apart. The first
 commits on the free edge after DRAW + 17, before the second reads the
 row at DRAW + 18.
 
@@ -697,6 +698,8 @@ texturing disabled, 506 leading misses and five full-width spans
 leave room for 221 columns. The plain Z
 path handles 505 leading misses, six full spans and 55 columns. The bench
 also puts a visible span first, so no misses can overlap the clear.
+That first span can hide 256 of the 505 misses. It leaves space for
+56 columns after the six full spans, with column 57 reaching the late flag.
 A list of 512 full-height two-column triangles with centered apexes
 finishes on cycle 1280 in the empty upper half and 1792 in the lower
 half. For 512 wedges with the apex at the upper left, three columns
