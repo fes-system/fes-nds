@@ -114,8 +114,21 @@ module nds_card_rtc #(parameter int HZ = 33513982) (
     wire reset_clock = single_write && reg_no == 0 && packet[0];
     wire write_calendar = write_byte && reg_no == 2 && byte_no == 6;
     wire write_time = write_calendar || (write_byte && reg_no == 6 && byte_no == 2);
-    wire [7:0] hour_in = {2'd0,staged[37:32]} +
-        (!status1[1] && staged[38] ? (staged[35:32] >= 8 ? 8'h18 : 8'h12) : 0);
+    // S-35190A table 12. Clear reserved bits before checking each counter.
+    // The highest valid BCD tens digit is implicit in the upper bound.
+    function automatic [7:0] checked_bcd(input [7:0] value, lo, hi);
+        checked_bcd = value < lo || value > hi || value[3:0] > 9 ? lo : value;
+    endfunction
+    wire [7:0] year_in = checked_bcd(staged[7:0],0,8'h99);
+    wire [7:0] month_in = checked_bcd(staged[15:8] & 8'h1f,1,8'h12);
+    wire [7:0] day_in = checked_bcd(staged[23:16] & 8'h3f,1,8'h31);
+    // Dates like April 31 advance to May 1. December cannot overflow here.
+    wire leap_in = year_in[1] == year_in[4] && !year_in[0];
+    wire short_month = day_in > month_length(month_in,leap_in);
+    wire [7:0] hour_in = checked_bcd({2'd0,staged[37:32]},0,status1[1] ? 8'h23 : 8'h11);
+    wire [7:0] hour_pm = hour_in + (hour_in[3:0] >= 8 ? 8'h18 : 8'h12);
+    // Invalid seconds carry on the first tick, including for both alarms.
+    wire last_second = second >= 8'h59 || second[3:0] > 9;
     always_ff @(posedge clk) begin
         if (reset || (ce && (write_time || reset_clock))) begin
             fraction <= 0;
@@ -135,17 +148,17 @@ module nds_card_rtc #(parameter int HZ = 33513982) (
                 {year,month,day,weekday,hour,minute,second} <= 56'h00010100000000;
             end else if (write_time) begin
                 if (write_calendar) begin
-                    year <= staged[7:0];
-                    month <= staged[15:8] & 8'h1f;
-                    day <= staged[23:16] & 8'h3f;
-                    weekday <= staged[31:24] & 8'h07;
+                    year <= year_in;
+                    month <= short_month ? inc(month_in) : month_in;
+                    day <= short_month ? 1 : day_in;
+                    weekday <= staged[26:24] == 7 ? 0 : {5'd0,staged[26:24]};
                 end
-                hour <= hour_in;
-                minute <= staged[47:40] & 8'h7f;
+                hour <= !status1[1] && staged[38] ? hour_pm : hour_in;
+                minute <= checked_bcd(staged[47:40] & 8'h7f,0,8'h59);
                 second <= packet & 8'h7f;
             end else if (tick) begin
-                second <= second == 8'h59 ? 0 : inc(second);
-                if (second == 8'h59) begin
+                second <= last_second ? 0 : inc(second);
+                if (last_second) begin
                     minute <= minute == 8'h59 ? 0 : inc(minute);
                     if (minute == 8'h59) begin
                         hour <= hour == 8'h23 ? 0 : inc(hour);
@@ -193,7 +206,7 @@ module nds_card_rtc #(parameter int HZ = 33513982) (
             held2 <= 0;
             was_low <= 0;
         end else if (ce) begin
-            minute_carry <= tick && !write_time && second == 8'h59;
+            minute_carry <= tick && !write_time && last_second;
             was_low <= pin_low;
             if (mode_write && packet[3:0] != mode) held1 <= 0;
             else if (alarm1_fire || (minute_carry && (mode == 2 || mode == 6 ||

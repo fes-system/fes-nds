@@ -208,8 +208,12 @@ The [RTC guest](diagnostic/clock9.S) sets a leap date over serial GPIO and
 rolls it back, checks PM encoding and tests the RCNT interrupt gate. ARM9
 checks the snapshots after IPC. The [card bench](sim/card.cpp) uses an
 accelerated clock to exercise rollovers, simultaneous alarms, output
-latches and frequency modes. The adjustment register retains its value.
-The model seeds a new calendar on each cold boot.
+latches and frequency modes. Serial calendar and time writes follow
+[S-35190A table 12](https://www.ablic.com/en/doc/datasheet/real_time_clock/S35190A_E.pdf#page=23).
+An invalid date such as April 31 becomes May 1. Invalid seconds carry
+into the next minute on the first tick and can trigger alarms.
+The adjustment register retains its value. The model seeds a new
+calendar on each cold boot.
 
 The [save test](diagnostic/save.md) checks two 128-byte page writes, readback
 and a second boot on an unchanged file. The [flash guest](diagnostic/save.md#flash-detection-and-recovery)

@@ -610,6 +610,42 @@ static void calendar(Bench& b) {
     b.rtc_expect(0xb6,{0});
 }
 
+static void invalid_calendar(Bench& b) {
+    b.reset();
+    b.cpu = 1;
+    b.rcnt(0x8144);
+    b.rtc_write(0x46,{0x44});
+    b.rtc_write(0x16,{0x80,0x80,0x80}); // both alarms at midnight on weekday 0
+    b.rtc_write(0x56,{0x80,0x80,0x80});
+    b.rtc_write(0x26,{0x24,0x02,0x28,6,0x23,0x59,0x60});
+    // The correction waits for the first tick. Snapshot just before it.
+    b.advance(TEST_RTC_HZ - 30*(1+TEST_RTC_HZ/200000));
+    check(!b.rtc_edges,"early alarm on invalid seconds");
+    b.rtc_expect(0xe6,{0x63,0x59,0x60});
+    b.rtc_expect(0xa6,{0x24,0x02,0x29,0,0,0,0});
+    check(b.rtc_edges == 1,"corrected carry missed shared alarm edge");
+    b.rtc_expect(0x86,{0x32});
+    b.rtc_expect(0x86,{2});
+
+    // Time-only writes also carry on an invalid BCD digit below 0x59.
+    b.rtc_write(0x66,{0x10,0x28,0x1a});
+    b.advance(TEST_RTC_HZ);
+    b.rtc_expect(0xe6,{0x10,0x29,0});
+    b.rtc_write(0x26,{0x2a,0x13,0x32,7,0x24,0x60,0x58});
+    b.rtc_expect(0xa6,{0,1,1,0,0,0,0x58});
+    b.advance(TEST_RTC_HZ);
+    b.rtc_expect(0xe6,{0,0,0x59});
+    b.rtc_write(0x26,{0xa1,0,0,4,0x1a,0x4b,0});
+    b.rtc_expect(0xa6,{0,1,1,4,0,0,0});
+    b.rtc_write(0x26,{0x23,2,0x29,3,0,0,0});
+    b.rtc_expect(0xa6,{0x23,3,1,3,0,0,0});
+    b.rtc_write(0x26,{0x24,2,0x29,3,0,0,0});
+    b.rtc_expect(0xa6,{0x24,2,0x29,3,0,0,0});
+    b.rtc_write(0x06,{0}); // 12-hour mode
+    b.rtc_write(0x66,{0x12,0x09,0x09});
+    b.rtc_expect(0xe6,{0,0x09,0x09});
+}
+
 static void alarms(Bench& b) {
     b.reset();
     b.cpu = 1;
@@ -728,6 +764,7 @@ int main() {
     flash_reads(bench);
     backup_types(bench);
     calendar(bench);
+    invalid_calendar(bench);
     alarms(bench);
     clock_output(bench);
     system_sleep(bench);
