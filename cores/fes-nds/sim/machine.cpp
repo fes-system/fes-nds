@@ -56,7 +56,7 @@ struct Machine {
     bool dirty = false, stalls = false;
     bool blowing = false;
     uint16_t noise = 0xace1;
-    unsigned local_dma_writes = 0;
+    unsigned local_dma_writes = 0, stream_ticks = 0;
     std::map<uint32_t, unsigned> misses;
     bool trace = false;
     std::map<uint32_t, unsigned> accesses[2];
@@ -113,6 +113,8 @@ struct Machine {
             dut.mem_ready = !stalls || ((ticks*37u % 19) > 4);
             dut.eval();
             const bool asleep = dut.sleeping;
+            if ((dut.thumb & 1) && uint32_t(dut.pc) >= 0x7ffc && uint32_t(dut.pc) < 0x8004)
+                ++stream_ticks;
             const bool enabled = dut.bus_ce;
             if (enabled != (!asleep && (i & 1))) throw std::runtime_error("unexpected bus clock");
             if (enabled) {
@@ -336,6 +338,10 @@ int main(int argc, char** argv) try {
         check(a == 0x39534150 && b == 0x37534150 && !m.first_fault && m.misses.empty(),
               "guest probe failure, see diagnostic/probe.md");
         check(m.local_dma_writes > 1, "ITCM execution stopped for main memory DMA");
+        // Probe runs four Thumb additions twice across the ITCM mirror.
+        // Each takes one local fetch and one execution tick.
+        std::cout << "ITCM Thumb stream ticks=" << m.stream_ticks << "\n";
+        check(m.stream_ticks == 16, "sequential ITCM fetch waited for a demand read");
         if (trace) check(m.main_writes >= m.local_dma_writes && m.written_pages.count() >= 2,
                          "missing main memory writes in trace");
         std::cout << "PASS ITCM, DTCM, HALT, WFI, DMA and both IRQ stacks, "

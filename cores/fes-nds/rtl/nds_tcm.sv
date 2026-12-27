@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Private ARM9 memories. Neither a shared-memory wait nor a DMA grant
-// blocks this port. Loads take one synchronous RAM cycle before ready.
+// blocks this port. Use idle execute ticks for sequential ITCM reads.
 module nds_tcm (
-    input logic clk, reset, ce, valid, fetch,
+    input logic clk, reset, ce, valid, fetch, thumb_low,
     input logic [31:0] addr, wdata,
     input logic [3:0] wstrb,
     input logic dtcm_enable, itcm_enable, dtcm_load, itcm_load,
@@ -23,11 +23,21 @@ module nds_tcm (
     // disjoint ranges of one port, after CP15 mapping and mirroring.
     // ARM946E-S TRM 2.3.12. ITCM has priority on overlap. In ITCM
     // load mode its reads miss, allowing data reads to reach DTCM.
-    wire [13:0] index = itcm ? {1'b0,addr[14:2]} : {2'b10,addr[13:2]};
-    logic pending;
+    logic [13:0] dest;
+    logic pending, fetched, prefetched;
+    // The enabled tick after an ITCM fetch normally executes the
+    // instruction. Use its free read port for the next physical word,
+    // or the same word for a Thumb instruction in the low half.
+    wire prefetch = fetched && !valid && !reset;
+    wire [12:0] next_word = dest[12:0] + {12'd0,!thumb_low};
+    wire [13:0] target = itcm ? {1'b0,addr[14:2]} : {2'b10,addr[13:2]};
+    wire [13:0] index = valid ? target : {1'b0,next_word};
+    // A redirect or a CP15 write may have changed the request. Only
+    // a live ITCM fetch of the sampled word can use the early result.
+    wire early = prefetched && fetch && dest[12:0] == addr[14:2];
     assign hit = !reset && valid && (dtcm || itcm);
-    assign ready = hit && (write || pending);
-    wire issue = ce && hit && !pending;
+    assign ready = hit && (write || pending || early);
+    wire issue = ce && (prefetch || (hit && (write || !(pending || early))));
 
     // Pack the upper two bits of each 16 KiB region at the same offset
     // into a single row. A 12288 x 2 memory occupied six M20Ks.
@@ -36,7 +46,6 @@ module nds_tcm (
     logic [29:0] body_q, forwarded;
     logic [5:0] tails_q, forwarded_tails;
     logic commit = 0;
-    logic [13:0] dest;
     logic [3:0] mask;
     logic [31:0] data, merged;
     logic collision, row_collision;
@@ -55,13 +64,22 @@ module nds_tcm (
     end
 
     always_ff @(posedge clk) begin
-        if (reset) pending <= 0;
-        else if (ce) pending <= hit && !ready;
+        if (reset) begin
+            pending <= 0;
+            fetched <= 0;
+            prefetched <= 0;
+        end else if (ce) begin
+            pending <= hit && !ready;
+            fetched <= fetch && ready && !write;
+            prefetched <= prefetch;
+        end
         if (issue) begin
             body_q <= body[index];
             tails_q <= tails[index[11:0]];
-            collision <= commit && index == dest;
-            row_collision <= commit && index[11:0] == dest[11:0];
+            // A prefetch follows a read. Only a demand access can
+            // immediately follow a store and need forwarding.
+            collision <= commit && valid && target == dest;
+            row_collision <= commit && valid && target[11:0] == dest[11:0];
             forwarded <= merged[29:0];
             forwarded_tails <= next_tails;
             dest <= index;
@@ -70,7 +88,7 @@ module nds_tcm (
         end
         // The CPU has already completed this store. Pausing, remapping
         // the region or resetting the guest must not cancel the write.
-        commit <= issue && write;
+        commit <= issue && valid && write;
         if (commit) begin
             body[dest] <= merged[29:0];
             tails[dest[11:0]] <= next_tails;

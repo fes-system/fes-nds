@@ -78,16 +78,25 @@ external bus. The guest probe verifies overlap during a main RAM fill.
 ARM7 images can span the shared and local WRAM boundary. The last 2 KiB
 of main RAM are reserved by the loader. No Slot-2 card is emulated.
 
+After an ITCM fetch, ARM9 normally executes for one enabled tick with
+no memory request. The private port uses that tick to read the next word.
+For a Thumb instruction in the low half it reads the same word again.
+The following fetch can complete in one tick if it still maps to the
+sampled ITCM word. A redirect to a different word takes the usual two
+ticks. Reset or an intervening data access discards the prediction.
+No speculative access reaches the shared bus.
+
 The low 30 bits occupy one 12,288-word memory. A second memory packs the
 upper two bits of each of the three 16 KiB regions into 4,096 six-bit rows.
-Each access samples both memories. A store completes on the first enabled
+Each physical read samples both memories. A store completes on the first enabled
 edge and commits a merged word on the next clock, even across a pause or
 guest reset. An access to the same word receives the forwarded result.
 An access to another region at the same offset also receives the whole
 updated six-bit row to preserve the other regions on consecutive writes.
 The [TCM bench](sim/tcm.cpp) checks these collisions, all pairs of byte
-masks, resets, stalls, load mode, fetch priority and remapping against
-a byte-addressed reference.
+masks, sequential ARM and Thumb fetches, self-modifying stores, resets,
+stalls, load mode, fetch priority and remapping against a byte-addressed
+reference.
 
 ## Lid and system sleep
 

@@ -93,6 +93,43 @@ local_return:
     cmp r0, #1
     bne fail9
 
+    @ Change instruction sets at the physical ITCM wrap. Run the same
+    @ stream again after patching its last add through the low alias.
+    mov r12, #8
+    str r12, [r4]
+    adr r0, stream_code
+    mov r3, #0x8000
+    sub r2, r3, #3                @ Thumb entry at 0x7ffc
+    sub r3, r3, #8
+    ldmia r0, {r0, r1, r7, r11}
+    stmia r3, {r0, r1, r7, r11}
+    mov r7, #0
+    mov r0, #0
+    adr r11, first_stream
+    bx r3
+stream_code:
+    bx r2
+    .thumb
+    adds r0, #1
+    adds r0, #2
+    adds r0, #4
+    adds r0, #8
+    bx r11
+    .align 2
+    .arm
+first_stream:
+    cmp r0, #15
+    bne fail9
+    mov r1, #0
+    mov r0, #16
+    strb r0, [r1, #2]             @ adds r0, #16 at 0x8002
+    mov r0, #0
+    adr r11, second_stream
+    bx r3
+second_stream:
+    cmp r0, #23
+    bne fail9
+
     mov r12, #2
     str r12, [r4]
     mov r0, #0x8000

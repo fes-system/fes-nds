@@ -40,7 +40,7 @@ struct Bus {
     void reset() {
         d.reset = 1;
         d.itcm_load = d.dtcm_load = d.lock_next = 0;
-        d.ce = d.valid = d.fetch9 = d.cpu_ce = d.wstrb = d.mem_ready = 0;
+        d.ce = d.valid = d.fetch9 = d.thumb_low9 = d.cpu_ce = d.wstrb = d.mem_ready = 0;
         d.addr = d.wdata = d.mem_rdata = 0;
         d.itcm_enable = d.dtcm_enable = d.cp15_dtcm = d.cp15_itcm = 0;
         d.save_kind = 0;
@@ -230,6 +230,7 @@ static void maps(Bus& b) {
     b.d.itcm_load = 0;
     check(b.access(arm9, main_ram + 0x4200, 0, 0, true) == 0x1357, "ITCM load missed target");
     b.d.cp15_itcm = 0x20;
+    b.access(arm9, 0x8044, 0x8acde123, 15);
     b.setup(arm9, 0, main_ram + 0x200, main_ram + 0x204);
     b.access(arm9, dma(0) + 8, enable | words | 1, 15);
     check(b.d.hold_cpu, "DMA grant missing");
@@ -239,6 +240,9 @@ static void maps(Bus& b) {
     check(!b.step(fetch, {}, false, false), "TCM advanced with ce low");
     check(b.step(fetch, {}, false) == 1 && uint32_t(b.result) == 0xabcdef,
           "DMA wait blocked local execution");
+    b.step({}, {}, false); // Execute while DMA still holds the external grant.
+    check(b.step({0x8044, 0, 0, true}, {}, false) == 1 && uint32_t(b.result) == 0x8acde123,
+          "DMA wait blocked sequential ITCM fetch");
     check(b.step({main_ram+0x204, 0x88aa, 15}, {}, false) == 1, "concurrent DTCM store");
     b.step({}, {}, false); // Return to the external port while DMA still waits.
     b.drain();

@@ -21,6 +21,13 @@ fill at `0x02012000` and increments a private DTCM counter to 32. The
 runner counts accepted writes to that range while the ARM9 PC is in the
 loop. It requires multiple overlapping writes even with memory stalls.
 
+ARM9 then switches from ARM to Thumb at the end of physical ITCM.
+Four additions span the mirror boundary at 0x8000. The first call
+returns 15. A byte write at 0x0002 changes the last immediate from
+8 to 16. The second call must return 23. The simulator checks that
+the eight additions together spend 16 enabled ticks in this core,
+including fetch and execution.
+
 Both programs enable timer 0 and VBlank interrupts. ARM7 enters HALT and
 ARM9 waits through CP15. The first instruction after waking requires the
 timer interrupt handler to have run. Each handler checks its banked SP,
@@ -66,3 +73,4 @@ entry state or found no enabled pending source.
 | 5 | IPC response and LCDC readback | |
 | 6 | VBlank and return state | |
 | 7 | LCDC fetch, swap and Thumb IRQ return | |
+| 8 | Thumb stream across the ITCM mirror and code patch | |

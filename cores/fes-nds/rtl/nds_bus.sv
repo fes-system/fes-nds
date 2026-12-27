@@ -24,7 +24,7 @@ module nds_bus (
     output logic [1:0] ready, irq, unmapped, hold_cpu,
     output logic [1:0][31:0] rdata, transaction_addr,
     output logic [1:0] transaction_valid, transaction_write,
-    input logic fetch9,
+    input logic fetch9, thumb_low9,
     input logic dtcm_enable, itcm_enable, dtcm_load, itcm_load,
     input logic [31:0] cp15_dtcm, cp15_itcm,
     output logic mem_valid,
@@ -77,7 +77,7 @@ module nds_bus (
     wire arm9_ce = cpu_ce && !sleeping;
     logic lid_wake;
     nds_tcm tcm (
-        .clk, .reset, .ce(arm9_ce), .valid(valid[0]), .fetch(fetch9),
+        .clk, .reset, .ce(arm9_ce), .valid(valid[0]), .fetch(fetch9), .thumb_low(thumb_low9),
         .addr(addr[0]), .wdata(wdata[0]), .wstrb(wstrb[0]),
         .dtcm_enable, .itcm_enable, .dtcm_load, .itcm_load, .cp15_dtcm, .cp15_itcm,
         .hit(local9), .ready(local_ready), .rdata(local_data)

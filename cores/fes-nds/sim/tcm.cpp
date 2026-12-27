@@ -46,8 +46,8 @@ struct Test {
         d.eval();
     }
 
-    // No implicit idle edges. A store completes on the first enabled edge,
-    // a load on the second. Stall either edge independently.
+    // Ordinary store or unprefetched read. No implicit idle edges.
+    // Stall either enabled edge independently.
     void access(Bank bank, uint32_t addr, unsigned lanes=0, bool fetch=false,
                 unsigned before=0, unsigned after=0) {
         d.valid = 1;
@@ -71,12 +71,68 @@ struct Test {
         d.reset = 0;
     }
 
+    void execute(bool thumb_low=false) {
+        d.valid = d.fetch = 0;
+        d.wstrb = 15; // Idle payload must never write the predicted word.
+        d.thumb_low = thumb_low;
+        edge(Miss,false,false);
+        edge(Miss,true,false);
+        d.thumb_low = 0;
+    }
+
+    void sequential(uint32_t addr, unsigned stalls=0) {
+        d.valid = d.fetch = 1;
+        d.addr = addr;
+        d.wstrb = 0;
+        for (unsigned i=0; i<stalls; ++i) edge(Code,false,true);
+        edge(Code,true,true);
+    }
+
+    void stream() {
+        // Enter through a high mirror. Thumb's second half has the
+        // same aligned address, then the physical ITCM word wraps.
+        access(Code,0x01ff7ff8,0,true);
+        execute();
+        sequential(0x01ff7ffc);
+        execute(true);
+        sequential(0x01ff7ffc,3);
+        execute();
+        sequential(0x01ff8000);
+        execute();
+        access(Code,0x01ff8008,0,true); // wrong target must wait
+        d.valid = d.fetch = 0;
+        edge(Miss,false,false); // a disabled clock alone cannot prefetch
+        access(Code,0x01ff800c,0,true);
+
+        // Stores replace an early result, even through a different alias
+        // and with a read on the very next clock before the store commits.
+        for (unsigned lanes=1; lanes<=15; ++lanes) {
+            access(Code,base,0,true);
+            execute();
+            access(Code,base+itcm+4,lanes);
+            access(Code,base+4,0,true);
+        }
+        execute();
+        d.itcm_load = 1;
+        access(Data,base+8); // overlapping data port, different physical bank
+        d.itcm_load = 0;
+        access(Code,base,0,true);
+        execute();
+        d.cp15_itcm = 0x20;
+        access(Miss,base+4,0,true); // old prediction outside new aperture
+        d.cp15_itcm = 0x22;
+        access(Code,base+4,0,true);
+        execute();
+        reset(false);
+        access(Code,base+8,0,true);
+    }
+
     void run() {
         d.dtcm_enable = d.itcm_enable = 1;
         d.dtcm_load = d.itcm_load = 0;
         d.cp15_dtcm = base | 0x0a;
         d.cp15_itcm = 0x0c;
-        d.valid = d.fetch = d.wstrb = 0;
+        d.valid = d.fetch = d.wstrb = d.thumb_low = 0;
         d.addr = d.wdata = 0;
         reset(false);
         // No assumptions about power-on storage. Seed all physical bytes.
@@ -165,6 +221,7 @@ struct Test {
         access(Code,base+0x20000);
         access(Code,0x03fffffc,0,true);
         access(Miss,0x04000000);
+        stream();
 
         // Move the data aperture without disturbing its contents. Alternate
         // banks, including identical physical offsets with unrelated data.
@@ -188,7 +245,8 @@ struct Test {
         for (unsigned i=0; i<dtcm; i+=4) access(Data,moved+i);
         d.itcm_enable = 1;
         for (unsigned i=0; i<itcm; i+=4) access(Code,i,0,true);
-        std::printf("PASS TCM, %u cycles, masks, mirrors, load modes, stalls and reset\n",cycles);
+        std::printf("PASS TCM, %u cycles, sequential fetches, masks, mirrors, "
+                    "load modes, stalls and reset\n",cycles);
     }
 };
 } // namespace
