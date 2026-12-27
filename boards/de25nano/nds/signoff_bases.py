@@ -105,6 +105,9 @@ BASES = (
     _tension('nds-loader-fault-1', _LOADER +
              re.escape('i1562~1_BLOCK_INPUT_MUX_PASSTHROUGH_X94_Y26_N0_I60_dff')),
     _tension('nds-stop-c4', _SESSION + re.escape('port|stopping~C4_') + _SITE),
+    # The C8 copy is clocked by the system PLL. Its four loads
+    # feed the host write control, STOP and backing reset logic.
+    _tension('nds-stop-c8', _SESSION + re.escape('port|stopping~C8_X94_Y23_N0_I0_dff')),
     _tension('nds-stop', _SESSION + re.escape('port|stopping~') + _BLOCK_INPUT),
     _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-5]|2[0-6])\]~|LessThan_0~(?:[1-6]|[13]xsyn)_)' +
              _BLOCK_INPUT),
