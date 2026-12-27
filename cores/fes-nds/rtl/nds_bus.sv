@@ -75,7 +75,7 @@ module nds_bus (
     assign bus_ce = ce && !sleeping;
     wire sleep_tick = ce && sleeping;
     wire arm9_ce = cpu_ce && !sleeping;
-    logic lid_wake;
+    logic resume_request;
     nds_tcm tcm (
         .clk, .reset, .ce(arm9_ce), .valid(valid[0]), .fetch(fetch9), .thumb_low(thumb_low9),
         .addr(addr[0]), .wdata(wdata[0]), .wstrb(wstrb[0]),
@@ -125,21 +125,21 @@ module nds_bus (
         .swap_read, .display_req, .display_first, .line_start, .vram9_data, .vram9_reply,
         .firmware_present, .firmware_data, .firmware_addr,
         .clk, .reset, .ce(bus_ce), .sleep_tick, .valid(io_sel), .addr(a), .wdata(d), .wstrb(lanes),
-        .rdata(io_data), .hit(io_hit), .stall(io_stall), .irq, .wake(unused_wake), .lid_wake, .amplifier, .power_off,
+        .rdata(io_data), .hit(io_hit), .stall(io_stall), .irq, .wake(unused_wake), .resume_request, .amplifier, .power_off,
         .external_events(events), .wramcnt, .gx_request, .vblank_start(vblank), .hblank_start(hblank),
         .mic_sample, .keys, .pen_down, .lid_closed, .touch_x, .touch_y,
         .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb
     );
 
     // ARM7 HALTCNT. Halt waits for any enabled interrupt. In system
-    // sleep only an enabled lid-open request wakes this model.
+    // sleep, only enabled hinge, keypad and RTC events can wake ARM7.
     wire haltcnt = io_sel[1] && a[1] == 32'h04000300 && lanes[1][1];
     always_ff @(posedge clk) begin
         if (reset) begin
             halt7 <= 0;
             lid_sleep <= 0;
         end else if (ce) begin
-            if (lid_wake) lid_sleep <= 0;
+            if (resume_request) lid_sleep <= 0;
             else if (haltcnt && d[1][15:14] == 3) lid_sleep <= 1;
             if (unused_wake[1]) halt7 <= 0;
             else if (bus_ce && haltcnt && d[1][15:14] == 2) halt7 <= 1;

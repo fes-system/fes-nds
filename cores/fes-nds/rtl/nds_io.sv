@@ -7,7 +7,7 @@ module nds_io (
     input logic [7:0] firmware_data,
     output logic [17:0] firmware_addr,
     input  logic clk, reset, ce, sleep_tick,
-    output logic lid_wake, power_off,
+    output logic resume_request, power_off,
     output logic [1:0] amplifier,
     input  logic [1:0] valid, swap_read,
     input  logic [1:0][31:0] addr, wdata,
@@ -59,7 +59,7 @@ module nds_io (
 
     nds_aux aux (
         .firmware_present, .firmware_data, .firmware_addr,
-        .clk, .reset, .ce, .valid(request), .addr, .wdata, .wstrb,
+        .clk, .reset, .ce, .sleep_tick, .valid(request), .addr, .wdata, .wstrb,
         .keys, .pen_down, .pen_irq_n, .touch_x, .touch_y, .mic_sample,
         .backlight, .amplifier, .power_off, .hit(aux_hit), .rdata(aux_data), .events(aux_events)
     );
@@ -147,9 +147,11 @@ module nds_io (
         // Both interrupt controllers latch events even while delivery is
         // masked. A new event wins over simultaneous acknowledgement.
         // Include an edge coincident with the sleep write. IME only
-        // controls IRQ delivery, not the enabled lid wake request.
-        if (i == 1) begin : g_lid
-            assign lid_wake = enable[22] && (pending[22] || unfold);
+        // controls IRQ delivery. The RTC event is already gated by RCNT.
+        if (i == 1) begin : g_sleep
+            assign resume_request = (enable[22] && (pending[22] || unfold)) ||
+                              (enable[12] && (pending[12] || aux_events[i][12])) ||
+                              (enable[7] && (pending[7] || external_events[i][7]));
         end
         assign wake[i] = |(pending & enable);
         assign irq[i] = master && wake[i];
@@ -163,8 +165,9 @@ module nds_io (
                 if (request[i] && a == IE) enable <= (enable & ~mask) | (wdata[i] & mask);
                 pending <= (pending & ~acknowledge) | raised;
             end else if (sleep_tick && i == 1) begin
-                // The RTC and hinge continue, all bus writes are frozen.
+                // Only asynchronous wake sources continue. Bus writes are frozen.
                 if (unfold) pending[22] <= 1;
+                if (aux_events[i][12]) pending[12] <= 1;
                 if (external_events[i][7]) pending[7] <= 1;
             end
         end

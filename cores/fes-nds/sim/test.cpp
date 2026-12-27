@@ -71,20 +71,77 @@ static void inputs(Bench& b) {
     check(!b.step({}, {FLAGS})[1], "held-open lid");
 
     b.dut.lid_closed = 1;
-    b.step({}, {IE, 0x400080, 5});
+    b.step({}, {IE, 0x400000, 5});
     b.dut.sleep_tick = 1;
     b.dut.external_events = (uint64_t(0x88) << 32) | 8;
     b.step({}, {}, false);
-    check(!b.dut.lid_wake, "RTC is not a lid wake");
+    check(!b.dut.resume_request, "masked RTC woke system");
     b.dut.external_events = 0;
     b.dut.lid_closed = 0;
     b.step({}, {}, false);
-    check(b.dut.lid_wake && !b.dut.irq, "lid wake with IME clear");
+    check(b.dut.resume_request && !b.dut.irq, "lid wake with IME clear");
     b.dut.sleep_tick = 0;
     check(b.step({FLAGS}, {FLAGS}) == std::array<uint32_t, 2>{0,0x400080},
-          "only ARM7 RTC and lid events latch during sleep");
+          "ARM7 RTC and lid events latch during sleep");
     b.step({}, {FLAGS, 0x400080, 5});
-    check(!b.dut.lid_wake, "lid wake after acknowledgement");
+    check(!b.dut.resume_request, "lid wake after acknowledgement");
+}
+
+static void sleep_keypad(Bench& b) {
+    constexpr uint32_t keys = 0x04000130, keypad = 1u << 12;
+    b.reset();
+    b.dut.lid_closed = 1;
+    b.step({keys, 0x40010000, 12}, {keys, 0xc0030000, 12}); // A vs A and B
+    b.step({IE, keypad, 2}, {IE, keypad, 2});
+    b.dut.keys = 0xc01;
+    b.dut.pen_down = 1;
+    b.dut.sleep_tick = 1;
+    b.step({}, {keys, 0x40010000, 12}, false);
+    check(!b.dut.resume_request && !b.dut.wake, "touch, XY, partial chord or frozen KEYCNT");
+    b.dut.keys = 3;
+    b.dut.sleep_tick = 0;
+    b.step({}, {}, false);
+    check(!b.dut.resume_request && !b.dut.wake, "keypad changed during host pause");
+    b.dut.sleep_tick = 1;
+    b.dut.eval();
+    check(b.dut.resume_request, "ARM7 keypad did not wake on matching edge");
+    b.step({}, {}, false);
+    check(b.dut.resume_request && !b.dut.irq && b.dut.wake == 2, "keypad wake with IME clear");
+    b.dut.sleep_tick = 0;
+    check(b.step({FLAGS}, {FLAGS}) == std::array<uint32_t,2>{0,keypad}, "sleep keypad IF");
+    b.step({}, {FLAGS, keypad, 2});
+    check(!b.dut.resume_request, "held chord repeated after acknowledgement");
+
+    // Rearm on release while asleep. IF still latches with IE masked.
+    b.step({}, {IE, 0, 2});
+    b.dut.sleep_tick = 1;
+    b.dut.keys = 0;
+    b.step({}, {}, false);
+    b.dut.keys = 3;
+    b.step({}, {}, false);
+    check(!b.dut.resume_request, "masked keypad woke system");
+    b.dut.sleep_tick = 0;
+    check(b.step({}, {FLAGS})[1] == keypad, "masked keypad did not rearm");
+}
+
+static void sleep_rtc(Bench& b) {
+    b.reset();
+    b.dut.lid_closed = 1;
+    b.step({}, {IE, 0x88, 1});
+    b.dut.sleep_tick = 1;
+    b.dut.external_events = uint64_t(8) << 32;
+    b.step({}, {}, false);
+    check(!b.dut.resume_request, "timer woke system");
+    b.dut.external_events = uint64_t(0x80) << 32;
+    b.dut.eval();
+    check(b.dut.resume_request, "ARM7 RTC did not wake on interrupt edge");
+    b.step({}, {}, false);
+    b.dut.external_events = 0;
+    b.dut.sleep_tick = 0;
+    check(b.step({}, {FLAGS})[1] == 0x80 && b.dut.resume_request && !b.dut.irq,
+          "pending RTC wake with IME clear");
+    b.step({}, {FLAGS, 0x80, 1});
+    check(!b.dut.resume_request, "RTC wake after acknowledgement");
 }
 
 static void pen_irq(Bench& b) {
@@ -206,6 +263,8 @@ int main() try {
     random_fifo(b);
     std::cout << "PASS IPC, IRQ and 10000 dual-port FIFO trials\n";
     inputs(b);
+    sleep_keypad(b);
+    sleep_rtc(b);
     pen_irq(b);
     raster(b);
     video(b);

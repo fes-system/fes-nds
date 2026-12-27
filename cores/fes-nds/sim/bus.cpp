@@ -649,6 +649,68 @@ static void sleep_mode(Bus& b) {
     check(!b.d.sleeping && !b.access(arm7, flags), "sleep reset without enable");
 }
 
+static void key_sleep(Bus& b) {
+    constexpr uint32_t key = 1u << 12, haltcnt = 0x04000300;
+    b.reset();
+    b.d.lid_closed = 1;
+    b.access(arm7, ie, key, 2);
+    b.access(arm7, 0x04000130, 0xc0030000, 12);
+    b.access(arm7, haltcnt, 0xc000, 2);
+    b.d.pen_down = 1;
+    b.d.keys = 0xc01;
+    b.step();
+    check(b.d.sleeping, "partial chord woke bus");
+    b.d.keys = 3;
+    b.step({}, {}, true, false);
+    check(b.d.sleeping, "paused key woke bus");
+    b.step();
+    check(!b.d.sleeping && !b.d.irq && b.access(arm7, flags) == key, "key wake via bus");
+    b.access(arm7, flags, key, 2);
+    b.access(arm7, haltcnt, 0xc000, 2);
+    b.step();
+    check(b.d.sleeping, "held chord repeated after W1C");
+    b.d.keys = 1;
+    b.step();
+    b.d.keys = 3;
+    b.step();
+    check(!b.d.sleeping && b.access(arm7, flags) == key, "rearmed chord");
+    b.d.keys = 0;
+    b.access(arm7, flags, key, 2);
+    b.d.keys = 3;
+    b.access(arm7, haltcnt, 0xc000, 2);
+    check(!b.d.sleeping && b.access(arm7, flags)==key, "key wake on sleep entry");
+}
+
+static void rtc_sleep(Bus& b) {
+    for (unsigned rcnt : {0x8044,0x8144}) {
+        b.reset();
+        b.d.lid_closed = 1;
+        b.access(arm7, 0x04000134, rcnt, 3);
+        auto pin = [&](unsigned value) {
+            b.access(arm7, 0x04000138, value, 3);
+            b.until(b.cycle + 167);
+        };
+        pin(0x72);
+        pin(0x76);
+        // Status 2 mode 8 routes the 32.768 kHz signal to /INT.
+        for (unsigned value : {0x46,8})
+            for (int i=0; i<8; ++i) {
+                pin(0x74 | ((value>>i)&1));
+                pin(0x76 | ((value>>i)&1));
+            }
+        pin(0x72);
+        // Clear setup edges between two RTC transitions, then sleep.
+        b.until(8000);
+        b.access(arm7, ie, 128, 1);
+        b.access(arm7, flags, 128, 1);
+        b.access(arm7, 0x04000300, 0xc000, 2);
+        check(b.d.sleeping, "RTC early wake");
+        for (int n=0; n<2048 && b.d.sleeping; ++n) b.step();
+        if (rcnt & 256) check(!b.d.sleeping && !b.d.irq && b.access(arm7, flags)==128, "RTC wake");
+        else check(b.d.sleeping, "RTC woke without RCNT");
+    }
+}
+
 static void power_management(Bus& b) {
     constexpr uint32_t spi=0x040001c0, power=0x04000304, bias=0x04000504;
     auto byte = [&](unsigned control, unsigned value) {
@@ -776,6 +838,8 @@ int main() {
         replies(b);
         halt(b);
         sleep_mode(b);
+        key_sleep(b);
+        rtc_sleep(b);
         power_management(b);
         std::puts("PASS: DS mappings, waits, TCM, BIOS, two DMA controllers, priority, repeat, display FIFO, Wi-Fi, HALT and system sleep");
     } catch (const std::exception& e) {

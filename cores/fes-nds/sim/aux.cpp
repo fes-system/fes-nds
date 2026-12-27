@@ -36,6 +36,7 @@ struct Bench {
     }
     void reset() {
         d.firmware_present = d.firmware_data = 0;
+        d.sleep_tick = 0;
         d.reset = 1;
         d.keys = d.touch_x = d.touch_y = d.pen_down = 0;
         d.mic_sample = 0;

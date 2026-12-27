@@ -111,10 +111,13 @@ reference.
 Closing the lid sets EXTKEYIN bit 7. Software enters sleep by writing
 `C0h` to [ARM7 HALTCNT](https://mgba-emu.github.io/gbatek/#4000301h---nds7---haltcnt---low-power-mode-control-rw).
 The model freezes both CPUs, DMA, timers and the LCD and mutes audio.
-The RTC keeps time. Only an enabled lid-open interrupt (IE bit 22)
-wakes this implementation. IF latches the event even with IME clear.
-The separate `80h` HALT command waits on ARM7 alone. The behavior of
-ARM9 and additional wake sources still need hardware comparison.
+The RTC keeps time. ARM7 wakes the system on an enabled lid-open
+interrupt (IE bit 22), [KEYCNT match](https://mgba-emu.github.io/gbatek/#1014110ah---cfg11_twlmode_hid_irq-r)
+(bit 12) or [RTC interrupt](https://mgba-emu.github.io/gbatek/#ds-real-time-clock-rtc)
+(bit 7, routed through RCNT). X, Y and the touch pen do not count as
+KEYCNT inputs. IF records these events even with IE masked. IME gates
+IRQ delivery only. The separate `80h` HALT command waits on ARM7 alone.
+Wake timing and ARM9 behavior still need hardware comparison.
 
 [ARM7](diagnostic/lid7.S) waits for the lid to close and sleeps on
 visible line 24. [ARM9](diagnostic/lid9.S) maintains a heartbeat in
@@ -162,7 +165,7 @@ applies.
 | Block | Implemented behaviour | Open work |
 | --- | --- | --- |
 | [IPC](rtl/nds_ipc.sv) | IPCSYNC, two 16-word queues, disabled peeks, last-word reads, flush, sticky errors and FIFO interrupt edges | No same-cycle forwarding between queues. |
-| [Interrupts](rtl/nds_io.sv) | Per-CPU IME, IE, write-one-to-clear IF, ARM7 HALT, system sleep, lid wake, active-low keys and RCNT latches | Other wake sources and external link ports. |
+| [Interrupts](rtl/nds_io.sv) | Per-CPU IME, IE, write-one-to-clear IF, ARM7 HALT, system sleep, lid, keypad and RTC wake, active-low keys and RCNT latches | Wake timing, other wake sources and external link ports. |
 | [Timers and arithmetic](rtl/nds_aux.sv) | Four timers per CPU, prescalers, cascade, keypad IRQ, signed division and integer square root | Hardware timing comparisons, including reload races. |
 | [SPI](rtl/nds_aux_spi.sv) | Touch ADC, TSC2046 PENIRQ at SPI byte boundaries, signed microphone input, gain, power registers and reads from a supplied flash or built-in synthetic profile | Analog behaviour, variable pressure, firmware writes. |
 | [DMA](rtl/nds_dma.sv) | Four channels per CPU, priority, fill, halfword and word transfers, repeat, reload, immediate, blanking, visible line start, display FIFO, card, Wi-Fi IRQ and geometry triggers | Hardware burst scheduling. Geometry requests are checked between words. |
