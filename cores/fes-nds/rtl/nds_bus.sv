@@ -59,7 +59,7 @@ module nds_bus (
     logic [31:0] audio_payload;
     wire audio_ram = audio_mapped && !(audio_ro && |audio_strobe);
     logic [22:0] audio_offset;
-    logic [31:0] audio_data, audio_addr;
+    logic [31:0] audio_data, audio_addr, audio_read;
     logic [22:0] saved_addr;
 
     logic [1:0][31:0] response;
@@ -85,9 +85,14 @@ module nds_bus (
         .hit(card_hit), .dma_req(card_dma), .rdata(card_data), .events(card_events)
     );
 
+    // ARM7 and its DMA present the next address before the intervening
+    // master edge. Sound registers change only on bus enables. Sample
+    // the channel mux here, leaving RAM and live input reads untouched.
+    always_ff @(posedge clk)
+        if (!ce) audio_data <= audio_read;
     nds_audio sound (
         .clk, .reset, .ce, .valid(io_sel[1]), .addr(a[1]), .wdata(d[1]), .wstrb(lanes[1]),
-        .hit(audio_hit), .rdata(audio_data), .mem_valid(audio_req), .mem_addr(audio_addr),
+        .hit(audio_hit), .rdata(audio_read), .mem_valid(audio_req), .mem_addr(audio_addr),
         .mem_wstrb(audio_strobe), .mem_wdata(audio_payload),
         .mem_ready(!audio_ram || (grant == 2 && mem_ready)),
         .mem_rdata(audio_mapped ? mem_rdata : 0), .sample_valid, .left, .right

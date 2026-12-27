@@ -150,7 +150,9 @@ module nds_io (
             end
         end
 
-        assign stall[i] = video_req[i] && (chosen != i || (video_hit && !video_ready));
+        // Video only deasserts ready for a memory read or a full GX
+        // command port. Both always hit for an aligned video request.
+        assign stall[i] = video_req[i] && (chosen != i || !video_ready);
         always_comb begin
             hit[i] = request[i];
             rdata[i] = 0;
@@ -177,8 +179,9 @@ module nds_io (
                 IE: rdata[i] = enable;
                 FLAGS: rdata[i] = pending;
                 default: begin
-                    // Both ARM7 video address ranges are fully decoded.
-                    hit[i] = aux_hit[i] || (chosen == i && (i == 1 ? video_req[i] : video_hit));
+                    // Both ARM7 video ranges always hit. Arbitration gates
+                    // acceptance via stall, independently of the read mux.
+                    hit[i] = aux_hit[i] || (i == 1 ? video_req[i] : !chosen && video_hit);
                     rdata[i] = aux_hit[i] ? aux_data[i] : video_data[i];
                     if (i == 0 && a == 32'h04000244) rdata[i][31:24] = {6'd0, wramcnt};
                     if (i == 1 && a == 32'h04000240) rdata[i][15:8] = {6'd0, wramcnt};
