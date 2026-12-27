@@ -29,7 +29,8 @@ module nds_video_raster (
     output logic [20:0] scanout,
     output logic [3:0] mark
 );
-    localparam logic [2:0] IDLE=0, FETCH=1, SETUP=2, DRAW=3, DRAIN=4;
+    localparam logic [2:0] IDLE=0, FETCH=1, SETUP=2, DRAW=3, DRAIN=4,
+                           SCAN=5, WAIT_LIST=6;
     logic [2:0] state;
     logic [4:0] drain;
     wire [8:0] target = line >= 261 ? line - 9'd261 : line + 9'd2;
@@ -145,9 +146,12 @@ module nds_video_raster (
     // missing this row can load its successor directly on SETUP, and
     // look up the index after that.
     logic [8:0] position;
-    wire skip = state == SETUP && !intersects;
+    // While clearing, walk only the leading geometric misses. Hold the
+    // first possible hit so alpha, texture and stencil state are still
+    // sampled at SETUP, never during the rear-plane reads.
+    wire skip = (state == SCAN && !in_row) || (state == SETUP && !intersects);
     assign list_read = state == FETCH || skip;
-    assign list_index = line_cycle <= 255 ? 9'd0 :
+    assign list_index = state == IDLE || state == WAIT_LIST ? 9'd0 :
                         skip ? position + 9'd2 : position + 9'd1;
     wire last = {1'b0,position}+10'd1 == list_length;
     wire span_end = next_x >= {1'b0,x_max} || |past_edge;
@@ -162,13 +166,21 @@ module nds_video_raster (
             state <= IDLE;
             position <= 0;
         end else if (ce) begin
-            if (line_cycle == 255 && target < 192 && list_length != 0) begin
+            if (line_cycle == 0 && target < 192) begin
                 position <= 0;
-                state <= FETCH;
+                state <= list_length != 0 ? FETCH : WAIT_LIST;
             end else if (line_cycle >= 2104)
                 state <= IDLE;
             else case (state)
-                FETCH: state <= SETUP;
+                // A list still being sorted can start on the original
+                // schedule. Otherwise FETCH at 1 and scan at 2..256.
+                WAIT_LIST: if (line_cycle == 255) state <= list_length != 0 ? FETCH : IDLE;
+                FETCH: state <= line_cycle == 1 ? SCAN : SETUP;
+                SCAN: begin
+                    if (!in_row) position <= position + 1'b1;
+                    if (!in_row && last) state <= IDLE;
+                    else if (line_cycle == 256) state <= SETUP;
+                end
                 SETUP: begin
                     if (intersects) begin
                         state <= DRAW;

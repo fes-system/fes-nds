@@ -784,22 +784,29 @@ static void raster_budget(Video& v) {
         v.expect(io+0x60,width==197 ? 0 : 0x1000);
     }
 
-    // Both full lists reach DRAW 2104 exactly, then exceed it by one.
-    // Sampler path: 507 misses + 4*(2+256+17) + 2 + 240 = 1849.
-    // Plain Z path: 506 misses + 5*(2+256) + 2 + 51 = 1849.
-    for (unsigned misses : {507u,506u}) for (unsigned extra : {0u,1u}) {
-        unsigned limit = misses==507 ? 240 : 51;
+    // Reach DRAW 2104 exactly, then exceed it by one. With all misses
+    // first, 255 fit during clear. A visible first span blocks that scan.
+    // Sampler: (506-255) + 5*(2+256+17) + 2 + 221 = 1849.
+    // Plain Z: (505-255) + 6*(2+256) + 2 + 49 = 1849.
+    struct Budget { bool sampler, leading; unsigned misses, limit; };
+    for (auto budget : {
+             Budget{true,true,506,221}, Budget{false,true,505,49},
+             Budget{true,false,507,240}, Budget{false,false,506,51}})
+    for (unsigned extra : {0u,1u}) {
         v.reset();
         v.write(power,0x820f);
         v.write(io,0x10108);
         v.write(pal,blue);
         v.write(io+0x354,0x7fff);
         v.write(io+0x4a4,0x1f00c0);
-        v.write(io+0x4a8,misses==507 ? 7u<<26 : 0);
+        v.write(io+0x4a8,budget.sampler ? 7u<<26 : 0);
         v.write(io+0x500,0);
         for (unsigned i=0; i<512; ++i) {
-            // The smaller Y maximum puts the missed triangles first.
-            v.write(io+0x580,i<misses ? 0x02070100 : 0xbf000000 | ((i==511 ? limit+extra-1 : 255)<<16));
+            // At maximum Y=191 the top-aligned span sorts before the
+            // misses. All other spans have maximum Y=192.
+            if (!budget.leading && !i) v.write(io+0x580,0xbfff0100);
+            else if (i<budget.misses+!budget.leading) v.write(io+0x580,0x02070100);
+            else v.write(io+0x580,0xbf000000 | ((i==511 ? budget.limit+extra-1 : 255)<<16));
             v.write(io+0x480,i==511 ? green : red);
             for (auto xy : {0x1000f000u,0x10001000u,0xf0000000u}) {
                 v.write(io+0x48c,xy);
@@ -814,7 +821,7 @@ static void raster_budget(Video& v) {
         v.clock=191*2130;
         while (v.clock<261*2130) v.step();
         v.frame("full-list raster deadline",[&](unsigned x,unsigned) {
-            return x<limit ? green : red;
+            return x<budget.limit ? green : red;
         },1);
         v.expect(io+0x60,extra ? 0x1000 : 0);
     }

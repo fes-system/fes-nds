@@ -479,8 +479,17 @@ The [rasterizer](rtl/nds_video_raster.sv) evaluates the three edge functions
 at the center of each sample. It advances eight columns when an increasing
 edge is still negative eight columns ahead. It ends the span when a failed
 edge cannot recover. All three interpolation weights use the same new X.
-The next sorted index is ready during setup. Skipping a triangle that
-misses the current row costs one enable. With Z buffering, untextured
+The rasterizer reads the first sorted triangle at line cycle 1. While
+clearing the row, it can skip up to 255 leading triangles whose bounds
+miss that row. The first possible hit waits for cycle 257, when setup
+can sample the alpha test and texture controls as usual. If sorting is
+still busy when the row starts, the rasterizer checks again at 255.
+Later misses cost one enable each. Skipping leading misses brings
+visible faces forward. A register or VRAM write during the scanline
+can therefore affect a different face even if the whole row finishes
+on time. The timing of mid-row writes has not been verified on a DS.
+
+With Z buffering, untextured
 format-zero modulation and decal faces can start the next fetch while
 their pixels are in flight. Each pixel carries its polygon ID, fog and
 shading flags. Even two dots at the same coordinate have three enables
@@ -494,10 +503,11 @@ return to scanout at 2124.
 The [video bench](sim/video.cpp) places 20 full-width wedges ahead of a
 final triangle. It checks every pixel on the first 24 rows, distinguishes
 an exact deadline from a miss by one column and verifies that triangle 513
-cannot corrupt the stored list. On the sampler path, 507 misses and four
-full-width spans leave room for 240 columns. On the overlapping path,
-506 misses and five full-width spans leave room for 51. A separate
-512-dot test revisits one pixel and switches to a textured face before
+cannot corrupt the stored list. On the sampler path, 506 leading misses
+and five full-width spans leave room for 221 columns. The overlapping
+path handles 505 leading misses, six full spans and 49 columns. The bench
+also puts a visible span first, so no misses can overlap the clear.
+A separate 512-dot test revisits one pixel and switches to a textured face before
 the two preceding translucent dots retire.
 [Overload](diagnostic/overload9.S) exercises
 both limits from ARM9. Run it with `--trace` to see which frame incurred the
