@@ -1512,6 +1512,49 @@ static void effects(Video& v) {
         while (v.clock<192*2130) v.step();
     };
 
+    // Slot 2 supplies rear RGB/alpha, slot 3 supplies depth/fog. The
+    // image ignores the viewport. An odd X scroll swaps the halfwords
+    // and both axes wrap through 255. Slot 0 still textures the front.
+    scene();
+    v.write(banks,0x00808080);
+    auto bitmap = [](unsigned x,unsigned y) {
+        return ((x^y)&1 ? 0x8000u : 0u) | ((x+1)&255) | ((y&127)<<8);
+    };
+    auto depth = [](unsigned x,unsigned y) {
+        return ((x^y)&2 ? 0x5000u : 0x3000u) | ((x^y)&4 ? 0x8000u : 0u);
+    };
+    for (unsigned y=0;y<256;y++) for (unsigned x=0;x<256;x+=2) {
+        unsigned p = lcdc+2*(y*256+x);
+        v.write(p,bitmap(x,y)|(bitmap(x+1,y)<<16));
+        v.write(p+0x20000,depth(x,y)|(depth(x+1,y)<<16));
+    }
+    v.write(lcdc+0x40000,0x8000|green);
+    v.write(banks,0x00839b93);
+    v.write(io+0x350,0x091f0000|red);
+    v.write(io+0x354,0xfe000000,8);
+    v.write(io+0x354,0x00fd0000,4);
+    v.write(io+0x354,0x1000,3);
+    v.write(io+0x60,0x4000);
+    auto image = [&](unsigned x,unsigned y,bool polygons) {
+        auto u=(x+253)&255,t=(y+254)&255;
+        unsigned d=depth(u,t),rgb=bitmap(u,t);
+        if (polygons && x<32 && y<24 && (d&32767)>0x4000) return green;
+        if (polygons && (d&0x8000)) return green|red;
+        return rgb&0x8000 ? rgb&32767 : blue;
+    };
+    v.frame("rear bitmap scroll",[&](unsigned x,unsigned y) { return image(x,y,false); });
+    v.write(io+0x358,(31u<<16)|green|red);
+    for (int i=0;i<8;i++) v.write(io+0x360+4*i,0x7f7f7f7f);
+    v.write(io+0x330,blue<<16);
+    v.write(io+0x60,0x40a1); // edge marking, fog and texturing
+    v.write(io+0x4a8,7u<<26);
+    rect(0x091f0000,0x7fff,0,32,0,24,0x4000);
+    draw(1);
+    // Edge marking must see the same polygon ID in both modes.
+    v.frame("rear bitmap depth and fog",[&](unsigned x,unsigned y) { return image(x,y,true); },26);
+    v.write(io+0x60,1);
+    v.frame("rear register depth",[](unsigned,unsigned) { return red; },26);
+
     // Vertex red interpolates from 0 to 31, one toon index per column.
     // Re-render this list with the texture enabled, then add highlights.
     scene();

@@ -20,6 +20,8 @@ module nds_video_raster (
     output logic [2:0][18:2] tex_addr,
     input  logic [2:0][31:0] tex_data,
     input  logic [41:0] rear,
+    input  logic clear_image,
+    input  logic [15:0] image_offset,
     input  logic blend,
     input  logic [4:0] threshold,
     output logic late,
@@ -262,13 +264,14 @@ module nds_video_raster (
             perspective_depth <= w_buffer && !single_dot &&
                 (vertex[0][29:15] != vertex[1][29:15] || vertex[0][29:15] != vertex[2][29:15]);
     end
+    logic [2:0][18:2] sample_addr;
     nds_video_texture sampler (
         .clk, .ce, .setup(state == SETUP), .single_dot,
         .exponent(polygon[324:320]), .vertex(polygon[319:176]), .weights(weight_q),
         .image(polygon[354:325]), .palette(polygon[367:355]),
         .enable(texturing), .mode(polygon[369:368]), .highlight, .toon_table, .compressed,
         .w_buffer(perspective_depth), .z_in(depth), .depth(new_z),
-        .tex_addr, .tex_data, .fragment(fragment[19:0]), .shaded(sampled)
+        .tex_addr(sample_addr), .tex_data, .fragment(fragment[19:0]), .shaded(sampled)
     );
     wire [4:0] opacity = shaded[19:15];
     wire [14:0] shaded_rgb = shaded[14:0];
@@ -365,7 +368,32 @@ module nds_video_raster (
     // edge, even during a pause. The build row holds its read port on
     // that edge. The final possible fragment at 2121 still commits
     // before the row switches back to scanout at 2124.
-    wire clear_row = line_cycle < 256;
+    // GBATEK DS 3D Rear-Plane. Borrow the idle texture port before
+    // drawing. Even cycles request a depth pair from slot 3, odd cycles
+    // its colors from slot 2. Read at 2..257, write at 4..259, well
+    // before the first depth test. Rotate writes instead of reads so
+    // even an odd X offset still takes exactly one request per pixel.
+    logic bitmap;
+    logic [7:0] image_y, bias;
+    logic [31:0] depths;
+    logic [15:0] odd_rgb;
+    always_ff @(posedge clk) if (ce) begin
+        if (line_cycle == 0) begin
+            bitmap <= clear_image;
+            image_y <= target[7:0] + image_offset[15:8];
+            bias <= image_offset[7:0] + 8'd2;
+        end
+        if (line_cycle[0]) depths <= tex_data[0];
+        else odd_rgb <= tex_data[0][31:16];
+    end
+    wire read_image = bitmap && line_cycle >= 2 && line_cycle < 258;
+    assign tex_addr[0] = read_image ? {1'b1,~line_cycle[0],image_y,line_cycle[7:1]} : sample_addr[0];
+    assign tex_addr[2:1] = sample_addr[2:1];
+    wire [15:0] zf = line_cycle[0] ? depths[31:16] : depths[15:0];
+    wire [15:0] rgba = line_cycle[0] ? odd_rgb : tex_data[0][15:0];
+    wire fill_image = bitmap && line_cycle >= 4 && line_cycle < 260;
+    wire clear_row = fill_image || (line_cycle < 256 && !(line_cycle == 0 ? clear_image : bitmap));
+    wire [41:0] background = fill_image ? {rear[41:36],zf,{5{rgba[15]}},rgba[14:0]} : rear;
     wire paint = pipe_valid[LATENCY-1] && depth_pass &&
                  opacity > threshold && !duplicate && shadow_pass;
     logic [7:0] write_x;
@@ -374,10 +402,10 @@ module nds_video_raster (
     logic [4:0] opacity_q;
     logic mix_q;
     always_ff @(posedge clk) begin
-        write_x <= clear_row ? line_cycle[7:0] : address;
-        meta_q <= clear_row ? {8'd0,rear[41:15]} :
+        write_x <= fill_image ? line_cycle[7:0]-bias : clear_row ? line_cycle[7:0] : address;
+        meta_q <= clear_row ? {8'd0,background[41:15]} :
             {translucent,id,outline,fog,preserve && translucent ? old_z : new_z,new_alpha};
-        source_q <= clear_row ? rear[14:0] : shaded_rgb;
+        source_q <= clear_row ? background[14:0] : shaded_rgb;
         dest_q <= prior[14:0];
         opacity_q <= opacity;
         mix_q <= !clear_row && mix_on;

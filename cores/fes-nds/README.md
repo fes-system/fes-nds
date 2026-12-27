@@ -398,6 +398,21 @@ controls together. It blends and writes the row once on the next free
 edge, even during a pause. A test changes a toon entry at that boundary
 and checks the colors on both sides of the change.
 
+With DISP3DCNT bit 14 set, the [rear plane](https://mgba-emu.github.io/gbatek/#ds-3d-rear-plane)
+reads color and one-bit alpha from texture slot 2 and depth and fog
+from slot 3. CLEAR_COLOR still supplies the polygon ID. CLRIMAGE_OFFSET
+at 0x04000356 scrolls the 256 × 256 image, independently of VIEWPORT.
+The rasterizer samples the mode and offsets at the start of each row
+it builds, two lines before display.
+
+The idle texture port reads depth and color pairs on alternating enables
+2 through 257. The rasterizer shifts the destination X coordinate to
+handle odd offsets without an extra fetch. Row writes follow on enables
+4 through 259, before the first depth test. Register clears still run
+on enables 0 through 255. The video bench checks both wrap boundaries,
+transparency, fog, foreground depth and switching back to a solid rear
+plane. Exact behavior of mid-row register or VRAM changes is unverified.
+
 [Polygon sorting](rtl/nds_video_fx_order.sv) keeps clipped fans together,
 draws opaque groups first and supports automatic or manual translucent
 ordering. The rasterizer applies depth and polygon-ID tests, translucent

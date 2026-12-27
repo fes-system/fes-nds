@@ -76,6 +76,7 @@ module nds_video_gx (
     logic [15:0] ctrl;
     logic [31:0] clear_color;
     logic [14:0] clear_depth;
+    logic [15:0] image_offset;
     logic [4:0] alpha_test;
     logic [9:0] length, front_length;
     logic [11:0] polygons;
@@ -101,6 +102,7 @@ module nds_video_gx (
         .clk, .reset, .ce, .line, .line_cycle, .phase, .read_x,
         .list_length(sorting ? 10'd0 : front_length), .list_index(order_request), .list_read, .polygon(triangle),
         .w_buffer(w_front),
+        .clear_image(ctrl[14]), .image_offset,
         .rear({clear_color[29:24],clear_color[15],clear_depth,clear_color[20:16],clear_color[14:0]}),
         .texturing(ctrl[0]), .highlight(ctrl[1]), .toon_table, .compressed, .tex_addr, .tex_data,
         .blend(ctrl[3]), .threshold(ctrl[2] ? alpha_test : 5'd0), .late, .center_z, .scanout, .mark
@@ -223,6 +225,7 @@ module nds_video_gx (
             irq_mode <= 0;
             clear_color <= 0;
             clear_depth <= 0;
+            image_offset <= 0;
             dot_depth <= 0;
             alpha_test <= 0;
             texture <= 0;
@@ -248,8 +251,11 @@ module nds_video_gx (
                                   | (ctrl & 16'h3000 & ~wdata[15:0]);
                     'h340: if (power[0] && wstrb[0]) alpha_test <= wdata[4:0];
                     'h350: if (power[0]) clear_color <= (clear_color & ~mask) | (wdata & mask);
-                    'h354: if (power[0]) clear_depth <= (clear_depth & ~mask[14:0]) |
-                                                        (wdata[14:0] & mask[14:0]);
+                    'h354: if (power[0]) begin
+                        clear_depth <= (clear_depth & ~mask[14:0]) | (wdata[14:0] & mask[14:0]);
+                        if (wstrb[2]) image_offset[7:0] <= wdata[23:16];
+                        if (wstrb[3]) image_offset[15:8] <= wdata[31:24];
+                    end
                     'h600: if (wstrb[3]) irq_mode <= wdata[31:30];
                     'h610: if (power[1]) dot_depth <= (dot_depth & ~mask[14:0]) |
                                                       (wdata[14:0] & mask[14:0]);
