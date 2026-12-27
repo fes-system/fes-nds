@@ -243,9 +243,13 @@ memory. HID L closes the lid while held. The keyboard and host port can
 each hold it closed, and both must release it to open it. The session
 starts with stale backing data and uses the
 [streaming loader](https://github.com/fes-system/fes/blob/03566a8f406b72e7c8e60d23f86090cf4e278557/sources/libmister-runtime/src/native/de25_nds_stream.hpp) to initialize and
-read back both images, including an unaligned card tail. A second boot
-supplies a saved cartridge image. The test checks rejected identities,
-pause, stop, release, regrant and loss of the transport reset epoch.
+read back both images, including an unaligned card tail. The first boot
+sleeps twice under HID L. The test checks a partial FV56 frame and silent
+PCM2 blocks, wakes the machine and checks every pixel through frame commit.
+During the second sleep it stops the guest with the lid still closed. A new
+grant and boot with a saved cartridge image must start with neutral keys,
+white panels and silence. The test also checks rejected identities, pause,
+release and loss of the transport reset epoch.
 It uses synthetic storage, a test descriptor and software memory models.
 
 ## Validation
