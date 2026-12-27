@@ -12,6 +12,7 @@ from boards.de25nano.scanout.machine_findings import E, advisory
 TABLE = 'boards/de25nano/nds/signoff_bases.py'
 TOGGLE_ASSIGNMENT = ()
 SOURCES = {
+    'cores/fes-nds/rtl/nds_machine.sv': 'fac3b2b99b9189e96bbfc72c3a50e0216805c16e35d742c3afd3b26c567e7742',
     'boards/de25nano/nds/nds_session.sv': '088b89a678c44a555baaf7fc8742384998f2dd9e31e2d4bf07ed510a8b0d3579',
     'boards/de25nano/nds/nds_emif.sv': '0d2c8f8247717b0905730f8e57a86cfc7579883797e9ebf7c8d3b6ea60a1de95',
     'boards/de25nano/nds/fes_de25_nds.sv': '1d1d94d0a0dd9dd84573cd159daeaee5b6c4c45b54b68a7caa1e925f9c3a6d8d',
@@ -66,6 +67,9 @@ BASES = (
     _tension('nds-guest', _GUEST + r'(?:backing|machine\|(?:bus|cpu\[[01]\]\.processor))\|' + _REGISTER),
     # nds_machine divides the guest enable into bus phases.
     _tension('nds-phase', _GUEST + re.escape('machine|phase') + _COPY),
+    # Fitted machine-level bus response logic. The setup path through
+    # i19 runs from bus|done to the ARM7 PC enable on the same clock.
+    _tension('nds-response', _GUEST + re.escape('machine|i19~') + _BLOCK_INPUT),
     _tension('nds-loader', _LOADER +
              r'(?:running|memory_fault|state\.IDLE|firmware_present|rom_bytes\[(?:[2-9]|[12]\d)\]|save_kind\[[0-2]\]|'
              r'i155[12]|Mux_5)(?:~[A-Za-z0-9_.]+)?'),
@@ -75,7 +79,7 @@ BASES = (
     # Block inputs for the host STOP latch and the session's fractional
     # tick accumulator and comparison. Coordinates vary between placements.
     _tension('nds-stop', _SESSION + re.escape('port|stopping~') + _BLOCK_INPUT),
-    _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-2]|22)\]~|LessThan_0~(?:[346]|3xsyn)_)' +
+    _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-2]|2[26])\]~|LessThan_0~(?:[3-6]|3xsyn)_)' +
              _BLOCK_INPUT),
     # Retiming moves bits 13 and 14 to R6 and bit 15 to R4. Only
     # these three copies of the 27-bit accumulator were observed.
