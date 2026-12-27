@@ -112,6 +112,9 @@ BASES = (
     # The comparator partial result and the block inputs for stage 2
     # and bit 25 all feed LessThan_0~3xsyn on the same PLL.
     _tension('nds-enable-c8', _SESSION + re.escape('LessThan_0~3_C8_') + _SITE),
+    # The R12 copy of this comparator stage drives guest_ce and
+    # machine phase logic. It uses the same system PLL as both loads.
+    _tension('nds-enable-r12', _SESSION + re.escape('LessThan_0~3xsyn_R12_X94_Y9_N0_I5_dff')),
     # Retiming moves bits 13 and 14 to R6 and bit 15 to R4. Only
     # these three copies of the 27-bit accumulator were observed.
     _tension('nds-fraction', _SESSION + r'fraction\[(?:1[34]\]~R6|15\]~R4)_' + _SITE),
