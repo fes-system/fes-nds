@@ -632,6 +632,85 @@ static void depth_order(Video& v) {
     draw(0,17,16);
 }
 
+static void segments(Video& v) {
+    v.reset();
+    v.write(power,0x820f);
+    v.write(io,0x10108);
+    v.write(pal,blue);
+    v.write(io+0x354,0x7fff);
+    v.write(io+0x580,0xbfffa000); // upper 256 by 32
+    v.write(io+0x610,0,3); // reject dots
+    auto vertex = [&](int x,int y,unsigned color,int z=0) {
+        v.write(io+0x480,color);
+        v.write(io+0x48c,(uint32_t((16-y)*256)<<16) | uint16_t((x-128)*32));
+        v.write(io+0x48c,uint16_t(z));
+    };
+    auto segment = [&](int x1,int y1,int x2,int y2,unsigned lone,unsigned flags,
+                       bool gradient=false) {
+        v.write(io+0x4a4,flags);
+        v.write(io+0x500,0);
+        for (unsigned i=0; i<3; ++i) {
+            if (i==lone) vertex(x1,y1,red);
+            else vertex(x2,y2,gradient ? green : red);
+        }
+        v.write(io+0x504,0);
+    };
+    // Exercise all three coincident pairs and all four face masks.
+    segment(256,0,0,0,0,0x1f0000);
+    segment(3,10,3,2,1,0x40); // wireframe
+    segment(8,3,9,3,2,0x1f0080);
+    segment(10,3,10,4,0,0x1f00c0);
+    segment(20,2,36,10,0,0x1f0000);
+    segment(56,2,40,10,1,0x1f0000);
+    segment(60,2,68,18,2,0x1f0000);
+    segment(72,10,80,2,0,0x1f0000);
+    for (unsigned i=0; i<3; ++i)
+        segment(96,2+i,104,2+i,i,0x1f0000,true);
+    segment(109,10,109,2,1,0x1f0000,true);
+    // Full-width gradient. Both color and depth advance over jumps.
+    v.write(io+0x500,0);
+    vertex(0,28,green,2048);
+    vertex(0,28,green,2048);
+    vertex(256,20,red,-2048);
+    v.write(io+0x504,0);
+    // Rounding two distinct input positions to the same pixel must
+    // not let a face with both sides disabled escape culling.
+    v.write(io+0x500,0);
+    vertex(116,2,red);
+    vertex(124,2,red);
+    v.write(io+0x48c,(uint32_t(14*256+1)<<16) | uint16_t(-4*32));
+    v.write(io+0x48c,0);
+    v.write(io+0x504,0);
+    for (unsigned i=0; i<2500; ++i) v.step();
+    v.expect(io+0x600,0x06000000);
+    v.expect(io+0x604,0x0027000d);
+    v.write(io+0x540,0);
+    while (v.clock%2130) v.step();
+    v.clock=191*2130;
+    while (v.clock<192*2130) v.step();
+    auto slope = [](unsigned x,unsigned y) {
+        unsigned g = (31*(2*(255-x)+1)+256)/512;
+        return y==20+(255-x)/32 ? (g<<5) | (31-g) : blue;
+    };
+    v.frame("line segments",[=](unsigned x,unsigned y) {
+        if (y==0 || (x==3 && y>=2 && y<10) || ((x==8 || x==10) && y==3)) return red;
+        if ((x>=20 && x<36 && y==2+(x-20)/2) ||
+            (x>=40 && x<56 && y==2+(55-x)/2) ||
+            (y>=2 && y<18 && x==60+(y-2)/2) ||
+            (x>=72 && x<80 && y==2+79-x)) return red;
+        if ((x>=96 && x<104 && y>=2 && y<5) || (x==109 && y>=2 && y<10)) {
+            unsigned g = (31*(2*(x==109 ? 9-y : x-96)+1)+8)/16;
+            return (g<<5) | (31-g);
+        }
+        return slope(x,y);
+    },28);
+    v.write(io+0x354,0x4000);
+    v.frame("line depth",[=](unsigned x,unsigned y) {
+        return x>=128 ? slope(x,y) : blue;
+    },28);
+    v.expect(io+0x60,0);
+}
+
 static void single_dots(Video& v) {
     v.reset();
     v.write(power,0x820f);
@@ -1738,6 +1817,7 @@ static void textures(Video& v) {
 
 int main() try {
     Video v;
+    segments(v);
     single_dots(v);
     w_buffer(v);
     depth_order(v);
@@ -1756,7 +1836,7 @@ int main() try {
     clipping(v);
     textures(v);
     packed_vram(v);
-    std::cout << "PASS packed VRAM A-I, CPU read stalls, LCDC, capture, display FIFO, affine bitmap, text priorities, windows, effects, BG/OBJ mosaic, GX FIFO, box tests, matrices, lighting, toon, fog, edges, shadows, sorting, wireframes, clipping, single dots, Z/W depth, raster and all 7 texture formats\n";
+    std::cout << "PASS packed VRAM A-I, CPU read stalls, LCDC, capture, display FIFO, affine bitmap, text priorities, windows, effects, BG/OBJ mosaic, GX FIFO, box tests, matrices, lighting, toon, fog, edges, shadows, sorting, wireframes, clipping, line segments, single dots, Z/W depth, raster and all 7 texture formats\n";
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << '\n';
     return 1;

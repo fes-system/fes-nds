@@ -53,7 +53,9 @@ module nds_video_raster (
     logic equal_z, write_z;
     logic [4:0] alpha;
     logic [24:0] inverse;
-    logic scaled;
+    logic scaled, segment_q;
+    wire segment = &polygon[168:167];
+    logic [9:0] distance_to_c;
 
     for (genvar n=0; n<3; n++) begin : g_edge
         localparam int P = (n+1)%3, Q = (n+2)%3;
@@ -75,8 +77,12 @@ module nds_video_raster (
             if (ce && state == SETUP) begin
                 delta <= dx * v - dy * u;
                 stride <= -$signed({dy,1'b0});
-                inclusive <= dy < 0 || (dy == 0 && dx > 0);
-                radius <= {ax > ay ? ax : ay,1'b0};
+                // The two opposite segment edges each bound half a
+                // pixel. Include exactly one side at a tie. The third,
+                // empty edge has zero radius and always passes on_edge.
+                inclusive <= segment ? dy > 0 || (dy == 0 && dx < 0) :
+                                      dy < 0 || (dy == 0 && dx > 0);
+                radius <= segment ? {1'b0,ax > ay ? ax : ay} : {ax > ay ? ax : ay,1'b0};
                 attrib[n] <= vertex[n][29:0];
             end else if (ce && state == DRAW)
                 delta <= jump ? ahead : delta + step;
@@ -85,16 +91,35 @@ module nds_video_raster (
         // Edge functions are affine in X. One failed non-increasing
         // edge rules out the remaining span. An increasing edge still
         // negative eight columns ahead rules out all eight samples.
-        assign past_edge[n] = stride <= 0 && !covered[n];
-        assign far_edge[n] = stride > 0 && ahead < 0;
+        // For lines the opposite edge fails once delta exceeds
+        // the radius. Skip conservatively beyond its maximum (511).
+        assign past_edge[n] = segment_q ? stride > 0 && !on_edge[n] : stride <= 0 && !covered[n];
+        assign far_edge[n] = stride > 0 && ahead < 0 && (!segment_q || !(&ahead[19:9]));
         assign on_edge[n] = delta < $signed({10'd0,radius}) ||
                             (delta == $signed({10'd0,radius}) && !inclusive);
         // delta is twice the triangle sub-area. Convert either reciprocal
         // (2^24 or 2^32 divided by area) to unsigned Q1.15 weights.
         if (n < 2) begin : g_weight
-            wire [41:0] fraction = delta[16:0] * inverse;
+            // The line weight opposite C is the distance from its
+            // center sample to C along the major axis. Ignore the
+            // duplicate endpoint. C gets the remaining weight.
+            wire [16:0] along = polygon[387] == 1'(n) ? {7'd0,distance_to_c} : 0;
+            wire [16:0] area = segment_q ? along : delta[16:0];
+            wire [41:0] fraction = area * inverse;
             assign weights[n] = scaled ? fraction[33:18] : fraction[25:10];
             wire unused = &{1'b0,fraction};
+        end
+        if (P == 2) begin : g_distance
+            wire signed [10:0] start = polygon[388] ? u : v;
+            logic decreasing;
+            always_ff @(posedge clk) begin
+                if (ce && state == SETUP && segment) begin
+                    distance_to_c <= start[10] ? -start[9:0] : start[9:0];
+                    decreasing <= start[10];
+                end else if (ce && state == DRAW && segment_q && polygon[388])
+                    distance_to_c <= distance_to_c + (jump ? (decreasing ? -10'd16 : 10'd16) :
+                                                            (decreasing ? -10'd2 : 10'd2));
+            end
         end
     end
 
@@ -109,8 +134,9 @@ module nds_video_raster (
     // Nonzero areas have a nonzero reciprocal. A dot occupies its
     // single projected coordinate and still uses normal fragment tests.
     wire single_dot = !(|polygon[168:144]);
-    wire in_row = single_dot ? target == vertex[0][38:30] && !vertex[0][47] :
-                  target >= y_min && target < y_max && x_min < x_max;
+    // A horizontal line or dot always gets one row. A zero-width
+    // span visits x_min once unless it lies beyond the right edge.
+    wire in_row = !x_min[8] && target >= y_min && (target < y_max || target == y_min);
     wire intersects = in_row && (mask || face_alpha > threshold);
     logic dot_q;
     // Present the next sorted index one cycle before FETCH so the
@@ -143,8 +169,9 @@ module nds_video_raster (
                         state <= DRAW;
                         dot_q <= single_dot;
                         x <= x_min;
-                        inverse <= polygon[168:144];
-                        scaled <= polygon[389];
+                        segment_q <= segment;
+                        inverse <= segment ? {polygon[166:144],2'b0} : polygon[168:144];
+                        scaled <= polygon[389] && !segment;
                         alpha <= face_alpha;
                         equal_z <= polygon[175];
                         write_z <= polygon[174];
@@ -269,7 +296,8 @@ module nds_video_raster (
             valid_1 <= 0;
             valid_2 <= 0;
         end else if (ce) begin
-            valid_1 <= state == DRAW && (dot_q || (&covered && (!wireframe || boundary)));
+            valid_1 <= state == DRAW &&
+                       (dot_q || (segment_q ? &on_edge : &covered && (!wireframe || boundary)));
             edge_1 <= dot_q || |on_edge;
             edge_2 <= edge_1;
             attrib_q <= attrib;

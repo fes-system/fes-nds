@@ -38,7 +38,7 @@ module nds_video_gx (
     logic [4:0] stack_level;
     logic [3:0][31:0] transformed;
     logic [31:0] viewport, texcoord;
-    logic clipping, clip_first, clip_valid;
+    logic clipping, clip_first, clip_valid, repeated;
     logic [3:0] clip_added;
     logic [31:0] nearest_w;
     logic [14:0] dot_depth;
@@ -135,7 +135,7 @@ module nds_video_gx (
         .begin_list((consume && opcode == 'h40) || (box_command && last)),
         .vertex, .far_enable(attr[12]), .kind(box_active ? 2'd1 : kind), .transformed,
         .texcoord, .viewport, .color, .busy(clipping), .valid(clip_valid),
-        .first(clip_first), .added(clip_added), .nearest_w, .ready(state == IDLE),
+        .first(clip_first), .repeated, .added(clip_added), .nearest_w, .ready(state == IDLE),
         .prior_counted(counted), .triangle(projected)
     );
     wire signed [9:0] dx1 = $signed({1'b0,b[47:39]}) - $signed({1'b0,a[47:39]});
@@ -153,16 +153,26 @@ module nds_video_gx (
     wire same_xy = a[48] && b[48] && c[48] && a[47:30] == b[47:30] && a[47:30] == c[47:30];
     wire single_dot = coincident && same_xy && !clipping && &attr[7:6] &&
                       (attr[13] || nearest_w <= {8'd0,dot_depth,9'd0});
-    wire visible = single_dot || (a[48] && b[48] && c[48] && area != 0 &&
-                                  (area < 0 ? attr[7] : attr[6]));
+    // GBATEK Line Segments. Repeated-vertex triangles with nonzero
+    // extent have no face to cull. Their two vectors from A are
+    // identical, or one is zero. OR selects the full signed vector.
+    wire segment = repeated && a[48] && b[48] && c[48] && !same_xy;
+    wire signed [9:0] dx = dx1 | dx2, dy = dy1 | dy2;
+    wire [9:0] ax = dx < 0 ? -dx : dx;
+    wire [9:0] ay = dy < 0 ? -dy : dy;
+    wire visible = single_dot || segment || (a[48] && b[48] && c[48] && area != 0 &&
+                                             (area < 0 ? attr[7] : attr[6]));
     logic [20:0] magnitude;
     logic [21:0] remainder;
     logic [24:0] reciprocal;
     logic [4:0] bit_no;
     wire quotient_bit = remainder >= {1'b0,magnitude};
-    // Zero area can reach RECIP only for a dot. Reserve a zero
-    // reciprocal for this case without widening the triangle list.
+    // A dot stores zero. Ordinary reciprocals are at most 2^24.
+    // Mark lines with 11 in the top bits and keep 22 fractional
+    // bits of reciprocal length in the same record.
+    logic segment_q;
     wire [24:0] quotient = {reciprocal[23:0],quotient_bit && |magnitude};
+    wire [24:0] packed_inverse = segment_q ? {2'b11,quotient[24:2]} : quotient;
     wire [101:0] second = area < 0 ? c : b;
     wire [101:0] third  = area < 0 ? b : c;
     wire store = state == RECIP && bit_no == 24;
@@ -196,7 +206,7 @@ module nds_video_gx (
                 lists[{!front,length[7:0]}] <= {magnitude >= 256,fan_edges,attr[29:24],attr[15],attr[5:4],
                     pal_base,texture[29:0],
                     third[101:49],second[101:49],a[101:49],
-                    attr[14],attr[11],attr[20:16],quotient,third[47:0],second[47:0],a[47:0]};
+                    attr[14],attr[11],attr[20:16],packed_inverse,third[47:0],second[47:0],a[47:0]};
         end
     end
 
@@ -272,12 +282,16 @@ module nds_video_gx (
             if (state == AREA && !skip) begin
                 state <= RECIP;
                 bit_no <= 0;
-                magnitude <= area < 0 ? -area : area;
+                segment_q <= segment;
+                magnitude <= segment ? {11'd0, ax >= ay ? ax : ay} : area < 0 ? -area : area;
                 remainder <= scale ? 22'd256 : 22'd1;
                 reciprocal <= 0;
                 // Suppress internal fan diagonals in wireframe mode. A
                 // winding reversal interchanges the first and last edges.
-                fan_edges <= area < 0 ? {!clipping,!counted} : {!counted,!clipping};
+                // A line has no fan diagonals. Save its major axis and
+                // which of A/B is distinct from C for interpolation.
+                fan_edges <= segment ? {ax >= ay,a[47:30] == c[47:30]} :
+                             area < 0 ? {!clipping,!counted} : {!counted,!clipping};
                 if (!counted || low < top_y) top_y <= low;
                 if (!counted || high > bottom_y) bottom_y <= high;
                 // RAM_COUNT tracks one original polygon per triangle fan.

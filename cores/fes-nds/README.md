@@ -238,8 +238,18 @@ first projected vertex supplies color, depth and texture coordinates.
 A zero reciprocal in the existing triangle record marks this case.
 The video bench checks the cutoff, both depth modes, a textured dot, a
 quad that qualifies only at vertex four and a regular one-pixel triangle.
-Single-sided dots still need winding before screen rounding. General
-line segments and hardware antialiasing of dots remain unsupported.
+Single-sided dots still need winding before screen rounding.
+
+An unclipped triangle with one repeated XYZW position and two distinct
+screen positions draws a [line segment](https://mgba-emu.github.io/gbatek/#ds-3d-polygon-definitions-by-vertices)
+even when both POLYGON_ATTR face bits are clear. A horizontal or vertical
+segment occupies at least one pixel and bypasses the dot cutoff.
+The existing edge tests select a one-pixel band. The triangle record
+holds the reciprocal of the longer axis length so the same interpolator
+can shade the segment. The bench checks all three repeated pairs, the
+four face masks, sloped lines and a full-width color and depth gradient.
+Segment clipping and hardware antialiasing remain unsupported. Endpoint
+coverage and interpolation use the prototype's pixel-center convention.
 
 Only banks E through G can drive the texture palette. The sampler
 registers each expanded channel after palette selection and compressed

@@ -12,7 +12,7 @@ module nds_video_3d_clip (
     input  logic [3:0][31:0] transformed,
     input  logic [31:0] texcoord, viewport,
     input  logic [14:0] color,
-    output logic busy, valid, first,
+    output logic busy, valid, first, repeated,
     output logic [3:0] added,
     output logic [31:0] nearest_w,
     input  logic ready, prior_counted,
@@ -26,7 +26,7 @@ module nds_video_3d_clip (
     logic [4:0] step;
     logic [2:0] plane;
     logic [1:0] n;
-    logic flip, joined, reuse_pair;
+    logic flip, joined, reuse_pair, check_pair;
     logic [3:0][174:0] source;
     vertex_t previous, tail, head, intersection;
     // At only 16 entries, the full vertex width would occupy five M20Ks.
@@ -183,6 +183,12 @@ module nds_video_3d_clip (
                         added <= size - (reuse_pair && ~|any_out ? 4'd2 : 4'd0);
                         joined <= kind[1] && ~|any_out;
                         position <= 0;
+                        // Compare the three original triangle edges before
+                        // projection. Reusing the clipping endpoint register
+                        // includes the closing edge and needs one XYZW test.
+                        previous <= tail;
+                        check_pair <= !kind[0] && ~|any_out;
+                        repeated <= 0;
                         state <= PROJECT;
                     end else if (any_out[plane]) begin
                         remaining <= size;
@@ -237,6 +243,8 @@ module nds_video_3d_clip (
                     end else state <= EDGE;
                 end
                 PROJECT: begin
+                    previous <= head;
+                    if (check_pair && previous[127:0] == head[127:0]) repeated <= 1;
                     // Retain full precision for the inclusive 1-dot
                     // cutoff. The last fan triangle sees every vertex.
                     if (position == 0 || w < nearest_w) nearest_w <= w;
