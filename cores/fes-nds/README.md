@@ -414,7 +414,7 @@ positions for equality. Coincident intersections during clipping cannot
 turn an ordinary triangle into a line. If clipping leaves four vertices
 for a segment, its fan emits just one span. The bench checks all six
 clip planes, rejection at the far plane and opposite endpoints outside
-the view. Antialiasing remains unsupported. Endpoint coverage and
+the view. Segments remain unsmoothed. Endpoint coverage and
 interpolation use the prototype's pixel-center convention.
 
 Only banks E through G can drive the texture palette. The sampler
@@ -455,6 +455,25 @@ reads the right neighbor. Edge marking and fog blending still finish on
 phase 1 for BG0 and phase 5 for capture. Toon and highlight modes
 use the programmable color table. Pixel tests drive the registers and
 check raw colors, ordering, fog interpolation, silhouettes and shadows.
+
+[DISP3DCNT bit 4](https://mgba-emu.github.io/gbatek/#anti-aliasing)
+smooths covered edges of opaque filled faces. Four shift/subtract stages
+estimate coverage from the edge equation along the minor axis. The tightest
+exterior edge wins at a corner. Internal fan diagonals have no effect.
+A silhouette needs a deeper neighbor. Opaque samples use the inactive
+translucent ID field to store eligibility and a five-bit factor. One
+1024 × 20 synchronous memory holds the previous RGBA pixel across the
+four rows. Scanout applies the NITRO Table 6-20 blend before fog.
+Transparent rear pixels affect only alpha, and marked outlines use
+half coverage. The video bench checks both slope directions, 2D and
+3D backgrounds, raw capture, textured faces and pauses.
+
+This approximation keeps the original center tests and raster deadlines.
+It omits partial pixels whose centers miss the triangle, hardware quirks
+for dots, lines and wireframes, and shadow smoothing. The saved pixel
+comes from the last successful write. Farther faces submitted after the
+front face cannot fill behind it. Overlapping translucent faces and
+fog on separate surfaces still need hardware comparison.
 
 [SWAP_BUFFERS](https://problemkaputt.de/gbatek.htm#ds3ddisplaycontrol)
 bit 1 selects Z (0) or W (1) for the next geometry list. A list retains
@@ -538,8 +557,8 @@ bits of the hardware's 24-bit depth. Normalizing the vertex reciprocals
 loses precision for large W ratios. Hardware rounding and close depth ties
 still need comparison. The bench checks opposite Z and W ordering, a
 textured depth boundary, saturation and a flat W = 3584 plane with a
-two-unit depth margin. Antialiasing and accurate memory contention
-remain open. Textured shadows need further comparison.
+two-unit depth margin. Accurate memory contention and textured shadows
+need further comparison.
 
 ## DE25 integration
 

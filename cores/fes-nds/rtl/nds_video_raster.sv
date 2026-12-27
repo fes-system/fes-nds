@@ -25,9 +25,12 @@ module nds_video_raster (
     input  logic blend,
     input  logic [4:0] threshold,
     output logic late,
-    output logic [14:0] center_z,
+    output logic [14:0] center_z, center_rgb,
+    output logic [2:0] center_group,
+    output logic [4:0] coverage,
+    output logic [19:0] under,
     output logic [20:0] scanout,
-    output logic [3:0] mark
+    output logic mark, smooth_edge
 );
     localparam logic [2:0] IDLE=0, FETCH=1, SETUP=2, DRAW=3, DRAIN=4,
                            SCAN=5, WAIT_LIST=6;
@@ -60,6 +63,10 @@ module nds_video_raster (
     logic scaled, segment_q;
     wire segment = &polygon[168:167];
     logic [9:0] distance_to_c;
+    wire [2:0] outer_edges = {polygon[378:377],1'b1};
+    logic [2:0][4:0] edge_coverage, full;
+    logic [2:0][4:0][8:0] major, residue;
+    logic [2:0][4:0][3:0] fraction_q;
 
     for (genvar n=0; n<3; n++) begin : g_edge
         localparam int P = (n+1)%3, Q = (n+2)%3;
@@ -101,6 +108,28 @@ module nds_video_raster (
         assign far_edge[n] = stride > 0 && ahead < 0 && (!segment_q || !(&ahead[19:9]));
         assign on_edge[n] = delta < $signed({10'd0,radius}) ||
                             (delta == $signed({10'd0,radius}) && !inclusive);
+        // For a covered center, estimate the filled width perpendicular
+        // to the major axis as 1/2 + delta/(2*major). Axis-aligned edges
+        // saturate, and the internal diagonals of a fan never fade.
+        // Shift/subtract four fractional bits in parallel with shading.
+        always_ff @(posedge clk) if (ce) begin
+            major[n][0] <= radius[9:1];
+            residue[n][0] <= delta[8:0];
+            full[n][0] <= !outer_edges[n] || |delta[20:9] || delta[8:0] >= radius[9:1];
+            fraction_q[n][0] <= 0;
+        end
+        for (genvar k=0; k<4; k++) begin : g_fraction
+            wire [9:0] trial = {residue[n][k],1'b0} - {1'b0,major[n][k]};
+            always_ff @(posedge clk) if (ce) begin
+                full[n][k+1] <= full[n][k];
+                fraction_q[n][k+1] <= {fraction_q[n][k][2:0],!trial[9]};
+                major[n][k+1] <= major[n][k];
+                residue[n][k+1] <= trial[9] ? {residue[n][k][7:0],1'b0} : trial[8:0];
+            end
+        end
+        assign edge_coverage[n] = full[n][4] ? 5'd31 : 5'd15 + {1'b0,fraction_q[n][4]};
+        wire unused_aa = &{1'b0,major[n][4],residue[n][4]};
+
         // delta is twice the triangle sub-area. Convert either reciprocal
         // (2^24 or 2^32 divided by area) to unsigned Q1.15 weights.
         if (n < 2) begin : g_weight
@@ -132,7 +161,7 @@ module nds_video_raster (
     wire face_shadow = polygon[369:368] == 3;
     wire face_mask = face_shadow && polygon[376:371] == 0;
     wire wireframe = polygon[173:169] == 0;
-    wire boundary = |(on_edge & {polygon[378:377],1'b1});
+    wire boundary = |(on_edge & outer_edges);
     wire [4:0] face_alpha = wireframe ? 31 : polygon[173:169];
     // Nonzero areas have a nonzero reciprocal. A dot occupies its
     // single projected coordinate and still uses normal fragment tests.
@@ -243,10 +272,21 @@ module nds_video_raster (
     logic [LATENCY-1:0] pipe_valid, pipe_edge;
     // Carry face state from DRAW alongside valid_1, valid_2 and pipe_valid.
     // Any later polygon, including a shadow or texture, can be in SETUP.
-    logic [LATENCY+1:0][8:0] tags;
-    always_ff @(posedge clk) if (ce)
-        tags <= {tags[LATENCY:0],plain,face_shadow,polygon[370],polygon[376:371]};
-    wire [8:0] tag = tags[LATENCY+1];
+    logic [LATENCY+1:0][9:0] tags;
+    // Match the polygon sorter: A3I5 and A5I3 are translucent
+    // polygons even where a texel is solid, except in decal mode.
+    wire alpha_texture = (polygon[353:351] == 1 || polygon[353:351] == 6) &&
+                         polygon[369:368] != 1;
+    wire filled = !(dot_q || segment_q || wireframe || face_shadow || alpha_texture);
+    // The tightest exterior edge limits coverage at a corner. The
+    // estimate arrives four enables after the corresponding DRAW.
+    wire [4:0] ab = edge_coverage[0] < edge_coverage[1] ? edge_coverage[0] : edge_coverage[1];
+    logic [LATENCY-4:0][4:0] factors;
+    always_ff @(posedge clk) if (ce) begin
+        tags <= {tags[LATENCY:0],filled,plain,face_shadow,polygon[370],polygon[376:371]};
+        factors <= {factors[LATENCY-5:0],ab < edge_coverage[2] ? ab : edge_coverage[2]};
+    end
+    wire [9:0] tag = tags[LATENCY+1];
     wire [5:0] id = tag[5:0];
     wire shadow = tag[7];
     wire mask = shadow && id == 0;
@@ -408,6 +448,9 @@ module nds_video_raster (
     wire [41:0] background = fill_image ? {rear[41:36],zf,{5{rgba[15]}},rgba[14:0]} : rear;
     wire paint = pipe_valid[LATENCY-1] && depth_pass &&
                  opacity > threshold && !duplicate && shadow_pass;
+    // Only a translucent write needs a second polygon ID. Reuse its
+    // slot on opaque writes for eligibility and the five-bit factor.
+    wire [5:0] auxiliary = translucent ? id : {tag[9],factors[LATENCY-4]};
     logic [7:0] write_x;
     logic [34:0] meta_q;
     logic [14:0] source_q, dest_q;
@@ -416,7 +459,7 @@ module nds_video_raster (
     always_ff @(posedge clk) begin
         write_x <= fill_image ? line_cycle[7:0]-bias : clear_row ? line_cycle[7:0] : address;
         meta_q <= clear_row ? {8'd0,background[41:15]} :
-            {translucent,id,outline,fog,preserve && translucent ? old_z : new_z,new_alpha};
+            {translucent,auxiliary,outline,fog,preserve && translucent ? old_z : new_z,new_alpha};
         source_q <= clear_row ? background[14:0] : shaded_rgb;
         dest_q <= prior[14:0];
         opacity_q <= opacity;
@@ -461,19 +504,40 @@ module nds_video_raster (
     wire [1:0] row = sy[1:0];
     wire [49:0] center = samples[row];
     wire [20:0] border = metadata({8'd0,rear});
-    function automatic logic behind(input logic [20:0] other);
-        behind = other[20:15] != center[41:36] && other[14:0] > center[34:20];
-    endfunction
-    wire outline_visible = center[42] && !sx[8] &&
-        (behind(sx == 0   ? border : left[row]) ||
-         behind(sx == 255 ? border : metadata(taps[row])) ||
-         behind(sy == 0   ? border : metadata(samples[row-2'd1])) ||
-         behind(sy == 191 ? border : metadata(samples[row+2'd1])));
-    assign mark = {outline_visible,center[41:39]};
+    wire [3:0][20:0] neighbor = {
+        sx == 0   ? border : left[row],
+        sx == 255 ? border : metadata(taps[row]),
+        sy == 0   ? border : metadata(samples[row-2'd1]),
+        sy == 191 ? border : metadata(samples[row+2'd1])};
+    logic [3:0] farther, different;
+    for (genvar n=0; n<4; n++) begin : g_neighbor
+        assign farther[n] = neighbor[n][14:0] > center[34:20];
+        assign different[n] = neighbor[n][20:15] != center[41:36];
+    end
+    assign mark = center[42] && !sx[8] && |(farther & different);
+    // Suppress seams between adjacent coplanar faces. A clear color
+    // with the same ID as the face still permits ordinary smoothing.
+    assign smooth_edge = center[42] && !sx[8] && !center[49] && center[48] && |farther;
+
+    // Retain the previous successful pixel, not a second depth buffer.
+    // The building row cannot be visible. Only an opaque filled write
+    // can expose a saved pixel, so clears need no second memory write.
+    (* ramstyle = "M20K, no_rw_check" *) logic [19:0] backing [0:1023];
+    logic [19:0] under_q;
+    logic save;
+    always_ff @(posedge clk) begin
+        save <= !reset && ce && paint;
+        under_q <= prior[19:0];
+        if (save) backing[{build,write_x}] <= under_q;
+        if (ce) under <= backing[{row,read_x[7:0]}];
+    end
     // The first free edge after the read sees the center in taps.
     // Fetch fog density on that edge, before the right neighbor
     // replaces it. The off-screen flag still blanks the finished pixel.
     assign center_z = taps[row][34:20];
+    assign center_rgb = taps[row][14:0];
+    assign center_group = taps[row][41:39];
+    assign coverage = taps[row][47:43];
     assign scanout = sx[8] ? 0 : {center[35],center[19:0]};
-    wire unused = &{1'b0,center[49:43],z};
+    wire unused = &{1'b0,center[47:43],z};
 endmodule

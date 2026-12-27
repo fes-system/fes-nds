@@ -89,15 +89,19 @@ module nds_video_gx (
     (* ramstyle = "M20K, no_rw_check" *) logic [379:0] lists [0:1023];
     logic [379:0] triangle;
     logic [31:0][14:0] toon_table;
-    logic [14:0] center_z;
+    logic [14:0] center_z, center_rgb;
+    logic [2:0] center_group;
+    logic [4:0] coverage;
+    logic [19:0] under;
     logic [20:0] scanout;
-    logic [3:0] mark;
+    logic mark, smooth_edge;
     logic [19:0] shaded;
     assign pixel = power[0] ? shaded : '0;
     nds_video_fx effects (
         .clk, .reset, .ce, .write(valid && write && power[0]),
-        .addr, .wdata, .wstrb, .control(ctrl[11:5]),
-        .center_z, .scanout, .mark, .toon_table, .pixel(shaded)
+        .addr, .wdata, .wstrb, .control(ctrl[11:4]),
+        .center_z, .center_rgb, .center_group, .coverage, .under,
+        .scanout, .mark, .smooth_edge, .toon_table, .pixel(shaded)
     );
     nds_video_raster raster (
         .clk, .reset, .ce, .line, .line_cycle, .phase, .read_x,
@@ -106,7 +110,8 @@ module nds_video_gx (
         .clear_image(ctrl[14]), .image_offset,
         .rear({clear_color[29:24],clear_color[15],clear_depth,clear_color[20:16],clear_color[14:0]}),
         .texturing(ctrl[0]), .highlight(ctrl[1]), .toon_table, .compressed, .tex_addr, .tex_data,
-        .blend(ctrl[3]), .threshold(ctrl[2] ? alpha_test : 5'd0), .late, .center_z, .scanout, .mark
+        .blend(ctrl[3]), .threshold(ctrl[2] ? alpha_test : 5'd0), .late,
+        .center_z, .center_rgb, .center_group, .coverage, .under, .scanout, .mark, .smooth_edge
     );
 
     always_comb begin

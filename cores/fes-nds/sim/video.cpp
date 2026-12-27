@@ -6,6 +6,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 constexpr uint32_t io = 0x04000000, banks = io + 0x240, power = io + 0x304,
@@ -1522,6 +1523,135 @@ static void lighting(Video& v) {
     v.expect(io+0x60,0);
 }
 
+static void antialias(Video& v) {
+    auto scene = [&] {
+        v.reset();
+        v.write(power,0x820f);
+        v.write(io,0x10108);
+        v.write(pal,blue);
+        v.write(io+0x350,0x1f0000|green);
+        v.write(io+0x354,0x7fff);
+        v.write(io+0x580,0xbf1fa000); // top-left 32x32 viewport
+    };
+    auto face = [&](int height,unsigned attr,unsigned color,int z,bool quad=false,bool steep=false) {
+        v.write(io+0x4a4,attr|0xc0);
+        v.write(io+0x500,quad);
+        v.write(io+0x480,color);
+        auto vertex = [&](int x,int y) {
+            if (steep) std::swap(x,y);
+            else if (height==32) x=32-x; // Include exact diagonal ties.
+            v.write(io+0x48c,(uint32_t((16-y)*256)<<16)|uint16_t((x-16)*256));
+            v.write(io+0x48c,uint16_t(z));
+        };
+        vertex(0,0); vertex(0,height); vertex(32,height);
+        if (quad) vertex(32,0);
+        v.write(io+0x504,0);
+    };
+    auto draw = [&] {
+        for (int i=0; i<1000; i++) v.step();
+        v.write(io+0x540,0);
+        while (v.clock%2130) v.step();
+        v.clock = 191*2130;
+        while (v.clock<192*2130) v.step();
+    };
+    // These edges rise by h/32 per pixel. At each column the height
+    // below the crossing, in 32nds, is the foreground blend weight.
+    // The rear and foreground share ID zero. Check all four row slots,
+    // a tie, the saturation point, and switching AA on and back off.
+    for (unsigned h : {2u,8u,16u,32u}) for (bool steep : {false,true}) {
+        scene();
+        face(h,0x1f0000,red,0,false,steep);
+        draw();
+        for (bool aa : {true,false}) {
+            v.write(io+0x60,aa ? 16 : 0);
+            v.frame("AA ramp",[=](unsigned x,unsigned y) {
+                if (steep) std::swap(x,y);
+                if (y>=h || x>=32) return green;
+                if (h==32 && !steep) x=31-x;
+                int width = int(32*(y+1))-int(h*(2*x+1)/2);
+                if (width<16) return green;
+                if (width>=32 || !aa) return red;
+                return unsigned(width-1)|unsigned(31-width)<<5;
+            },steep ? 33 : h+1);
+        }
+    }
+    // A three-quarter red edge over empty 3D space carries unchanged
+    // red and alpha 23 into BG0. A green rear with alpha 15 produces
+    // RGB (23,7,0) and alpha 27 before blending with the blue backdrop.
+    scene();
+    face(16,0x091f0000,red,0);
+    draw();
+    v.write(io+0x60,16);
+    v.write(io+0x50,0x2041);
+    v.write(banks,0x80);
+    for (bool partial : {false,true}) {
+        if (partial) v.write(io+0x64,0x81000000); // Capture raw GX into bank A.
+        v.write(io+0x350,green|(partial ? 0x0f0000 : 0));
+        v.frame("AA over 2D",[=](unsigned x,unsigned y) {
+            if (y>=16 || x>2*y) return partial ? (15u<<5)|(15u<<10) : blue;
+            if (x<2*y) return red;
+            return partial ? 20u|(6u<<5)|(3u<<10) : 23u|(7u<<10);
+        },18);
+    }
+    for (unsigned y=0; y<16; y++)
+        v.expect(lcdc+256*y+4*y,((0x8000|green)<<16)|0x8000|(7<<5)|23);
+    // A previous blue polygon, not the clear color, must contribute
+    // to the edge. Marked edges use half coverage including flat sides.
+    scene();
+    face(16,0x011f0000,blue,0,true);
+    face(16,0x091f0000,red,-2048);
+    draw();
+    v.write(io+0x330,green<<16,12);
+    for (bool marked : {false,true}) {
+        v.write(io+0x60,marked ? 0x30 : 0x10);
+        v.frame("AA over 3D",[=](unsigned x,unsigned y) {
+            if (y>=16 || x>=32) return green;
+            if (x>2*y) {
+                if (marked && (y==0 || y==15 || x==31)) return 15u<<5;
+                return blue;
+            }
+            if (marked && (!x || y==15 || x+1>=2*y)) return (15u<<5)|(15u<<10);
+            return x==2*y ? 23u|(7u<<10) : red;
+        },18);
+    }
+    // Fan diagonals and translucent surfaces must never fade.
+    scene();
+    face(16,0x011f0000,blue,0,true);
+    draw();
+    v.write(io+0x60,16);
+    v.frame("AA quad",[](unsigned x,unsigned y) {
+        return y<16 && x<32 ? blue : green;
+    },18);
+    scene();
+    face(16,0x011f0000,blue,0,true);
+    face(16,0x3f0f0000,red,-2048);
+    draw();
+    v.write(io+0x60,0x18);
+    v.frame("AA exclusion",[](unsigned x,unsigned y) {
+        if (y>=16 || x>=32) return green;
+        return x<=2*y ? 15u|(15u<<10) : blue;
+    },18);
+    // An A3I5 texel with alpha 31 still belongs to a translucent
+    // polygon in modulation mode. Decal ignores the texel's alpha.
+    for (bool decal : {false,true}) {
+        scene();
+        v.write(banks,0x80);
+        v.write(banks+4,0x80);
+        v.write(lcdc,0xe0e0e0e0);
+        v.write(lcdc+0x80000,red);
+        v.write(banks,0x83);
+        v.write(banks+4,0x83);
+        v.write(io+0x60,0x11);
+        v.write(io+0x4a8,1u<<26);
+        face(16,decal ? 0x1f0010 : 0x1f0000,0x7fff,0);
+        draw();
+        v.frame("AA A3I5",[=](unsigned x,unsigned y) {
+            if (y>=16 || x>2*y) return green;
+            return decal && x==2*y ? 23u|(7u<<5) : red;
+        },18);
+    }
+}
+
 static void effects(Video& v) {
     auto scene = [&] {
         v.reset();
@@ -1601,34 +1731,36 @@ static void effects(Video& v) {
     v.write(io+0x60,1);
     v.frame("rear register depth",[](unsigned,unsigned) { return red; },26);
 
-    // Leave opaque geometry and an opaque rear in the first two slots.
-    scene();
-    v.write(io+0x350,0x1f0000|green);
-    rect(0x091f0000,red,8,24,0,6,0x4000);
-    draw(1);
-    v.frame("before GX reset",[](unsigned x,unsigned) {
-        return x>=8 && x<24 ? red : green;
-    },2);
+    for (unsigned aa : {0u, 16u}) {
+        // Leave opaque geometry and an opaque rear in the first two slots.
+        scene();
+        v.write(io+0x350,0x1f0000|green);
+        rect(0x091f0000,red,8,24,0,6,0x4000);
+        draw(1);
+        v.frame("before GX reset",[](unsigned x,unsigned) {
+            return x>=8 && x<24 ? red : green;
+        },2);
 
-    // Restart at line zero without the two prefill lines in frame().
-    // Ignore the columns being configured. The new rear starts on row 2.
-    scene();
-    v.write(io+0x350,0x1f0000|red|green);
-    v.write(io+0x330,red<<16,12);
-    v.write(io+0x60,0x20);
-    unsigned count=0;
-    while (v.clock<4*2130) {
-        if (v.clock%43==5) { v.step(false); v.step(false); }
-        v.step();
-        if (!v.dut.pixel_valid || v.dut.pixel_x<8) continue;
-        unsigned want = v.dut.pixel_y<2 ? blue : red|green;
-        if (v.dut.top_rgb!=want)
-            throw std::runtime_error("GX reset ("+std::to_string(v.dut.pixel_x)+","+
-                std::to_string(v.dut.pixel_y)+") got "+std::to_string(v.dut.top_rgb)+
-                " expected "+std::to_string(want));
-        ++count;
+        // Restart at line zero without the two prefill lines in frame().
+        // Ignore the columns being configured. The new rear starts on row 2.
+        scene();
+        v.write(io+0x350,0x1f0000|red|green);
+        v.write(io+0x330,red<<16,12);
+        v.write(io+0x60,0x20|aa);
+        unsigned count=0;
+        while (v.clock<4*2130) {
+            if (v.clock%43==5) { v.step(false); v.step(false); }
+            v.step();
+            if (!v.dut.pixel_valid || v.dut.pixel_x<8) continue;
+            unsigned want = v.dut.pixel_y<2 ? blue : red|green;
+            if (v.dut.top_rgb!=want)
+                throw std::runtime_error("GX reset ("+std::to_string(v.dut.pixel_x)+","+
+                    std::to_string(v.dut.pixel_y)+") got "+std::to_string(v.dut.top_rgb)+
+                    " expected "+std::to_string(want));
+            ++count;
+        }
+        check(count==4*(256-8),"GX reset pixel count");
     }
-    check(count==4*(256-8),"GX reset pixel count");
 
     // Vertex red interpolates from 0 to 31, one toon index per column.
     // Re-render this list with the texture enabled, then add highlights.
@@ -2289,11 +2421,12 @@ int main() try {
     raster_budget(v);
     geometry(v);
     lighting(v);
+    antialias(v);
     effects(v);
     clipping(v);
     textures(v);
     packed_vram(v);
-    std::cout << "PASS packed VRAM A-I, CPU read stalls, LCDC, capture, display FIFO, affine bitmap, text priorities, windows, effects, BG/OBJ mosaic, GX FIFO, box tests, matrices, lighting, toon, fog, edges, shadows, sorting, wireframes, clipping, line segments, single dots, Z/W depth, raster and all 7 texture formats\n";
+    std::cout << "PASS packed VRAM A-I, CPU read stalls, LCDC, capture, display FIFO, affine bitmap, text priorities, windows, effects, BG/OBJ mosaic, GX FIFO, box tests, matrices, lighting, toon, fog, edges, antialiasing, shadows, sorting, wireframes, clipping, line segments, single dots, Z/W depth, raster and all 7 texture formats\n";
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << '\n';
     return 1;

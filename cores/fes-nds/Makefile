@@ -232,6 +232,7 @@ MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
 	$(call RAM_CHECK,nds_video_palette,1,MLAB,32,256) \
 	select -assert-count 36 *nds_video_bank*/t:*nds_video_bank_ram*; \
 	select -assert-count 8 *nds_video_bank_ram*/t:$$mem_v2; \
+	$(call RAM_CHECK,nds_video_raster,1,M20K,20,1024) \
 	select -assert-count 4 nds_video_raster/t:nds_video_raster_row; \
 	select -assert-count 1 nds_video_raster_row/t:$$mem_v2; \
 	$(call RAM_CHECK,nds_video_raster_row,1,MLAB,50,256) \
