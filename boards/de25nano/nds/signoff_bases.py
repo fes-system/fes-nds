@@ -72,6 +72,9 @@ BASES = (
     # Block inputs for the synchronous backing reset and final Bank B
     # reset synchronizer. The port loads require separate timing checks.
     _tension('nds-backing-reset', _LOADER + re.escape('backing_reset~0_') + _BLOCK_INPUT),
+    # A separate LUT combines the first reset term with fault, STOP and
+    # IDLE. Both fitted block inputs drive only the backing controller.
+    _tension('nds-backing-reset-xsyn', _LOADER + re.escape('backing_reset~0xsyn_') + _BLOCK_INPUT),
     _tension('nds-port-reset', re.escape('fpga_ddr|bank|port_reset|sync_regs[1]~') + _BLOCK_INPUT),
     _tension('nds-loader', _LOADER +
              r'(?:running|memory_fault|state\.IDLE|firmware_present|rom_bytes\[(?:[2-9]|[12]\d)\]|save_kind\[[0-2]\]|'
@@ -83,7 +86,7 @@ BASES = (
     # tick accumulator and comparison. Coordinates vary between placements.
     # Fitted C4 copies of the Avalon STOP latch share its system clock.
     # Bank B checks setup and hold on each synchronous reset load.
-    # The fitted loader STOP term drives the loader's i1551~3 via
+    # The fitted loader STOP term drives i1551~3 or i1552~1xsyn via
     # a system-clock block input distinct from the host STOP latch.
     _tension('nds-loader-stop', _LOADER + re.escape('stop~1_') + _BLOCK_INPUT),
     _tension('nds-stop-c4', _SESSION + re.escape('port|stopping~C4_') + _SITE),
