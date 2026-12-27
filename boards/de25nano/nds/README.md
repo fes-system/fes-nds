@@ -240,7 +240,7 @@ python3 -B boards/de25nano/nds/test_native.py "$FES_ROOT" cores/fes-nds "$OUTPUT
 The test drives the RTL through the FES GP, display and DE25 MMIO drivers.
 The [original dual-CPU guest](sim/keys.S) reports inputs through shared
 memory. The session starts with stale backing data and uses the
-[streaming loader](https://github.com/fes-system/fes/blob/f6dc2ed201930f4e2ac2e20528620ed28d846d23/sources/libmister-runtime/src/native/de25_nds_stream.hpp) to initialize and
+[streaming loader](https://github.com/fes-system/fes/blob/8da71eb326f3d1dbfa7705d10cca4b487b430a29/sources/libmister-runtime/src/native/de25_nds_stream.hpp) to initialize and
 read back both images, including an unaligned card tail. A second boot
 supplies a saved cartridge image. The test checks rejected identities,
 pause, stop, release, regrant and loss of the transport reset epoch.
