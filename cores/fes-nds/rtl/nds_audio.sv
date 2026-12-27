@@ -67,12 +67,17 @@ module nds_audio (
     // drains the transaction already on the bus without advancing a restart.
     logic [4:0] grant;
     logic discarded;
-    // PCM16 at TMR=fffc needs a word every 16 bus enables. Scanning
-    // all 18 slots starves even one voice. Visit each even slot and
-    // skip its odd neighbour when idle, retaining round-robin order.
+    // Visit one slot per idle pair. When only the odd member requests
+    // data, go straight to it. Four PCM16 streams at TMR=fffc need each
+    // round to finish within 16 bus enables, regardless of slot parity.
     wire [3:0] next_pair = grant[4] ? 4'd0 : grant[4:1] + 1'b1;
     wire [4:0] odd_slot = {grant[4:1], 1'b1};
-    wire [4:0] next_grant = !grant[0] && request[odd_slot] ? odd_slot : {next_pair, 1'b0};
+    logic [8:0] odd_first;
+    for (genvar n = 0; n < 9; n++) begin : pair_request
+        assign odd_first[n] = request[2*n+1] && !request[2*n];
+    end
+    wire [4:0] next_grant = !grant[0] && request[odd_slot] ? odd_slot :
+                            {next_pair, odd_first[next_pair]};
     wire stop = grant[4] ?
         (capture_access && (grant[0] ? wstrb[1] && !wdata[15] : wstrb[0] && !wdata[7])) :
         (channel_access && channel == grant[3:0] && addr[3:2] == 0 && wstrb[3] && !wdata[31]);

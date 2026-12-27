@@ -195,11 +195,12 @@ The final two words must transfer after the swap. Both panels turn green
 when the guest sees the completion flag and an idle engine.
 
 The sound arbiter visits the 16 readers and two capture writers in pairs.
-It skips an idle second slot and holds a pending transfer until the bus
-accepts it. The [sound bench](sim/audio.cpp) checks each channel in
-isolation with PCM16 at timer reload 0xfffc. One word must arrive every
-16 bus enables for the final sample and busy flag to agree with the timer.
-Competing transfers can still delay a sample.
+It skips either idle member of a busy pair and holds a pending transfer
+until the bus accepts it. The [sound bench](sim/audio.cpp) checks PCM16
+at timer reload 0xfffc on each channel in isolation, then on four even
+or four odd channels together. Each voice needs a word every 16 bus
+enables for the final sample and busy flag to agree with the timer.
+Memory waits and heavier contention can still delay a sample.
 
 Loopback tests [both capture units](https://mgba-emu.github.io/gbatek/#ds-sound-capture)
 through the shared memory bus. [ARM7](diagnostic/loopback7.S) loops two
