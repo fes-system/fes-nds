@@ -203,7 +203,11 @@ guarantee accurate rendering.
   For a new file, set `--save-size` in bytes. Supported EEPROM sizes are
   512, 8192 and 65536 (default). Flash sizes are 262144, 524288 and 1048576.
   Choose the right chip for the program. There is no title database. A changed
-  save is committed on a normal exit. Without `--save`, writes are volatile.
+  save is committed on a normal exit. The runner takes a short advisory
+  lock on the parent directory while checking and replacing the file.
+  If another run has saved different progress or deleted the original,
+  the later commit fails. Use separate files to keep both runs.
+  Without `--save`, writes are volatile.
 - Use private paths for all software, system files, saves, captures and logs.
   Keep them out of source control.
 

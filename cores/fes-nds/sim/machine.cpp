@@ -44,6 +44,7 @@ static uint64_t wall_clock() {
 struct Machine {
     Vnds_machine dut;
     Image image;
+    const Bytes original_save;
     Bytes flash, save;
     Panels pixels{}, scan{};
     std::vector<int16_t> sound;
@@ -65,15 +66,15 @@ struct Machine {
 
     Machine(const std::string& path, const std::string& system, const std::string& backup,
             unsigned capacity)
-        : image(read_file(path, Image::max_size)) {
+        : image(read_file(path, Image::max_size)), original_save(read_backup(backup)),
+          save(original_save) {
         if (!system.empty()) {
             image.bios(false, system+"/bios9.bin");
             image.bios(true, system+"/bios7.bin");
             flash = read_file(system+"/firmware.bin", 0x40000);
             image.profile(flash);
         }
-        if (!backup.empty() && std::filesystem::exists(backup)) {
-            save = read_file(backup, 1048576);
+        if (!save.empty()) {
             check(!capacity || save.size() == capacity, "backup size mismatch");
             capacity = save.size();
         }
@@ -321,7 +322,7 @@ int main(int argc, char** argv) try {
     std::optional<checkpoint::Identity> identity;
     if (!resume.empty() || !snapshot.empty()) identity.emplace(m);
     if (!resume.empty()) {
-        checkpoint::restore(resume, m, *identity, !backup.empty() && std::filesystem::exists(backup));
+        checkpoint::restore(resume, m, *identity, !m.original_save.empty());
         std::cout << "resumed after frame " << m.frames << "\n";
     }
     m.stalls |= stalls;
@@ -382,7 +383,7 @@ int main(int argc, char** argv) try {
     // unavailable volume. Persist guest progress before either export.
     if (!backup.empty() && !m.first_fault) {
         check(!m.dut.save_incomplete, "incomplete backup write or erase, previous save left intact");
-        if (m.dirty) commit_save(backup, m.save);
+        if (m.dirty) commit_backup(backup, m.original_save, m.save);
     }
     if (!snapshot.empty() && !m.first_fault) checkpoint::write(snapshot, m, *identity);
     if (!path.empty()) capture(m.pixels, path);

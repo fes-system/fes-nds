@@ -87,8 +87,33 @@ int main() try {
     check(refused, "capture must not overwrite ROM");
     Bytes save(65536, 0xff);
     save[0x1234] = 0x55;
-    commit_save("build/test.sav", save);
-    check(read_file("build/test.sav", 65536) == save, "EEPROM save round trip");
+    const std::string path = "build/test.sav";
+    commit_save(path, save);
+    check(read_backup(path) == save, "EEPROM save round trip");
+
+    // Two runs read the same image and edit different bytes. A late exit
+    // must not roll back a successful earlier commit or recreate a deletion.
+    Bytes newer(save), late(save);
+    newer[9] = 0x11;
+    late[7] = 0x22;
+    auto conflict = [&](const Bytes& original) {
+        try {
+            commit_backup(path, original, late);
+        } catch (const std::runtime_error& e) {
+            if (std::string(e.what()).find("backup changed") == std::string::npos) throw;
+            return;
+        }
+        throw std::runtime_error("stale backup replaced another run's progress");
+    };
+    commit_backup(path, save, newer);
+    conflict(save);
+    conflict({}); // absent when the other run started
+    check(read_backup(path) == newer, "newer backup changed");
+    std::filesystem::remove(path);
+    conflict(save);
+    check(!std::filesystem::exists(path), "deleted backup recreated");
+    commit_backup(path, {}, save);
+    check(read_backup(path) == save, "new backup not committed");
     std::cout << "PASS direct loader, RAM boundaries, Thumb, malformed headers, profile\n";
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << "\n";
