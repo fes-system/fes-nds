@@ -907,6 +907,66 @@ static void segments(Video& v) {
     v.expect(io+0x60,0);
 }
 
+static void clipped_segments(Video& v) {
+    v.reset();
+    v.write(power,0x820f);
+    v.write(io,0x10108);
+    v.write(pal,blue);
+    v.write(io+0x354,0x7fff);
+    v.write(io+0x580,0xbfffa000); // upper 256 by 32
+    auto vertex = [&](int x,int y,int z,unsigned color) {
+        v.write(io+0x480,color);
+        v.write(io+0x48c,(uint32_t((16-y)*256)<<16) | uint16_t((x-128)*32));
+        v.write(io+0x48c,uint16_t(z));
+    };
+    auto segment = [&](int x1,int x2,int y,unsigned lone, int z1=0, unsigned flags=0x1f0000) {
+        v.write(io+0x4a4,flags); // no front or back faces enabled
+        v.write(io+0x500,0);
+        for (unsigned i=0; i<3; ++i) {
+            if (i==lone) vertex(x1,y,z1,red);
+            else vertex(x2,y,0,red);
+        }
+        v.write(io+0x504,0);
+    };
+    for (unsigned i=0; i<3; ++i) {
+        segment(-8,8,1+i,i);      // two surviving copies, four vertices after clipping
+        segment(248,264,1+i,i);   // one surviving endpoint, three vertices
+        segment(-128,384,4+i,i); // both endpoints outside opposite planes
+    }
+    segment(32,64,7,0,-8192);
+    segment(32,64,8,0,8192);
+    segment(32,64,9,0,8192,0x1f1000); // enable far-plane intersections
+    segment(-32,-8,10,0);
+    // Opposite Y planes.
+    v.write(io+0x500,0);
+    vertex(128,-16,0,green);
+    vertex(128,48,0,green);
+    vertex(128,48,0,green);
+    v.write(io+0x504,0);
+    // The two cuts coincide but none of the input positions did.
+    // These are collinear vertices of an ordinary culled triangle.
+    v.write(io+0x500,0);
+    vertex(-64,11,0,green);
+    vertex(-8,11,0,green);
+    vertex(32,11,0,green);
+    v.write(io+0x504,0);
+    for (unsigned i=0;i<5200;++i) v.step();
+    v.expect(io+0x600,0x06000000);
+    v.expect(io+0x604,0x002d000c); // 45 clipped vertices, 12 line polygons
+
+    v.write(io+0x540,0);
+    while (v.clock%2130) v.step();
+    v.clock=191*2130;
+    while (v.clock<192*2130) v.step();
+    v.frame("clipped lines",[](unsigned x,unsigned y) {
+        if ((y>=1 && y<=3 && (x<8 || x>=248)) || (y>=4 && y<=6) ||
+            ((y==7 || y==9) && x>=48 && x<64)) return red;
+        return x==128 ? green : blue;
+    },32);
+    v.expect(io+0x60,0);
+}
+
+
 static void single_dots(Video& v) {
     v.reset();
     v.write(power,0x820f);
@@ -2014,6 +2074,7 @@ static void textures(Video& v) {
 int main() try {
     Video v;
     segments(v);
+    clipped_segments(v);
     single_dots(v);
     w_buffer(v);
     depth_order(v);

@@ -156,7 +156,9 @@ module nds_video_gx (
     // GBATEK Line Segments. Repeated-vertex triangles with nonzero
     // extent have no face to cull. Their two vectors from A are
     // identical, or one is zero. OR selects the full signed vector.
-    wire segment = repeated && a[48] && b[48] && c[48] && !same_xy;
+    // When both copies survive clipping, the two cut points form
+    // a four-vertex fan. Its two triangles describe the same line.
+    wire segment = repeated && !counted && a[48] && b[48] && c[48] && !same_xy;
     wire signed [9:0] dx = dx1 | dx2, dy = dy1 | dy2;
     wire [9:0] ax = dx < 0 ? -dx : dx;
     wire [9:0] ay = dy < 0 ? -dy : dy;

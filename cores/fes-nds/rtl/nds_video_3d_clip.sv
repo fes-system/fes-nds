@@ -138,6 +138,11 @@ module nds_video_3d_clip (
         end else if (ce) begin
             if (pop) rd <= rd + 1'b1;
             if (push) wr <= wr + 1'b1;
+            // Compare original XYZW pairs on the first walk around
+            // the face. Both paths start with the closing edge. Later
+            // passes may introduce coincident cuts on ordinary faces.
+            if (check_pair && (state == EDGE || state == PROJECT) &&
+                previous[127:0] == head[127:0]) repeated <= 1;
             case (state)
                 IDLE: begin
                     if (begin_list) begin
@@ -157,6 +162,8 @@ module nds_video_3d_clip (
                             all_out <= '1;
                             // A culled face still supplies strip coordinates,
                             // but GX allocated no vertex RAM for that pair.
+                            check_pair <= !kind[0];
+                            repeated <= 0;
                             reuse_pair <= joined && prior_counted;
                             joined <= 0;
                         end
@@ -183,12 +190,7 @@ module nds_video_3d_clip (
                         added <= size - (reuse_pair && ~|any_out ? 4'd2 : 4'd0);
                         joined <= kind[1] && ~|any_out;
                         position <= 0;
-                        // Compare the three original triangle edges before
-                        // projection. Reusing the clipping endpoint register
-                        // includes the closing edge and needs one XYZW test.
                         previous <= tail;
-                        check_pair <= !kind[0] && ~|any_out;
-                        repeated <= 0;
                         state <= PROJECT;
                     end else if (any_out[plane]) begin
                         remaining <= size;
@@ -238,13 +240,13 @@ module nds_video_3d_clip (
                     previous <= head;
                     remaining <= remaining - 1'b1;
                     if (remaining == 1) begin
+                        check_pair <= 0;
                         plane <= plane + 1'b1;
                         state <= SELECT;
                     end else state <= EDGE;
                 end
                 PROJECT: begin
                     previous <= head;
-                    if (check_pair && previous[127:0] == head[127:0]) repeated <= 1;
                     // Retain full precision for the inclusive 1-dot
                     // cutoff. The last fan triangle sees every vertex.
                     if (position == 0 || w < nearest_w) nearest_w <= w;
