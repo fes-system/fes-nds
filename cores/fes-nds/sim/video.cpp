@@ -214,6 +214,72 @@ static void framebuffer(Video& v) {
     },33);
 }
 
+static void affine_lines(Video& v) {
+    v.reset();
+    v.write(power,0x8203);
+    v.write(banks,0x00840081); // A and C, one direct bitmap per engine
+    auto color = [](unsigned engine,unsigned x,unsigned y) {
+        return (engine<<14) | (y<<7) | (x&127);
+    };
+    for (unsigned e=0; e<2; ++e) {
+        unsigned regs=io+0x1000*e;
+        for (unsigned y=0; y<32; ++y) for (unsigned x=0; x<128; x+=2)
+            v.write(bg+0x200000*e+256*y+2*x,
+                    0x80008000 | color(e,x,y) | (color(e,x+1,y)<<16));
+        v.write(regs,0x12c05);
+        v.write(regs+0x0c,0x20842084);
+        v.write(regs+0x40,128);
+        v.write(regs+0x44,192);
+        v.write(regs+0x48,0x00080004); // BG2 on left and BG3 on right
+        v.write(regs+0x20,0x01800100); // X starts at 2.25, advances by 1.5
+        v.write(regs+0x24,0x01000000);
+        v.write(regs+0x28,0x240);
+        v.write(regs+0x2c,4<<8);
+        v.write(regs+0x30,0xff800100); // X starts at 10, advances by -0.5
+        v.write(regs+0x34,0x01000000);
+        v.write(regs+0x38,10<<8);
+        v.write(regs+0x3c,8<<8);
+    }
+    while (v.clock%2130) v.step();
+    v.clock=261*2130;
+    do v.step(); while (v.clock);
+    unsigned count=0;
+    while (v.clock<8*2130) {
+        // Rewriting the integer byte preserves the programmed fraction
+        // of 0x40 even after the live value has reached 0xc0.
+        if (v.clock==2*2130+1700) v.write(io+0x28,17<<8,2);
+        else if (v.clock==2*2130+1701) v.write(io+0x1030,0x00800000,12);
+        else if (v.clock==3*2130+63*6) v.write(io+0x2c,23<<8);
+        else if (v.clock==4*2130+1700) v.write(io+0x1034,0xff000000,12);
+        else {
+            if (v.clock%2130==1605) { v.step(false); v.step(false); }
+            v.step();
+        }
+        if (!v.dut.pixel_valid) continue;
+        unsigned x=count%256, y=count/256;
+        check(v.dut.pixel_x==x && v.dut.pixel_y==y,"affine scan coordinates");
+        constexpr unsigned ax[] = {2,3,5,17,18,20,21,23};
+        constexpr unsigned bx[] = {10,9,9,8,9,9,10,10};
+        // The mid-line write on A reaches the next pixel. New PB/PD
+        // values on B affect future steps without moving prior rows.
+        unsigned ay = y<3 || (y==3 && x<64) ? y+4 : y+20;
+        unsigned by = y<=5 ? y+8 : 18-y;
+        unsigned a = x<128 ? color(0,x+ax[y],ay) : color(0,x+(20-y)/2,y+8);
+        unsigned b = x<128 ? color(1,x+2+3*y/2,y+4) : color(1,x+bx[y],by);
+        check(v.dut.top_rgb==a,"A affine reference update");
+        check(v.dut.bottom_rgb==b,"B affine step update");
+        ++count;
+    }
+    check(count==8*256,"affine scan length");
+    v.frame("A affine reload",[&](unsigned x,unsigned y) {
+        return x<128 ? color(0,x+17+3*y/2,y+23) : color(0,x+(20-y)/2,y+8);
+    },4);
+    v.write(power,0x0203);
+    v.frame("B affine reload",[&](unsigned x,unsigned y) {
+        return x<128 ? color(1,x+2+3*y/2,y+4) : color(1,x+10+y/2,8-y);
+    },4);
+}
+
 static void capture(Video& v) {
     v.reset();
     v.write(power,0x8203);
@@ -1824,6 +1890,7 @@ int main() try {
     strip_count(v);
     memory(v);
     framebuffer(v);
+    affine_lines(v);
     capture(v);
     cross_bank_text(v);
     layers(v);

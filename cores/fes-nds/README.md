@@ -174,6 +174,25 @@ textures latch the combined VRAM replies on that same free edge. A map
 or texture index can then select the next fetch without a combinational
 path between banks. The video bench checks a map in B selecting tiles in D.
 
+Each engine keeps [live BG2 and BG3 origins](https://mgba-emu.github.io/gbatek/#internal-reference-point-registers).
+At HBlank they advance by the signed PB and PD steps before DMA runs.
+A reference write updates that axis immediately. Partial writes merge with
+the programmed register. The next frame reloads both axes from those
+registers. Vertical mosaic looks back with the current step, so a change
+inside a mosaic block may affect its appearance.
+
+[Ribbons](diagnostic/ribbons9.S) programs two repeated, fixed-destination
+HBlank DMAs. On the upper LCD, DMA0 varies the X step over a 64-row
+cycle. On the mirrored lower LCD, DMA1 replaces the X reference with a
+quadratic curve. Both backgrounds wrap around a 128 × 128 direct-color
+bitmap. The [pixel test](sim/ribbons.py) uses a closed-form position
+for each row and checks both LCDs after four frames with memory stalls.
+
+```sh
+make build/machine/Vnds_machine build/ribbons.nds
+python3 sim/ribbons.py build/machine/Vnds_machine build/ribbons.nds
+```
+
 Each sprite engine shares one RAM between its current scanline
 and the one under construction. OAM fetches concurrent with a CPU write
 consume the original entry. The rasterizer uses free edges for horizontal

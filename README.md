@@ -9,23 +9,24 @@ clock domain. The host supplies backing storage, keys, pen and clock settings,
 and collects the two panel streams and stereo samples. Simulation is much
 slower than real time. There is no FPGA package or qualified game list yet.
 
-| [Beacon](cores/fes-nds/diagnostic/touch.md) | [Cube](cores/fes-nds/diagnostic/cube.md) | Input panels |
-| --- | --- | --- |
-| ![Beacon game after scoring one point](.github/beacon.png) | ![Solid cube rendered by the geometry engine](.github/cube.png) | ![ARM9 and ARM7 panel labels, A and pen down](.github/panels.png) |
+| [Beacon](cores/fes-nds/diagnostic/touch.md) | [Cube](cores/fes-nds/diagnostic/cube.md) | Input panels | [Ribbons](cores/fes-nds/diagnostic/ribbons9.S) |
+| --- | --- | --- | --- |
+| ![Beacon game after scoring one point](.github/beacon.png) | ![Solid cube rendered by the geometry engine](.github/cube.png) | ![ARM9 and ARM7 panel labels, A and pen down](.github/panels.png) | ![Two scanline DMA curves](.github/ribbons.png) |
 
-These are unscaled captures from original test programs. The [fourth program](cores/fes-nds/diagnostic/probe.md)
+These are unscaled captures from original test programs. [Probe](cores/fes-nds/diagnostic/probe.md)
 tests both IRQ stacks, sleep, timers, TCM, card transfers, DMA and IPC.
-A [fifth program](cores/fes-nds/diagnostic/save.md) boots twice to check that
+[The EEPROM test](cores/fes-nds/diagnostic/save.md) boots twice to check that
 a save made through ARM7 serial I/O survives a process restart.
 The [flash guest](cores/fes-nds/diagnostic/save.md#flash-detection-and-recovery)
 identifies a flash chip, programs its final page and leaves damaged data
-untouched. The
-[clock program](cores/fes-nds/diagnostic/clock9.S) sets and rolls back a leap
+untouched. The [clock program](cores/fes-nds/diagnostic/clock9.S) sets and rolls back a leap
 date and tests the ARM7 interrupt line.
 The [Overload test](cores/fes-nds/diagnostic/overload9.S) submits more
 triangles than the prototype can hold and measures missed scanlines.
 The [depth test](cores/fes-nds/diagnostic/wdepth.md) uses ARM9 display
 capture to compare Z and W buffering in both draw orders.
+[Ribbons](cores/fes-nds/diagnostic/ribbons9.S) drives two scrolling
+backgrounds with different DMA operations on every visible scanline.
 
 The [DE25 session simulation](boards/de25nano/nds/README.md) runs the same
 machine through an Avalon host port, external memory bridge and the shared
@@ -102,7 +103,7 @@ build/machine/Vnds_machine build/cube.nds --frames 3 --capture build/sample.ppm
 ```
 
 - `test` lints the complete machine and checks the loader, peripherals, memory arbitration, audio, video, backup devices and offline Wi-Fi registers.
-- `diagnostic` builds nine images and checks guest results on both CPUs. It writes the three raw 256 × 384 PPM captures under `build/`.
+- `diagnostic` builds ten images and checks guest results on both CPUs. It writes the three raw 256 × 384 PPM captures under `build/`.
 - `synth` runs generic Yosys hierarchy, memory and structural checks. This check gives no board fit or timing evidence.
 - `board-guest` boots Beacon through the board transport, loader and display path.
 
