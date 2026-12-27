@@ -302,6 +302,103 @@ static void capture(Video& v) {
     v.frame("main display FIFO",[](unsigned x,unsigned){return x<8 ? x : 0;},1);
 }
 
+static void capture_boundary(Video& v, bool armed, bool high_byte) {
+    v.reset();
+    v.write(power,0x8203);
+    v.write(banks,0x80);
+    v.write(io,0x10000);
+    v.write(pal,green);
+    v.write(lcdc,0x12345678);
+    v.write(io+0x64,armed ? 0x80300000 : 0x00300000);
+    while (v.clock%2130) v.step();
+    v.clock=262*2130;
+    while (v.clock<263*2130-1) v.step();
+    // The enabled edge entering line 0 also accepts a register store.
+    // A masked high byte must preserve the previous capture enable.
+    v.step(false);
+    v.write(io+0x64,armed ? 0x00000003 : 0x80000003,high_byte ? 9 : 1);
+    v.step(false);
+    bool enable=high_byte ? !armed : armed;
+    v.expect(io+0x64,enable ? 0x80300003 : 0x00300003);
+    while (v.clock<12) v.step();
+    v.expect(lcdc,enable ? (green|0x8000)*0x10001 : 0x12345678);
+    while (v.clock%2130) v.step();
+    v.clock=191*2130;
+    while (v.clock<192*2130) v.step();
+    v.expect(io+0x64,0x00300003);
+}
+
+static void master_brightness(Video& v) {
+    v.reset();
+    v.write(power,0x8203);
+    v.write(io,0x20000);
+    v.write(banks,0x80);
+    auto ramp=[](unsigned x) {
+        return (x&31) | ((3*x&31)<<5) | ((31-(x&31))<<10);
+    };
+    for (unsigned x=0; x<256; x+=2)
+        v.write(lcdc+2*x,ramp(x) | (ramp(x+1)<<16));
+    for (unsigned mode : {1u,2u}) for (unsigned factor=0; factor<32; ++factor) {
+        v.write(io+0x6c,(mode<<14)|factor);
+        v.frame("LCDC master brightness",[&](unsigned x,unsigned) {
+            unsigned result=0;
+            for (unsigned shift=0; shift<15; shift+=5) {
+                unsigned c=2*((ramp(x)>>shift)&31);
+                unsigned f=factor<16 ? factor : 16;
+                unsigned value=mode==1 ? c+(63-c)*f/16 : c-c*f/16;
+                result|=(value/2)<<shift;
+            }
+            return result;
+        },1);
+    }
+    // Engine B backdrop. Five-bit arithmetic would produce 23 instead of 24.
+    v.write(power,0x0203);
+    v.write(io+0x1000,0x10000);
+    v.write(pal+0x400,2*0x421);
+    v.write(io+0x106c,0x400c);
+    v.frame("B master brightness",[](unsigned,unsigned){return 24*0x421;},1);
+}
+
+static void window_blend(Video& v) {
+    v.reset();
+    v.write(power,0x820f);
+    v.write(io,0x12108);
+    v.write(io+0x350,0x000f0000|red); // Translucent 3D rear plane.
+    v.write(io+0x354,0x7fff);
+    v.write(pal,blue);
+    v.write(io+0x40,0x2080);
+    v.write(io+0x44,0x0103);
+    auto inside=[](unsigned x,unsigned y){return x>=32 && x<128 && y>=1 && y<3;};
+    v.write(io+0x48,0x00210001); // WIN0 allows BG0 but disables effects.
+    v.write(io+0x50,0x2041); // Backdrop as second target.
+    constexpr unsigned purple=15|(15<<10);
+    v.frame("3D window alpha",[](unsigned,unsigned){return purple;},4);
+    v.write(io+0x48,0x00210000);
+    v.frame("3D window hidden",[&](unsigned x,unsigned y){
+        return inside(x,y) ? blue : purple;
+    },4);
+    v.write(io+0x48,0x00210001);
+    v.write(io+0x50,0x0081); // No second target. Brightness still obeys WIN0.
+    v.write(io+0x54,16);
+    v.frame("3D window brighten",[&](unsigned x,unsigned y){
+        return inside(x,y) ? red : 0x7fffu;
+    },4);
+    // A translucent sprite displaces BG0 across the window boundary.
+    v.write(banks,0x82);
+    for (unsigned n=1; n<128; ++n) v.write(oam+n*8,0x200);
+    v.write(oam,(124u<<16)|0x0401);
+    v.write(oam+4,0);
+    v.write(pal+0x200,green<<16);
+    for (unsigned n=0; n<8; ++n) v.write(ob+4*n,0x11111111);
+    v.write(io+0x48,0x00310011);
+    v.write(io+0x50,0x08082100);
+    v.write(io,0x13108);
+    v.frame("OBJ over 3D window",[&](unsigned x,unsigned y){
+        if (x>=124 && x<132 && y>=1) return inside(x,y) ? green : 15u+15*32;
+        return purple;
+    },4);
+}
+
 static void cross_bank_text(Video& v) {
     // BG2 issues the character fetch one bus tick after its map fetch.
     // The map in B alternates tile numbers 16 and 32 in D, exercising
@@ -1925,6 +2022,10 @@ int main() try {
     framebuffer(v);
     affine_lines(v);
     capture(v);
+    for (bool armed : {false,true})
+        for (bool high_byte : {false,true}) capture_boundary(v,armed,high_byte);
+    master_brightness(v);
+    window_blend(v);
     cross_bank_text(v);
     layers(v);
     mosaic(v);

@@ -293,17 +293,26 @@ module nds_video_engine #(
         end
     end
 
-    function automatic [4:0] adjust(input logic [4:0] c, amount, input logic [1:0] op);
+    // MASTER_BRIGHT operates on six-bit intensities. 2D and direct
+    // display RGB555 expand by shifting left. Keep the low bit through
+    // the adjustment, then truncate for the RGB555 panel interface.
+    function automatic [4:0] adjust(input logic [4:0] c, amount, input logic [1:0] op,
+                                    input logic final_stage);
         logic [4:0] scale;
+        logic [9:0] intensity, maximum;
+        logic [5:0] level;
         logic [9:0] unused_change;
         begin
             scale = amount > 16 ? 16 : amount;
-            unused_change = (op == 1 ? 10'd31 - {5'b0,c} : {5'b0,c}) * scale;
+            intensity = final_stage ? {4'd0,c,1'b0} : {5'd0,c};
+            maximum = final_stage ? 10'd63 : 10'd31;
+            unused_change = (op == 1 ? maximum - intensity : intensity) * scale;
             case (op)
-                1: adjust = c + unused_change[8:4];
-                2: adjust = c - unused_change[8:4];
-                default: adjust = c;
+                1: level = intensity[5:0] + unused_change[9:4];
+                2: level = intensity[5:0] - unused_change[9:4];
+                default: level = intensity[5:0];
             endcase
+            adjust = final_stage ? level[5:1] : level[4:0];
         end
     endfunction
     function automatic [4:0] mix_channel(input logic [4:0] a, b, wa, wb);
@@ -315,17 +324,19 @@ module nds_video_engine #(
     endfunction
 
     logic [14:0] mixed;
-    wire mix_on = target2 && (semi || (target1 && blend[7:6] == 1));
+    // GBATEK, DS 3D Final 2D Output. A translucent BG0 winner is
+    // necessarily 3D. Its blend bypasses only the window effects bit.
+    wire gx_blend = !SUB && semi && best[2:0] == 3'd1;
+    wire mix_on = target2 && (effects || gx_blend) && (semi || (target1 && blend[7:6] == 1));
     wire [4:0] wa = alpha == 0 ? blend[20:16] : alpha;
     wire [4:0] wb = alpha == 0 ? blend[28:24] : 5'd16 - alpha;
     wire [14:0] source = display[17] ? direct_rgb : frame_color;
     wire blank = !lcd_on || !powered || display[7] || display[17:16] == 0;
     for (genvar n = 0; n < 15; n += 5) begin : g_channel
         wire [4:0] c = first[n+:5];
-        assign mixed[n+:5] = !effects ? c :
-            mix_on ? mix_channel(c, second[n+:5], wa, wb) :
-            target1 && blend[7] ? adjust(c,fade,blend[6] ? 2 : 1) : c;
-        assign rgb[n+:5] = blank ? 31 : adjust(source[n+:5],master[4:0],master[15:14]);
+        assign mixed[n+:5] = mix_on ? mix_channel(c, second[n+:5], wa, wb) :
+            effects && target1 && blend[7] ? adjust(c,fade,blend[6] ? 2 : 1,1'b0) : c;
+        assign rgb[n+:5] = blank ? 31 : adjust(source[n+:5],master[4:0],master[15:14],1'b1);
     end
     always_ff @(posedge clk)
         if (ce && phase == 2) frame_color <= mixed;

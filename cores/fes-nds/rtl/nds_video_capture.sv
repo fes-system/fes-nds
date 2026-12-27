@@ -42,8 +42,9 @@ module nds_video_capture (
                 control <= (control & ~mask) | (wdata & mask & MASK);
                 if (wstrb[3] && !wdata[31]) active <= 0;
             end
+            // A simultaneous high-byte store is effective at line zero.
             if (line == 262 && line_cycle == 2129)
-                active <= control[31];
+                active <= write_config && wstrb[3] ? wdata[31] : control[31];
             if (line == 191 && line_cycle == 2129 && active) begin
                 control[31] <= 0;
                 active <= 0;
