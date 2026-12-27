@@ -43,6 +43,7 @@ class NdsIdentityTest(unittest.TestCase):
 
         phase = "loader|guest|machine|phase"
         for node in ("port|stopping~BLOCK_INPUT_MUX_PASSTHROUGH_X95_Y14_N0_I61_dff",
+                     "port|stopping~C4_X99_Y11_N0_I21_dff",
                      "loader|guest|machine|bus_ce~" + site, "loader|backing_reset~0_" + site,
                      "fraction[12]~DUPLICATE_" + site, "fraction[13]~" + site, "fraction[14]~" + site,
                      "fraction[15]~" + site, "fraction[24]~" + site,
@@ -63,6 +64,8 @@ class NdsIdentityTest(unittest.TestCase):
                      "loader|guest|machine|i18~" + site, "loader|guest|machine|i19",
                      "loader|guest|machine|i19~" + site + "~DUPLICATE",
                      "loader|guest|i19~" + site, "fraction[25]~" + site, "fraction[27]~" + site,
+                     "port|stopping~C5_X99_Y11_N0_I21_dff", "port|pause~C4_X99_Y11_N0_I21_dff",
+                     "port|stopping~C4_X99_Y11_N0_I21_dff~DUPLICATE", "stopping~C4_X99_Y11_N0_I21_dff",
                      "loader|guest|machine|bus_ce", "loader|guest|machine|bus_ce~DUPLICATE_" + site,
                      "loader|backing_reset~1_" + site, "loader|guest|backing_reset~0_" + site,
                      "fraction[13]~DUPLICATE_" + site, "fraction[16]~" + site,
