@@ -1,14 +1,54 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Run the DS identity checks against the assembled FES package codec."""
+import hashlib
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
-from boards.de25nano.nds import test_identity
+from boards.de25nano.nds import assembly, test_identity
+from boards.de25nano.scanout import machine_findings, nds_bank
 
 
 class NdsIdentityTest(unittest.TestCase):
+    def test_signoff_sources_match_the_assembled_board(self):
+        # Check both reviews before a fit. The family basis table binds
+        # source paths while the Bank B review binds the staged wrapper.
+        fes = Path(__file__).resolve().parents[3]
+        captured = assembly.capture(fes)
+        table = machine_findings.bases("fes.nds")
+        inputs = {path: hashlib.sha256(captured[assembly.MODULE + "/" + path]).hexdigest()
+                  for path in (*table.SOURCES, table.TABLE)}
+        bound = machine_findings.sources({"source_inputs": inputs}, table)
+        self.assertEqual(bound["boards/de25nano/nds/nds_emif.sv"],
+                         nds_bank.PINNED["fes_fpga_ddr/nds_emif.sv"])
+
+    def test_endpoint_tension_variants(self):
+        bases = machine_findings.bases("fes.nds").BASES
+        prefix = "soc_inst|subsys_periph|fes_scanout|fes_scanout|session|"
+
+        def review(node):
+            report = ("; TMC-20602 - Endpoint tension ; Low ; 1 ;\n"
+                      "Status: Failed\n; TMC-20602 - Endpoint tension ;\n"
+                      f"; Register Name ; Waived ;\n; {prefix}{node} ; ;\n")
+            return machine_findings.review(report, "", bases)
+
+        site = "BLOCK_INPUT_MUX_PASSTHROUGH_X113_Y22_N0_I3_dff"
+        phase = "loader|guest|machine|phase"
+        for node in ("port|stopping~BLOCK_INPUT_MUX_PASSTHROUGH_X95_Y14_N0_I61_dff",
+                     "LessThan_0~3_" + site, "LessThan_0~4_" + site,
+                     "LessThan_0~6_BLOCK_INPUT_MUX_PASSTHROUGH_X113_Y22_N0_I61_dff",
+                     phase, phase + "~DUPLICATE"):
+            with self.subTest(node=node):
+                result, = review(node)
+                self.assertEqual(result["violations"], 1)
+        for node in ("port|pause~" + site, "port|stopping~" + site + "~DUPLICATE",
+                     "LessThan_0~5_" + site, "LessThan_1~4_" + site,
+                     "LessThan_0~6_" + site.replace("_N0", ""),
+                     phase + "~DUPLICATE1", "machine|phase~DUPLICATE"):
+            with self.subTest(node=node), self.assertRaisesRegex(machine_findings.BuildError, "matches 0 bases"):
+                review(node)
+
     def test_assembly(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

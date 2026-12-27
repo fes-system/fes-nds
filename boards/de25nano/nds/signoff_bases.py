@@ -12,7 +12,7 @@ from boards.de25nano.scanout.machine_findings import E, advisory
 TABLE = 'boards/de25nano/nds/signoff_bases.py'
 TOGGLE_ASSIGNMENT = ()
 SOURCES = {
-    'boards/de25nano/nds/nds_emif.sv': 'b8f41397f1b1326f4a5fe28032e51955d7e62b87d6b1ba21d94a94ebce22037f',
+    'boards/de25nano/nds/nds_emif.sv': '0d2c8f8247717b0905730f8e57a86cfc7579883797e9ebf7c8d3b6ea60a1de95',
     'boards/de25nano/nds/fes_de25_nds.sv': '1d1d94d0a0dd9dd84573cd159daeaee5b6c4c45b54b68a7caa1e925f9c3a6d8d',
     'boards/de25nano/nds/physical.py': '7cc59cb3167ef21e505a5f0678f3925b6b062ac09ef287d30dc238c4a37a6a1c',
     'boards/de25nano/nds/emif.py': '8b9096b9d6b00999790a0eeaebc821381cf9a265c05ce6fa6674a119839bbaef',
@@ -53,6 +53,7 @@ _LOADER = _SESSION + re.escape('loader|')
 _GUEST = _LOADER + re.escape('guest|')
 _REGISTER = r'[A-Za-z0-9_.~\[\]]+(?:\|[A-Za-z0-9_.~\[\]]+)*'
 _COPY = r'(?:~DUPLICATE)?'
+_BLOCK_INPUT = r'BLOCK_INPUT_MUX_PASSTHROUGH_X\d+_Y\d+_N\d+_I\d+_dff'
 
 BASES = (
     _storage('window-command', _window('cmd'), 160, '0.8', 4),
@@ -61,17 +62,18 @@ BASES = (
     _storage('bank-read', _READ_FIFO, 1280, '6.2', 6),
     _storage('bank-read-tail', _READ_FIFO, 608, '3', 1),
     _tension('nds-guest', _GUEST + r'(?:backing|machine\|(?:bus|cpu\[[01]\]\.processor))\|' + _REGISTER),
-    _tension('nds-phase', _GUEST + re.escape('machine|phase')),
+    # nds_machine divides the guest enable into bus phases.
+    _tension('nds-phase', _GUEST + re.escape('machine|phase') + _COPY),
     _tension('nds-loader', _LOADER +
              r'(?:running|memory_fault|state\.IDLE|firmware_present|rom_bytes\[(?:[2-9]|[12]\d)\]|save_kind\[[0-2]\]|'
              r'i155[12]|Mux_5)(?:~[A-Za-z0-9_.]+)?'),
     _tension('nds-session', _SESSION +
              r'(?:started\[5\]|armed|fraction\[(?:[2-9]|1\d|2[0-6])\]|port\|(?:stopping|pause)|'
              r'window_control\|grant_seen|window\|p0_(?:local_reset|hold_sync\[1\]))' + _COPY),
-    # Quartus retimed the accumulator through three block inputs and
-    # their comparison. The coordinates vary between placements.
-    _tension('nds-enable', _SESSION +
-             r'(?:fraction\[1[0-2]\]~|LessThan_0~3_)BLOCK_INPUT_MUX_PASSTHROUGH_X\d+_Y\d+_N\d+_I\d+_dff'),
+    # Block inputs for the host STOP latch and the session's fractional
+    # tick accumulator and comparison. Coordinates vary between placements.
+    _tension('nds-stop', _SESSION + re.escape('port|stopping~') + _BLOCK_INPUT),
+    _tension('nds-enable', _SESSION + r'(?:fraction\[1[0-2]\]~|LessThan_0~[346]_)' + _BLOCK_INPUT),
     _tension('nds-transport', E + r'transport\|(?:first_seen|healthy|fault_flags\[[1-4]\])' + _COPY),
     _tension('nds-mailbox', E + re.escape('mailbox_core|exec_reset') + _COPY),
     _tension('nds-bank-ready', r'fpga_ddr\|(?:ready_q|bank\|port_reset\|sync_regs\[1\])'),
