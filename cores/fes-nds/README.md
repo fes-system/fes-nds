@@ -250,8 +250,13 @@ to its high byte on that cycle. Clearing it on this edge leaves VRAM
 untouched. Master brightness expands each RGB555 channel by one bit
 and applies the [six-bit adjustment](https://mgba-emu.github.io/gbatek/#400006ch---nds9---master_bright---16bit---master-brightness-updown)
 before reducing to the panel format. Earlier composition still uses
-five-bit channels. A translucent 3D BG0 in front of an eligible second
-target can blend inside a window with effects disabled. The window can
+five-bit channels. A visible 3D BG0 pixel over a selected second target
+uses its own blend weights ahead of the brightness effect. This includes
+opaque pixels, which retain their color. An intervening layer that is
+not selected as the second target prevents this blend. See the NITRO
+Programming Manual, table 5-17.
+
+3D BG0 can also blend inside a window with effects disabled. The window can
 still hide BG0. This implements the [window exception described in GBATEK](https://mgba-emu.github.io/gbatek/#ds-3d-final-2d-output)
 as a working assumption pending comparison with an original DS.
 

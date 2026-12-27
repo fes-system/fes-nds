@@ -388,6 +388,21 @@ static void window_blend(Video& v) {
     v.frame("3D window brighten",[&](unsigned x,unsigned y){
         return inside(x,y) ? red : 0x7fffu;
     },4);
+    // NITRO Programming Manual, Table 5-17. Full 3D alpha still
+    // selects blending ahead of brightness when target 2 is adjacent.
+    v.write(io+0x350,0x001f0000|red);
+    v.write(io+0x50,0x2081);
+    v.frame("opaque 3D over target 2",[](unsigned,unsigned){return red;},4);
+    v.write(io+0x50,0x20c1);
+    v.frame("opaque 3D before darken",[](unsigned,unsigned){return red;},4);
+    v.write(io+0x50,0x00c1);
+    v.frame("opaque 3D without target 2",[&](unsigned x,unsigned y){
+        return inside(x,y) ? red : 0u;
+    },4);
+    v.write(io+0x350,red);
+    v.write(io+0x50,0x2081);
+    v.frame("transparent 3D cutout",[](unsigned,unsigned){return blue;},4);
+    v.write(io+0x350,0x000f0000|red);
     // A translucent sprite displaces BG0 across the window boundary.
     v.write(banks,0x82);
     for (unsigned n=1; n<128; ++n) v.write(oam+n*8,0x200);
@@ -401,6 +416,15 @@ static void window_blend(Video& v) {
     v.frame("OBJ over 3D window",[&](unsigned x,unsigned y){
         if (x>=124 && x<132 && y>=1) return inside(x,y) ? green : 15u+15*32;
         return purple;
+    },4);
+    // Move the sprite behind BG0. As an unselected second layer it
+    // blocks blending with the backdrop, so brightness can apply again.
+    v.write(oam+4,0x0400);
+    v.write(io+0x350,0x001f0000|red);
+    v.write(io+0x50,0x2081);
+    v.frame("opaque 3D over non-target OBJ",[&](unsigned x,unsigned y){
+        bool blocked=x>=124 && x<132 && y>=1;
+        return blocked && !inside(x,y) ? 0x7fffu : red;
     },4);
 }
 

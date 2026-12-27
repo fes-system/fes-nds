@@ -230,7 +230,7 @@ module nds_video_engine #(
     logic [4:0] rank_q;
     logic [2:0] id_q;
     logic [4:0] alpha_q;
-    logic semi_q, effects_q, effects;
+    logic auto_blend_q, effects_q, effects;
     wire [1:0] layer = phase == 1 ? 0 : phase == 2 ? 1 : phase == 4 ? 2 : 3;
     wire [5:0] mask = phase == 1 ? region : saved_region;
     wire [15:0] cfg = cnt[layer];
@@ -242,7 +242,7 @@ module nds_video_engine #(
             direct_q <= !backdrop && (object ? obj[20] : direct);
             direct_q_rgb <= object ? obj[14:0] : bg_rgb;
             extended_q <= !backdrop && (object ? obj[15] && display[31] : extended);
-            semi_q <= object && (obj[21] || obj[20]);
+            auto_blend_q <= object && (obj[21] || obj[20]);
             alpha_q <= object && obj[20] ? {1'b0,obj[19:16]} + 5'd1 : 0;
             if (!SUB && phase == 1 && display[3]) begin
                 visible_q <= mask[0] && display[8] && |gx_pixel[19:15];
@@ -250,7 +250,9 @@ module nds_video_engine #(
                 direct_q_rgb <= gx_pixel[14:0];
                 rank_q <= {cfg[1:0],3'd1};
                 id_q <= 0;
-                semi_q <= gx_pixel[19:15] < 31;
+                // NITRO Table 5-17: 3D over a second target always
+                // blends, even at alpha 31 (16:0), before brightness.
+                auto_blend_q <= 1;
                 alpha_q <= {1'b0,gx_pixel[19:16]} + {4'd0,gx_pixel[15]};
             end else if (object) begin
                 visible_q <= mask[4] && display[12] && obj[24];
@@ -273,7 +275,7 @@ module nds_video_engine #(
     // Order by priority, breaking ties OBJ before BG0 before BG1 etc.
     logic [4:0] best, runner;
     logic [14:0] first, second;
-    logic target1, best_target2, target2, semi;
+    logic target1, best_target2, target2, auto_blend;
     logic [4:0] alpha;
     always_ff @(posedge clk) begin
         if (ce) begin
@@ -285,7 +287,7 @@ module nds_video_engine #(
                 target1 <= blend[{2'd0,id_q}];
                 best_target2 <= visible_q && blend[8+id_q];
                 target2 <= 0;
-                semi <= semi_q;
+                auto_blend <= auto_blend_q;
                 alpha <= alpha_q;
             end else if (visible_q) begin
                 if (rank_q <= best) begin
@@ -296,7 +298,7 @@ module nds_video_engine #(
                     best <= rank_q;
                     target1 <= blend[{2'd0,id_q}];
                     best_target2 <= blend[8+id_q];
-                    semi <= semi_q;
+                    auto_blend <= auto_blend_q;
                     alpha <= alpha_q;
                 end else if (rank_q <= runner) begin
                     second <= color;
@@ -338,10 +340,10 @@ module nds_video_engine #(
     endfunction
 
     logic [14:0] mixed;
-    // GBATEK, DS 3D Final 2D Output. A translucent BG0 winner is
-    // necessarily 3D. Its blend bypasses only the window effects bit.
-    wire gx_blend = !SUB && semi && best[2:0] == 3'd1;
-    wire mix_on = target2 && (effects || gx_blend) && (semi || (target1 && blend[7:6] == 1));
+    // Only 3D BG0 can blend automatically through a window whose
+    // effects bit is clear. The next visible layer must be target 2.
+    wire gx_blend = !SUB && auto_blend && best[2:0] == 3'd1;
+    wire mix_on = target2 && (effects || gx_blend) && (auto_blend || (target1 && blend[7:6] == 1));
     wire [4:0] wa = alpha == 0 ? blend[20:16] : alpha;
     wire [4:0] wb = alpha == 0 ? blend[28:24] : 5'd16 - alpha;
     wire [14:0] source = display[17] ? direct_rgb : frame_color;
