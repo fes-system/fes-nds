@@ -53,16 +53,17 @@ struct Bench {
     }
 };
 
+static constexpr unsigned timer_periods[] = {1, 64, 256, 1024};
+
 static void timers(Bench& b) {
-    const unsigned periods[] = {1, 64, 256, 1024};
     for (unsigned scale = 0; scale < 4; ++scale) {
         b.reset();
         b.step(arm9, timer, 0x00c4ffff | (scale << 16), 15);
         b.step(arm9, timer, 0, 4, false);
         check(!b.events, "timer advanced when ce=0");
-        for (unsigned n = 1; n <= 2 * periods[scale]; ++n) {
+        for (unsigned n = 1; n <= 2 * timer_periods[scale]; ++n) {
             check(b.step(arm9, timer) == (0x00c0ffff | (scale << 16)), "timer 0 control");
-            check(b.events == (n % periods[scale] ? 0 : 8), "timer period");
+            check(b.events == (n % timer_periods[scale] ? 0 : 8), "timer period");
         }
     }
     for (int cpu : {arm7, arm9}) {
@@ -79,6 +80,47 @@ static void timers(Bench& b) {
         uint32_t frozen = b.step(cpu, timer);
         check(b.step(cpu, timer) == frozen, "stop");
         check(!b.step(1 - cpu, timer), "timer CPU isolation");
+    }
+}
+
+// Bracket an overflow without assuming which write wins on the edge
+// itself. A reload change must leave the running count and divider alone.
+static void timer_edges(Bench& b) {
+    for (int cpu : {arm9, arm7}) {
+        for (unsigned scale = 0; scale < 4; ++scale) {
+            const unsigned p = timer_periods[scale];
+            b.reset();
+            b.step(cpu, timer + 12, 0x00c5ffff, 15);
+            b.step(cpu, timer + 8, 0x0086fffe, 15); // Silent carry into timer 3.
+            b.step(cpu, timer + 4, 0x00c7fffe, 15);
+            b.step(cpu, timer, 0x00c0fffd | (scale << 16), 15);
+
+            // Periods in prescaled ticks become 3, 2, 4 and 4.
+            const uint64_t irq[] = {0, 0x08, 0x18, 0x08, 0x58};
+            unsigned carries = 0;
+            for (unsigned n = 1; n <= 13 * p; ++n) {
+                if (n == 3 * p || n == 13 * p) {
+                    b.d.sleep_tick = 1;
+                    b.step(cpu, timer, 0, 15, false);
+                    check(!b.events, "timer fired in sleep");
+                    b.d.sleep_tick = 0;
+                }
+                if (n == 3 * p - 1) b.step(cpu, timer, 0xfe, 1);
+                else if (n == 3 * p + 1) b.step(cpu, timer, 0xfffc, 3);
+                else b.step();
+
+                const bool overflow = n == 3 * p || n == 5 * p || n == 9 * p || n == 13 * p;
+                const auto expected = overflow ? irq[++carries] : 0;
+                check(b.events == (expected << (32 * cpu)), "timer reload or cascade IRQ timing");
+                if (!overflow) continue;
+                auto peek = [&](unsigned i) {
+                    return b.step(cpu, timer + 4 * i, 0, 0, false) & 0xffff;
+                };
+                check(peek(0) == (carries == 1 ? 0xfffeu : 0xfffcu), "timer overflow reload");
+                check(peek(1) == 0xfffe + (carries & 1), "first cascade count");
+                check(peek(2) == 0xfffe + ((carries >> 1) & 1), "second cascade count");
+            }
+        }
     }
 }
 
@@ -289,6 +331,7 @@ int main() {
     try {
         Bench b;
         timers(b);
+        timer_edges(b);
         keypad(b);
         math(b);
         math_timing(b);
