@@ -30,7 +30,7 @@ module nds_video_fifo (
     logic [31:0] packet;
     logic [4:0] pos;
     logic [7:0] head, tail;
-    logic [39:0] fifo [0:255];
+    (* ramstyle = "MLAB, no_rw_check" *) logic [39:0] fifo [0:255];
     logic [39:0] read_q, bypass_q;
     logic bypass;
     wire [5:0] length = words(packet[7:0]);
