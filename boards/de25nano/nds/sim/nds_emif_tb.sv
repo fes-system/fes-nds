@@ -3,7 +3,11 @@
 module nds_emif_tb;
     logic clock50 = 0, ddram_clk = 0, ninit_done = 1, board_ok = 1;
     wire cal_reset_n, axi_reset, memory_ready;
-    initial forever #5 ddram_clk = !ddram_clk;
+    logic run_ddram = 1;
+    initial forever begin
+        #5;
+        if (run_ddram) ddram_clk = !ddram_clk;
+    end
     initial begin
         #2;
         forever #10 clock50 = !clock50;
@@ -56,19 +60,20 @@ module nds_emif_tb;
     endtask
 
     // Delay both channels. A bad response must never end the polling loop.
-    task automatic reply(input logic [1:0] resp, input logic [31:0] status);
+    task automatic reply(input logic [1:0] resp, input logic [31:0] status,
+                         input logic held = 0);
         wait (`CAL(arvalid));
         repeat (3) begin
             cal_tick();
             if (!`CAL(arvalid) || `CAL(araddr) != 27'h5000400 || `CAL(rready) ||
-                memory_ready || axi_reset) $fatal(1, "stalled calibration address");
+                memory_ready || axi_reset !== held) $fatal(1, "stalled calibration address");
         end
         `CAL(arready) = 1;
         cal_tick();
         `CAL(arready) = 0;
         repeat (2) begin
             cal_tick();
-            if (`CAL(arvalid) || !`CAL(rready) || memory_ready || axi_reset)
+            if (`CAL(arvalid) || !`CAL(rready) || memory_ready || axi_reset !== held)
                 $fatal(1, "stalled calibration read");
         end
         `CAL(rdata) = status;
@@ -180,6 +185,23 @@ module nds_emif_tb;
         reply(0,1);
         repeat (5) user_tick(0);
         `AXI(ctrl_ready_reset_n) = 1;
+        user_tick(1);
+
+        // Pulse configuration reset entirely between user edges. Complete
+        // a new calibration while the AXI clock is still stopped.
+        @(negedge ddram_clk);
+        run_ddram = 0;
+        ninit_done = 1;
+        #1;
+        if (!axi_reset || dut.bank.memory.reset_reset_n || memory_ready || cal_reset_n)
+            $fatal(1, "stopped clock configuration loss");
+        ninit_done = 0;
+        reply(0,1,1);
+        if (!axi_reset || dut.bank.memory.reset_reset_n || memory_ready)
+            $fatal(1, "AXI released without a user edge");
+        run_ddram = 1;
+        release_port();
+        repeat (2) user_tick(0);
         user_tick(1);
         $display("PASS Bank B reset, calibration retries, synchronized readiness, AXI responses and pins");
         $finish;

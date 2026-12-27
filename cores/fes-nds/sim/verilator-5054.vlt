@@ -14,7 +14,7 @@ lint_off -rule PROCASSINIT -file "*nds_video_matrix.sv" -match "*'saved_tex_shor
 
 // Bank B calibration and the scanout handshake start inactive.
 lint_off -rule PROCASSINIT -file "*nds_emif.sv" -match "*'calibrated_sync'"
-lint_off -rule PROCASSINIT -file "*nds_emif.sv" -match "*'memory_ready'"
+lint_off -rule PROCASSINIT -file "*nds_emif.sv" -match "*'ready_q'"
 lint_off -rule PROCASSINIT -file "*fes_de25_nds.sv" -match "*'video_initialized'"
 lint_off -rule PROCASSINIT -file "*fes_de25_nds.sv" -match "*'video_ready_source'"
 lint_off -rule PROCASSINIT -file "*fes_de25_nds.sv" -match "*'hdmi_vsync_sync'"

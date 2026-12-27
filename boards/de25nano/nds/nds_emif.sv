@@ -5,7 +5,7 @@
 module nds_emif (
     input  wire clock50, cal_reset_n, ninit_done, ddram_clk,
     output wire axi_reset,
-    output logic memory_ready = 1'b0,
+    output wire memory_ready,
 
     input  wire [29:0] axi_araddr, axi_awaddr,
     input  wire [7:0] axi_arlen, axi_awlen,
@@ -43,15 +43,21 @@ module nds_emif (
     // A loss of readiness stops new work. Outstanding AXI responses must
     // still reach the loader until both endpoints share a controller reset.
     assign axi_reset = !port_reset_n;
+
+    // Mask stale readiness immediately, even with a stopped user clock.
+    // The port reset synchronizer holds reset through two rising edges,
+    // so the pipeline clears before either AXI endpoint can resume.
+    logic ready_q = 1'b0;
+    assign memory_ready = ready_q && port_reset_n;
     (* async_reg = "true", altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS" *)
     logic [1:0] calibrated_sync = 2'b00;
-    always_ff @(posedge ddram_clk or negedge port_reset_n) begin
+    always_ff @(posedge ddram_clk) begin
         if (!port_reset_n) begin
             calibrated_sync <= 0;
-            memory_ready <= 0;
+            ready_q <= 0;
         end else begin
             calibrated_sync <= {calibrated_sync[0], calibrated};
-            memory_ready <= calibrated_sync[1] && controller_ready;
+            ready_q <= calibrated_sync[1] && controller_ready;
         end
     end
 endmodule
