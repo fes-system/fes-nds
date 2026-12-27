@@ -57,7 +57,7 @@ distribution build still needs its own qualification.
 ## Run locally
 
 Install the tools on Debian 13. Point `FES_ROOT` at a FES checkout containing
-the [shared processor](https://github.com/fes-system/fes/tree/dfc70021a1053fd2561fa5fea6466021bf00a41a/sources/misteross/cores/fes-common/rtl/arm).
+the [shared processor](https://github.com/fes-system/fes/tree/53b60b970e44bf966cc831f658167e21f97ffb33/sources/misteross/cores/fes-common/rtl/arm).
 For a standalone build, the following commands fetch the revision used by CI
 from the repository root.
 
@@ -68,7 +68,7 @@ mkdir -p build
 printf 'owner: fes-nds local build\npurpose: shared CPU dependency\nwhen: after simulation\n' > build/OWNER
 git init "$FES_ROOT"
 git -C "$FES_ROOT" sparse-checkout set sources/misteross/cores/fes-common sources/misteross/boards/de25nano sources/libmister-runtime/src/native sources/libmister-runtime/tools
-git -C "$FES_ROOT" fetch --filter=blob:none --depth=1 https://github.com/fes-system/fes dfc70021a1053fd2561fa5fea6466021bf00a41a
+git -C "$FES_ROOT" fetch --filter=blob:none --depth=1 https://github.com/fes-system/fes 53b60b970e44bf966cc831f658167e21f97ffb33
 git -C "$FES_ROOT" checkout --detach FETCH_HEAD
 cd cores/fes-nds
 make machine
