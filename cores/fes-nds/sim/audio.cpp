@@ -258,11 +258,14 @@ static void fast_pcm16(Bench& b) {
     }
     // Same bandwidth on four even or four odd channels. An idle even
     // slot before every odd request makes a 17-clock round instead of 13.
-    for (unsigned first : {0u, 1u}) {
+    // Repeat with the last voice at the mixer snapshot on tick 991.
+    // A one-sample slip then affects the DAC output at tick 1024.
+    for (unsigned lead : {0u, 445u}) for (unsigned first : {0u, 1u}) {
         b.reset();
         b.immediate = true;
         b.words.fill(0);
         b.words[count - 1] = 0x10000000;
+        b.idle(lead);
         unsigned deadline[4]{};
         for (unsigned i = 0; i < 4; ++i) deadline[i] = start_fast(first + 2 * i);
         for (unsigned i = 0; i < 4; ++i) {
