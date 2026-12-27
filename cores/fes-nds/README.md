@@ -175,11 +175,14 @@ one. Position, direction and clip each alternate between two slots.
 Reset selects identity matrices. Short loads supply the missing fourth
 column from identity, independent of the previous slot contents.
 
-Thirteen arrays request MLAB storage. Each has one asynchronous read
-and one clocked write. Four 32 × 32 arrays hold projection, texture and
-direction rows, and four 16 × 32 arrays hold position and clip rows.
-Four more 16 × 32 arrays provide the transposed position copy and
-multiply operand. A 64 × 32 array handles simultaneous CPU readback.
+Thirteen arrays request MLAB storage. Four 32 × 32 arrays hold projection,
+texture and direction rows. Four 16 × 32 arrays hold position and clip
+rows. Four more 16 × 32 arrays provide the transposed position copy and
+multiply operand. Each of these twelve arrays has one clocked write and
+one clocked read. The preceding bus enable fetches the next row or column.
+At a matrix change, that read selects the first entries of the new slot.
+A separate 64 × 32 array keeps one clocked write and an asynchronous
+read so the CPU still sees the active slots on the same MMIO access.
 
 The modelview stack keeps one position and one direction element per
 word in a single-port 512 × 64 memory. Saving a modelview

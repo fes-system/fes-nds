@@ -190,6 +190,24 @@ static void short_forms(Test& t, const Matrix& identity) {
     t.transfer(0x14,20,product,product);
     t.expect(a,a);
 
+    // Scale feeds CLIP immediately. Translation goes through DIRECTION
+    // first. Expose row 3 in the direction registers by swapping rows.
+    Matrix scale=identity, move=identity, swap=identity;
+    for (unsigned i=0; i<3; ++i) {
+        scale[5*i]=x[i];
+        move[12+i]=y[i];
+        t.send(0x1b,scale[5*i],i,i==2);
+    }
+    t.finish(32);
+    t.expect(multiply(scale,a),a);
+    for (unsigned i=0; i<3; ++i) t.send(0x1c,move[12+i],i,i==2);
+    t.finish(48);
+    swap[0]=swap[15]=0;
+    swap[3]=swap[12]=4096;
+    t.matrix(0x18,swap,48);
+    t.expect(multiply(swap,multiply(move,multiply(scale,a))),multiply(swap,multiply(move,a)));
+    t.load(2,a);
+
     // Updating projection and texture several times must preserve their
     // independent saved slots, including the omitted fourth column.
     for (unsigned mode : {0u,3u}) {

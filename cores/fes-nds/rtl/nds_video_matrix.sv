@@ -105,9 +105,6 @@ module nds_video_matrix (
     wire use_dir = state == DIRECTION || state == SAVE || (state == TRANSFORM && vector_op);
     wire use_tex = state == TEX || (state == MULT && mode == 3);
     wire use_clip = state == TRANSFORM && !vector_op;
-    wire [2:0] src_a = use_dir ? {direction,2'd3} :
-                       use_tex ? {1'b1,texture} : {1'b0,projection};
-    wire [1:0] src_b = use_clip ? {1'b1,clip} : {1'b0,position};
     wire constant_a = use_dir ? dir_identity || (dir_short && step[1:0] == 3) :
                       use_tex ? texture == 3 || (tex_short && step[1:0] == 3) :
                                 projection == 3 || (proj_short && step[1:0] == 3);
@@ -115,16 +112,54 @@ module nds_video_matrix (
 
     logic [3:0][31:0] col_a, col_b;
     wire [1:0] dst_row = operand ? 2'd2 : {1'b0,!position};
-    wire [1:0] src_row = state == CLIP ? {1'b0,position} : 2'd2;
+
+    // Fetch on the preceding bus enable. The intervening free clock
+    // still registers the products, so command latency is unchanged.
+    // On a transition to a new operation its first column and row are 0.
+    wire [3:0] read_step = state == IDLE || state == LOAD ||
+                           (state == RESTORE && !modelview) ||
+                           (state == TRANSFORM && step == 3) ? 4'd0 : next_step;
+    wire start_direction = state == MULT && step == 15 && mode == 2 && operation != 'h1b;
+    wire start_clip = state == LOAD || (state == RESTORE && (!modelview || step == 15)) ||
+                      ((state == MULT || state == DIRECTION) && step == 15 && !start_direction);
+    wire [1:0] read_pos = {1'b0,position ^ (modelview && state != DIRECTION)};
+    wire [1:0] src_row = start_clip ? read_pos : state == CLIP ? {1'b0,position} : 2'd2;
+    wire read_clip = state == IDLE ? box_start || opcode == 'h71 ||
+                     (opcode >= 'h23 && opcode <= 'h28) : use_clip;
+    wire [1:0] src_b = read_clip ? {1'b1,clip} : {1'b0,position};
+    logic [2:0] src_a;
+    always_comb begin
+        src_a = use_dir ? {direction,2'd3} :
+                use_tex ? {1'b1,texture} : {1'b0,projection};
+        if (state == IDLE) begin
+            case (opcode)
+                'h11,'h13,'h21,'h32,'h72: src_a = {direction,2'd3};
+                'h22: src_a = {1'b1,texture};
+                default: src_a = mode == 3 ? {1'b1,texture} : {1'b0,projection};
+            endcase
+        end else if (state == TRANSFORM && step == 3) src_a = {1'b1,texture};
+        else if (start_direction) src_a = {direction,2'd3};
+        else if (start_clip) begin
+            src_a = {1'b0,projection};
+            if (mode == 0) src_a = {1'b0,state == RESTORE ? saved_projection : new_proj};
+        end
+    end
     logic [3:0][43:0] terms;
     for (genvar n=0; n<4; ++n) begin : dot
-        (* ramstyle = "MLAB" *) logic [31:0] a [0:31];
-        (* ramstyle = "MLAB" *) logic [31:0] b [0:15];
+        // A live multiply reads its active slot or its distinct operand
+        // buffer. At a handoff, the last write (row 3, or the end of a
+        // short operand) cannot collide with the first useful read.
+        (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] a [0:31];
+        (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] b [0:15];
         // Position is also a left operand for the clip rebuild. Keep
         // a transposed copy beside the incoming multiply operand.
-        (* ramstyle = "MLAB" *) logic [31:0] left [0:15];
+        (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] left [0:15];
+        logic [31:0] a_q, b_q, left_q;
         always_ff @(posedge clk) begin
             if (ce && !reset) begin
+                a_q <= a[{src_a,read_step[1:0]}];
+                b_q <= b[{src_b,read_step[1:0]}];
+                left_q <= left[{src_row,read_step[3:2]}];
                 if ((wr_aux || wr_dir) && index[3:2] == n)
                     a[{dst_a,index[1:0]}] <= input_a;
                 if ((wr_pos || state == CLIP) && index[3:2] == n)
@@ -134,8 +169,8 @@ module nds_video_matrix (
             end
         end
         wire [31:0] column_unit = step[1:0] == n ? 4096 : 0;
-        assign col_a[n] = constant_a ? column_unit : a[{src_a,step[1:0]}];
-        assign col_b[n] = constant_b ? column_unit : b[{src_b,step[1:0]}];
+        assign col_a[n] = constant_a ? column_unit : a_q;
+        assign col_b[n] = constant_b ? column_unit : b_q;
         wire [31:0] rhs = use_clip || (state == MULT && modelview) ? col_b[n] : col_a[n];
         wire [31:0] row_unit = step[3:2] == n ? 4096 : 0;
         logic [31:0] row;
@@ -149,7 +184,7 @@ module nds_video_matrix (
                 'h1c: row_default = n == 3 || step[3:2] != 3;
                 default: row_default = 0;
             endcase
-            row = row_default ? row_unit : left[{src_row,step[3:2]}];
+            row = row_default ? row_unit : left_q;
             if (state == TRANSFORM || state == TEX) row = coords[n];
             if (n == 3 && state == TEX && operation != 'h22) row = 0;
         end
@@ -174,7 +209,8 @@ module nds_video_matrix (
 
     // A separate read port exposes only committed matrices to MMIO,
     // including throughout RESTORE while both replacements are built.
-    (* ramstyle = "MLAB" *) logic [31:0] readback [0:63];
+    // Each write targets the opposite slot from that matrix's read.
+    (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] readback [0:63];
     always_ff @(posedge clk)
         if (ce && !reset && (wr_dir || state == CLIP))
             readback[{wr_dir,wr_dir ? !direction : !clip,index}] <= wr_dir ? input_a : input_b;
@@ -366,7 +402,7 @@ module nds_video_matrix (
                             position <= !position;
                             pos_identity <= identity_load;
                             pos_short <= short_load;
-                            if (mode == 2 && state == MULT && operation != 'h1b) state <= DIRECTION;
+                            if (start_direction) state <= DIRECTION;
                         end
                         if (state == DIRECTION || (mode == 2 && state == LOAD)) begin
                             direction <= !direction;
