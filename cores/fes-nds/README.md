@@ -419,16 +419,26 @@ at the center of each sample. It advances eight columns when an increasing
 edge is still negative eight columns ahead. It ends the span when a failed
 edge cannot recover. All three interpolation weights use the same new X.
 The next sorted index is ready during setup. Skipping a triangle that
-misses the current row costs one enable. Drawing a triangle holds its
-attributes through the pixel pipeline drain. The last allowed sample enters the pipeline on line cycle 2104. Its row
+misses the current row costs one enable. With Z buffering, untextured
+format-zero modulation and decal faces can start the next fetch while
+their pixels are in flight. Each pixel carries its polygon ID, fog and
+shading flags. Even two dots at the same coordinate have three enables
+between draws, enough to commit the first pixel before the second reads
+it. Other faces hold their attributes for the 17-enable pipeline drain.
+
+The last allowed sample enters the pipeline on line cycle 2104. Its row
 write commits on the free edge following cycle 2121, before the row can
 return to scanout at 2124.
 
 The [video bench](sim/video.cpp) places 20 full-width wedges ahead of a
 final triangle. It checks every pixel on the first 24 rows, distinguishes
 an exact deadline from a miss by one column and verifies that triangle 513
-cannot corrupt the stored list. It repeats the deadline test after 507
-misses and four full-width spans. Only the next 240 columns fit. [Overload](diagnostic/overload9.S) exercises
+cannot corrupt the stored list. On the sampler path, 507 misses and four
+full-width spans leave room for 240 columns. On the overlapping path,
+506 misses and five full-width spans leave room for 51. A separate
+512-dot test revisits one pixel and switches to a textured face before
+the two preceding translucent dots retire.
+[Overload](diagnostic/overload9.S) exercises
 both limits from ARM9. Run it with `--trace` to see which frame incurred the
 loss. Since rendering leads scanout by two lines, the first two deadlines
 of a new list fall in the preceding frame's vertical blank.

@@ -721,7 +721,8 @@ static void raster_budget(Video& v) {
     },24);
     v.expect(io+0x60,0);
 
-    // On row 0, six complete spans cost 6 * (2 + 256 + 17) enables.
+    // Keep the conservative sampler path with direct texture format
+    // selected but texturing disabled. Six spans cost 6*(2+256+17).
     // The next span starts at 1908. Column 196 reaches the pipeline
     // on the last allowed DRAW edge (2104). Column 197 is too late.
     for (unsigned width : {197u,198u}) {
@@ -731,6 +732,7 @@ static void raster_budget(Video& v) {
         v.write(pal,blue);
         v.write(io+0x354,0x7fff);
         v.write(io+0x4a4,0x1f00c0);
+        v.write(io+0x4a8,7u<<26);
         v.write(io+0x500,0);
         for (unsigned i=0; i<7; ++i) {
             v.write(io+0x580,0xbf000000 | ((i==6 ? width-1 : 255)<<16));
@@ -753,20 +755,22 @@ static void raster_budget(Video& v) {
         v.expect(io+0x60,width==197 ? 0 : 0x1000);
     }
 
-    // With only row 0 visible, a run of 507 missed triangles must cost
-    // 507 enables. Four complete spans cost 1100 more. That leaves room
-    // for the next SETUP and precisely 240 columns before cycle 2105.
-    for (unsigned width : {240u,241u}) {
+    // Both full lists reach DRAW 2104 exactly, then exceed it by one.
+    // Sampler path: 507 misses + 4*(2+256+17) + 2 + 240 = 1849.
+    // Plain Z path: 506 misses + 5*(2+256) + 2 + 51 = 1849.
+    for (unsigned misses : {507u,506u}) for (unsigned extra : {0u,1u}) {
+        unsigned limit = misses==507 ? 240 : 51;
         v.reset();
         v.write(power,0x820f);
         v.write(io,0x10108);
         v.write(pal,blue);
         v.write(io+0x354,0x7fff);
         v.write(io+0x4a4,0x1f00c0);
+        v.write(io+0x4a8,misses==507 ? 7u<<26 : 0);
         v.write(io+0x500,0);
         for (unsigned i=0; i<512; ++i) {
             // The smaller Y maximum puts the missed triangles first.
-            v.write(io+0x580,i<507 ? 0x02070100 : 0xbf000000 | ((i==511 ? width-1 : 255)<<16));
+            v.write(io+0x580,i<misses ? 0x02070100 : 0xbf000000 | ((i==511 ? limit+extra-1 : 255)<<16));
             v.write(io+0x480,i==511 ? green : red);
             for (auto xy : {0x1000f000u,0x10001000u,0xf0000000u}) {
                 v.write(io+0x48c,xy);
@@ -780,11 +784,53 @@ static void raster_budget(Video& v) {
         while (v.clock%2130) v.step();
         v.clock=191*2130;
         while (v.clock<261*2130) v.step();
-        v.frame("full-list raster deadline",[](unsigned x,unsigned) {
-            return x<240 ? green : red;
+        v.frame("full-list raster deadline",[&](unsigned x,unsigned) {
+            return x<limit ? green : red;
         },1);
-        v.expect(io+0x60,width==240 ? 0 : 0x1000);
+        v.expect(io+0x60,extra ? 0x1000 : 0);
     }
+}
+
+static void overlapping_dots(Video& v) {
+    v.reset();
+    v.write(power,0x820f);
+    v.write(io,0x10108);
+    v.write(pal,blue);
+    v.write(io+0x354,0x7fff);
+    v.write(io+0x580,0xbf1fa800); // (0,0) projects to (16,12)
+    v.write(io+0x60,9); // texturing and alpha blending
+    v.write(banks,0x80);
+    v.write(lcdc,0x8000); // opaque black
+    v.write(banks,0x83);
+    auto dots = [&](unsigned count,unsigned attr,unsigned color,int z) {
+        v.write(io+0x4a4,attr|0x20c0);
+        v.write(io+0x500,0);
+        v.write(io+0x480,color);
+        for (unsigned i=0; i<3*count; ++i) {
+            v.write(io+0x48c,0);
+            v.write(io+0x48c,uint16_t(z));
+        }
+        v.write(io+0x504,0);
+    };
+    // Every DRAW targets the same X, three enables apart. ID 7 writes
+    // depth and blends only once. The last polygon changes the sampler
+    // while those fragments are still in flight and must fail depth.
+    dots(509,0x031f0000,red,0x200);
+    dots(1,0x070f0810,green,0);
+    dots(1,0x070f0000,blue,-0x200);
+    v.write(io+0x4a8,7u<<26);
+    dots(1,0x080f0000,blue,0x100);
+    for (int i=0; i<6000; ++i) v.step();
+    v.expect(io+0x604,0x06000200);
+    v.expect(io+0x60,9);
+    v.write(io+0x540,0);
+    while (v.clock%2130) v.step();
+    v.clock=191*2130;
+    while (v.clock<261*2130) v.step();
+    v.frame("overlapping dots",[](unsigned x,unsigned y) {
+        return x==16 && y==12 ? 15u | (15u<<5) : blue;
+    },14);
+    v.expect(io+0x60,9);
 }
 
 static void depth_order(Video& v) {
@@ -2091,6 +2137,7 @@ int main() try {
     layers(v);
     mosaic(v);
     box_test(v);
+    overlapping_dots(v);
     raster_budget(v);
     geometry(v);
     lighting(v);

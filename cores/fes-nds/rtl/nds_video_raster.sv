@@ -126,9 +126,8 @@ module nds_video_raster (
 
     // Keep uniform colors and coplanar depths exact despite truncation.
     wire [15:0] third_weight = 16'd32768 - weights[0] - weights[1];
-    wire [5:0] id = polygon[376:371];
-    wire shadow = polygon[369:368] == 3;
-    wire mask = shadow && id == 0;
+    wire face_shadow = polygon[369:368] == 3;
+    wire face_mask = face_shadow && polygon[376:371] == 0;
     wire wireframe = polygon[173:169] == 0;
     wire boundary = |(on_edge & {polygon[378:377],1'b1});
     wire [4:0] face_alpha = wireframe ? 31 : polygon[173:169];
@@ -138,12 +137,11 @@ module nds_video_raster (
     // A horizontal line or dot always gets one row. A zero-width
     // span visits x_min once unless it lies beyond the right edge.
     wire in_row = !x_min[8] && target >= y_min && (target < y_max || target == y_min);
-    wire intersects = in_row && (mask || face_alpha > threshold);
-    logic dot_q;
+    wire intersects = in_row && (face_mask || face_alpha > threshold);
+    logic dot_q, plain;
     // Look up the next sorted index in parallel with FETCH. A triangle
     // missing this row can load its successor directly on SETUP, and
-    // look up the index after that. A hit holds all attributes until
-    // the last DRAIN cycle has retired.
+    // look up the index after that.
     logic [8:0] position;
     wire skip = state == SETUP && !intersects;
     assign list_read = state == FETCH || skip;
@@ -172,6 +170,10 @@ module nds_video_raster (
                 SETUP: begin
                     if (intersects) begin
                         state <= DRAW;
+                        // Format zero in modulation or decal mode always
+                        // returns the interpolated color and alpha. Z uses
+                        // a fixed delay independent of the sampler setup.
+                        plain <= !w_buffer && !polygon[369] && polygon[353:351] == 0;
                         dot_q <= single_dot;
                         x <= x_min;
                         segment_q <= segment;
@@ -187,9 +189,15 @@ module nds_video_raster (
                 end
                 DRAW: begin
                     x <= next_x[8:0];
-                    if (span_end) begin
-                        // Finish all reads and depth updates before the
-                        // next primitive can revisit this span.
+                    if (span_end && plain) begin
+                        // Even for two dots at the same X, FETCH and SETUP
+                        // separate their DRAWs by three enables. The first
+                        // commits on the free edge after DRAW+17, before
+                        // the second reads the row at DRAW+3+16.
+                        position <= position + 1'b1;
+                        state <= last ? IDLE : FETCH;
+                    end else if (span_end) begin
+                        // Hold sampler and stencil state until retirement.
                         drain <= 16;
                         state <= DRAIN;
                     end
@@ -219,6 +227,15 @@ module nds_video_raster (
     localparam int LATENCY = 15;
     logic [LATENCY-1:0][29:0] pipe_data;
     logic [LATENCY-1:0] pipe_valid, pipe_edge;
+    // Carry face state from DRAW alongside valid_1, valid_2 and pipe_valid.
+    // Any later polygon, including a shadow or texture, can be in SETUP.
+    logic [LATENCY+1:0][8:0] tags;
+    always_ff @(posedge clk) if (ce)
+        tags <= {tags[LATENCY:0],plain,face_shadow,polygon[370],polygon[376:371]};
+    wire [8:0] tag = tags[LATENCY+1];
+    wire [5:0] id = tag[5:0];
+    wire shadow = tag[7];
+    wire mask = shadow && id == 0;
     always_ff @(posedge clk) begin
         if (reset) pipe_valid <= 0;
         else if (ce) begin
@@ -233,7 +250,8 @@ module nds_video_raster (
     wire [14:0] new_z;
     wire equal_test = fragment[21];
     wire preserve = !fragment[20];
-    logic [19:0] shaded;
+    logic [19:0] sampled;
+    wire [19:0] shaded = tag[8] ? fragment[19:0] : sampled;
     // When all W values quantize to one depth, every point inside
     // the triangle has that depth too. The linear path preserves it
     // exactly, avoiding per-pixel errors from rounded reciprocals.
@@ -250,18 +268,17 @@ module nds_video_raster (
         .image(polygon[354:325]), .palette(polygon[367:355]),
         .enable(texturing), .mode(polygon[369:368]), .highlight, .toon_table, .compressed,
         .w_buffer(perspective_depth), .z_in(depth), .depth(new_z),
-        .tex_addr, .tex_data, .fragment(fragment[19:0]), .shaded
+        .tex_addr, .tex_data, .fragment(fragment[19:0]), .shaded(sampled)
     );
     wire [4:0] opacity = shaded[19:15];
     wire [14:0] shaded_rgb = shaded[14:0];
     // Keep distinct opaque and translucent IDs. A second translucent
     // pixel with the same ID cannot blend its own surface a second time.
-    // The current polygon stays stable through the final DRAIN cycle.
     logic [3:0][49:0] taps, samples;
     wire [49:0] prior = taps[build];
     wire translucent = opacity < 31;
     wire duplicate = (translucent || shadow) && prior[49] && prior[48:43] == id;
-    wire fog = polygon[370] && ((!translucent && !shadow) || prior[35]);
+    wire fog = tag[6] && ((!translucent && !shadow) || prior[35]);
     wire [6:0] outline = translucent ? prior[42:36] : {pipe_edge[LATENCY-1],id};
     wire [14:0] old_z = prior[34:20];
     wire [4:0] old_alpha = prior[19:15];
@@ -279,9 +296,9 @@ module nds_video_raster (
             stencil <= 0;
             shadow_drawn <= 0;
         end else if (ce) begin
-            if (state == SETUP && intersects && shadow) begin
-                if (mask && shadow_drawn) stencil <= 0;
-                shadow_drawn <= !mask;
+            if (state == SETUP && intersects && face_shadow) begin
+                if (face_mask && shadow_drawn) stencil <= 0;
+                shadow_drawn <= !face_mask;
             end else if (mask && pipe_valid[LATENCY-1] && !depth_pass)
                 stencil[address] <= 1;
         end
