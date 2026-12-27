@@ -198,6 +198,17 @@ isolation with PCM16 at timer reload 0xfffc. One word must arrive every
 16 bus enables for the final sample and busy flag to agree with the timer.
 Competing transfers can still delay a sample.
 
+Loopback tests [both capture units](https://mgba-emu.github.io/gbatek/#ds-sound-capture)
+through the shared memory bus. [ARM7](diagnostic/loopback7.S) loops two
+16-byte test patterns on channels 0 and 2, one per mixer. Channel 1 clocks
+64 PCM16 samples into the left buffer while channel 3 clocks 128 PCM8
+samples into the right. Master volume stays at zero after the mixers.
+[ARM9](diagnostic/loopback9.S) accepts any starting phase, then checks
+each recorded sample in order, including wraparound, and the guard words
+at both ends of each buffer. Both LCDs turn green on success or red on
+a mismatch. The [runner](sim/green.py) checks for exactly 64 capture
+writes, no extra writes in the next frame and silence at the speakers.
+
 The audio mixer emits a signed stereo sample every 1,024
 bus enables. The SDL runner plays the stream at 32,728 Hz. Slow host
 simulation leaves gaps between sample batches. The signed 12-bit microphone
