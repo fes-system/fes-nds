@@ -22,7 +22,7 @@ struct Bench {
 
     void reset() {
         dut.clk = 0;
-        dut.ce = 0;
+        dut.ce = dut.sleep_tick = 0;
         dut.reset = 1;
         dut.keys = dut.lid_closed = dut.pen_down = 0;
         dut.touch_x = dut.touch_y = 0;

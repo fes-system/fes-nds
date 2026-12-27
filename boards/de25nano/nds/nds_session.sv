@@ -4,7 +4,7 @@
 // independent. Addresses on both external ports here are byte addresses.
 module nds_session (
     input  logic clk, reset, axi_reset, memory_ready, pause, execution_hold,
-    input  logic [11:0] computer_keys,
+    input  logic [12:0] computer_keys,
     input  logic avs_read, avs_write, avs_burstcount,
     input  logic [5:0] avs_address,
     input  logic [31:0] avs_writedata,
@@ -132,8 +132,8 @@ module nds_session (
         .execution_hold(execution_hold || (!running && !grant_valid)),
         .host_read, .host_write, .host_stop, .host_address, .host_writedata, .host_byteenable,
         .host_waitrequest, .host_readdatavalid, .host_error, .host_readdata,
-        .running, .loaded, .rtc_bcd, .mic_sample, .keys(keys | computer_keys),
-        .touch_x, .touch_y, .pen_down, .lid_closed,
+        .running, .loaded, .rtc_bcd, .mic_sample, .keys(keys | computer_keys[11:0]),
+        .touch_x, .touch_y, .pen_down, .lid_closed(lid_closed || computer_keys[12]),
         .sample_valid, .left(native_left), .right(native_right),
         .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,
         .fault, .unmapped, .pc, .guest_ce, .drained, .memory_fault,

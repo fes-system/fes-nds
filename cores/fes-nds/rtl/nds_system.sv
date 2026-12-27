@@ -32,6 +32,7 @@ module nds_system (
     input  logic [255:0] axi_rdata,
     output logic axi_bready, axi_rready
 );
+    logic unused_sleeping;
     logic bus_ce, mem_valid, mem_ready, rom_valid, rom_ready;
     logic save_valid, save_ready, save_write, firmware_ready;
     logic [22:0] mem_addr;
@@ -48,7 +49,7 @@ module nds_system (
     // run bit fans out to the processors, bus and peripheral resets.
     assign guest_ce = ce && firmware_ready;
     nds_machine machine (
-        .clk, .reset(!running), .ce(guest_ce), .entry,
+        .clk, .reset(!running), .ce(guest_ce), .entry, .sleeping(unused_sleeping),
         .rom_valid, .rom_addr, .rom_ready, .rom_rdata,
         .save_valid, .save_write, .save_erasing, .save_kind, .save_addr, .save_wdata, .save_ready, .save_rdata,
         .firmware_present, .firmware_addr, .firmware_data, .rtc_bcd,

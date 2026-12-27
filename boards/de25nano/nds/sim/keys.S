@@ -16,6 +16,8 @@ repeat:
     eor r2, r2, r4
 .ifdef ARM7
     ldrh r3, [r0, #6]
+    tst r3, #0x80                @ EXTKEYIN lid is active high
+    orrne r2, r2, #0x1000
     mvn r3, r3
     and r3, r3, #3
     orr r2, r2, r3, lsl #10

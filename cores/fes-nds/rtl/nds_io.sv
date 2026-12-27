@@ -6,7 +6,8 @@ module nds_io (
     input logic firmware_present,
     input logic [7:0] firmware_data,
     output logic [17:0] firmware_addr,
-    input  logic clk, reset, ce,
+    input  logic clk, reset, ce, sleep_tick,
+    output logic lid_wake,
     input  logic [1:0] valid, swap_read,
     input  logic [1:0][31:0] addr, wdata,
     input  logic [1:0][3:0] wstrb,
@@ -111,7 +112,7 @@ module nds_io (
     logic lid_was_closed;
     always_ff @(posedge clk) begin
         if (reset) lid_was_closed <= 0;
-        else if (ce) lid_was_closed <= lid_closed;
+        else if (ce || sleep_tick) lid_was_closed <= lid_closed;
     end
 
     for (genvar i = 0; i < 2; i++) begin : port
@@ -137,6 +138,11 @@ module nds_io (
 
         // Both interrupt controllers latch events even while delivery is
         // masked. A new event wins over simultaneous acknowledgement.
+        // Include an edge coincident with the sleep write. IME only
+        // controls IRQ delivery, not the enabled lid wake request.
+        if (i == 1) begin : g_lid
+            assign lid_wake = enable[22] && (pending[22] || unfold);
+        end
         assign wake[i] = |(pending & enable);
         assign irq[i] = master && wake[i];
         always_ff @(posedge clk) begin
@@ -148,6 +154,10 @@ module nds_io (
                 if (request[i] && a == IME && strobe[0]) master <= wdata[i][0];
                 if (request[i] && a == IE) enable <= (enable & ~mask) | (wdata[i] & mask);
                 pending <= (pending & ~acknowledge) | raised;
+            end else if (sleep_tick && i == 1) begin
+                // The RTC and hinge continue, all bus writes are frozen.
+                if (unfold) pending[22] <= 1;
+                if (external_events[i][7]) pending[7] <= 1;
             end
         end
 

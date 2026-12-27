@@ -2,7 +2,7 @@
 // GBATEK DS Cartridge I/O Ports. Direct-entry homebrew with a plain ROM
 // image. ROM and EEPROM requests are accepted on ce && valid && ready.
 module nds_card #(parameter int RTC_HZ = 33513982) (
-    input  logic clk, reset, ce,
+    input  logic clk, reset, ce, sleep_tick,
     input  logic [1:0] valid,
     input  logic [1:0][31:0] addr, wdata,
     input  logic [1:0][3:0] wstrb,
@@ -37,7 +37,8 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
     wire [31:0] mask = {{8{be[3]}},{8{be[2]}},{8{be[1]}},{8{be[0]}}};
     wire request = valid[owner] && !reset;
     wire wr = request && |be;
-    wire rtc_write = valid[1] && addr[1] == RTC && wstrb[1][0];
+    wire rtc_ce = ce || sleep_tick;
+    wire rtc_write = ce && valid[1] && addr[1] == RTC && wstrb[1][0];
     logic [7:0] rtc_data;
     logic rtc_irq, rtc_irq_enabled;
     // The RTC shares the SIO SI pin. nds_io owns RCNT readback. Observe
@@ -48,7 +49,7 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
             rtc_irq_enabled <= wdata[1][15:14] == 2'b10 && wdata[1][8];
     end
     nds_card_rtc #(.HZ(RTC_HZ)) clock_chip (
-        .clk, .reset, .ce, .rtc_bcd, .wr(rtc_write), .data(wdata[1][7:0]),
+        .clk, .reset, .ce(rtc_ce), .rtc_bcd, .wr(rtc_write), .data(wdata[1][7:0]),
         .pins(rtc_data), .irq(rtc_irq)
     );
     always_ff @(posedge clk) begin
@@ -168,7 +169,7 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
             hit[i] = valid[i] && !reset;
             rdata[i] = 0;
             events[i] = 0;
-            events[i][7] = ce && !reset && i == 1 && rtc_irq_enabled && rtc_irq;
+            events[i][7] = rtc_ce && !reset && i == 1 && rtc_irq_enabled && rtc_irq;
             events[i][19] = ce && !reset && owner == i && complete && aux[14];
             case (addr[i])
                 POWER: begin

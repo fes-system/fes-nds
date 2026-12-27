@@ -18,7 +18,7 @@ module nds_machine (
     output logic [17:0] firmware_addr,
     input logic clk, reset, ce,
     input logic [1:0][31:0] entry,
-    output logic bus_ce, mem_valid,
+    output logic bus_ce, mem_valid, sleeping,
     output logic [22:0] mem_addr,
     output logic [3:0] mem_wstrb,
     output logic [31:0] mem_wdata,
@@ -42,7 +42,8 @@ module nds_machine (
         if (reset) phase <= 0;
         else if (ce) phase <= !phase;
     end
-    assign bus_ce = ce && phase;
+    // Both sleep transitions occur on phase 1. Phase continues to run
+    // so the RTC sees one tick per pair of master enables.
     logic [1:0] irq, ready, valid, fetch, lock_next, hold_cpu;
     logic [1:0][31:0] cpu_addr, wdata, rdata;
     logic [1:0][3:0] wstrb;
@@ -50,7 +51,7 @@ module nds_machine (
         fes_arm #(.ARMV5(i==0)) processor (
             // ARM9 can retire internal cycles and access private TCM
             // while its external port belongs to the DMA controller.
-            .clk, .reset, .ce(i == 0 ? ce && (!hold_cpu[i] || !valid[i]) :
+            .clk, .reset, .ce(i == 0 ? ce && !sleeping && (!hold_cpu[i] || !valid[i]) :
                                        bus_ce && !hold_cpu[i]),
             .reset_pc(entry[i]), .irq(irq[i]), .fiq(1'b0),
             .valid(valid[i]), .fetch(fetch[i]), .lock_next(lock_next[i]), .addr(cpu_addr[i]),
@@ -66,7 +67,8 @@ module nds_machine (
         .rom_valid, .rom_addr, .rom_ready, .rom_rdata,
         .save_kind, .save_valid, .save_write, .save_erasing, .save_addr, .save_wdata, .save_ready, .save_rdata, .rtc_bcd,
         .firmware_present, .firmware_data, .firmware_addr,
-        .clk, .reset, .ce(bus_ce), .cpu_ce(ce), .local9, .reply9, .valid, .fetch9(fetch[0]), .lock_next, .addr(cpu_addr), .wdata, .wstrb,
+        .clk, .reset, .ce(ce && phase), .cpu_ce(ce), .bus_ce, .sleeping, .local9, .reply9,
+        .valid, .fetch9(fetch[0]), .lock_next, .addr(cpu_addr), .wdata, .wstrb,
         .transaction_valid, .transaction_write, .transaction_addr,
         .ready, .irq, .unmapped, .hold_cpu, .rdata, .dtcm_enable(cp15_control[0][16]),
         .dtcm_load(cp15_control[0][17]), .itcm_load(cp15_control[0][19]),

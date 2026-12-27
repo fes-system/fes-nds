@@ -53,6 +53,7 @@ struct Bench {
         cpu = reads = writes = rtc_edges = 0;
         events = 0;
         d.save_kind = 0;
+        d.sleep_tick = 0;
         stall_save = false;
         save.fill(0xff);
         d.rom_ready = d.save_ready = 1;
@@ -564,6 +565,23 @@ static void alarms(Bench& b) {
     b.rtc_expect(0x86,{0x12});
 }
 
+static void system_sleep(Bench& b) {
+    b.reset();
+    b.cpu = 1;
+    b.rcnt(0x8144);
+    b.rtc_write(0x46,{2}); // minute edge, one second from midnight
+    b.cpu = 0;
+    b.step(AUX,0x05a040,7);
+    b.d.sleep_tick = 1;
+    for (unsigned i=0; i<TEST_RTC_HZ; ++i) b.step(0,0,0,false);
+    b.d.sleep_tick = 0;
+    check(b.rtc_edges == 1 && (b.step(AUX)&128),"RTC runs but SPI waits during sleep");
+    b.advance(63);
+    check(!(b.step(AUX)&128),"SPI failed to resume");
+    b.cpu = 1;
+    b.rtc_expect(0xa6,{0x24,0x02,0x29,0,0,0,0});
+}
+
 static void clock_output(Bench& b) {
     b.reset();
     b.cpu = 1;
@@ -628,5 +646,6 @@ int main() {
     calendar(bench);
     alarms(bench);
     clock_output(bench);
+    system_sleep(bench);
     std::puts("nds_card PASS: EXMEM, ROM stalls, DRQ, IRQ, EEPROM, flash ID, sleep, WIP and CS, RTC calendar, alarms and IRQ");
 }

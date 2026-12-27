@@ -18,6 +18,7 @@
 #include "controls.h"
 
 static constexpr int dots = 256*192;
+static constexpr unsigned raster_cycles = 2130*263;
 using Panels = std::array<uint16_t, dots*2>;
 
 static void capture(const Panels& pixels, const std::string& path) {
@@ -44,14 +45,14 @@ struct Machine {
     Vnds_machine dut;
     Image image;
     Bytes flash, save;
-    Panels pixels{};
+    Panels pixels{}, scan{};
     std::vector<int16_t> sound;
     uint64_t ticks = 0, waits = 0;
     unsigned rom_words = 0, save_reads = 0, save_writes = 0;
     unsigned gx_front_max = 0, gx_rejected = 0, gx_late = 0;
     unsigned main_writes = 0;
     std::bitset<1024> written_pages;
-    unsigned frames = 0, count = 0;
+    unsigned frames = 0, count = 0, raster = 0;
     bool dirty = false, stalls = false;
     bool blowing = false;
     uint16_t noise = 0xace1;
@@ -104,13 +105,17 @@ struct Machine {
         main_writes = 0;
         written_pages.reset();
         for (auto& cpu : accesses) cpu.clear();
-        count = 0;
-        for (int i = 0; i < 2*2130*263; ++i) {
+        // A host frame always advances the same time, so --at and SDL can
+        // open the lid even when the LCD stops halfway through a scanline.
+        for (unsigned i = 0; i < 2*raster_cycles; ++i) {
             if (controls && !(i & 4095)) controls->poll();
             dut.clk = 0;
             dut.mem_ready = !stalls || ((ticks*37u % 19) > 4);
             dut.eval();
-            if (dut.bus_ce) {
+            const bool asleep = dut.sleeping;
+            const bool enabled = dut.bus_ce;
+            if (enabled != (!asleep && (i & 1))) throw std::runtime_error("unexpected bus clock");
+            if (enabled) {
                 // Sample before the enabled edge. A frame spans the VBlank
                 // list swap, and idle master clocks can repeat an event.
                 const unsigned gx = dut.rootp->
@@ -170,11 +175,18 @@ struct Machine {
                 std::cerr << "undefined instruction on ARM" << (dut.fault & 1 ? 9 : 7)
                           << " at tick " << ticks << "\n";
             }
+            // The edge entering sleep can still deliver a pixel or sample.
+            if (asleep && (dut.pixel_valid || dut.sample_valid))
+                throw std::runtime_error("unexpected output while sleeping");
             if (dut.pixel_valid) {
                 check(count < dots && count == unsigned(dut.pixel_y*256 + dut.pixel_x), "raster order");
-                pixels[count] = dut.top_rgb;
-                pixels[count+dots] = dut.bottom_rgb;
-                ++count;
+                scan[count] = dut.top_rgb;
+                scan[count+dots] = dut.bottom_rgb;
+                if (++count == dots) pixels = scan;
+            }
+            if (enabled && ++raster == raster_cycles) {
+                check(count == dots, "short frame");
+                count = raster = 0;
             }
             if (dut.sample_valid) {
                 // Optional synthetic blowing into the microphone. The runner
@@ -186,7 +198,6 @@ struct Machine {
             }
         }
         ++frames;
-        check(count == dots, "short frame");
         // Interactive play and some diagnostics only call report() on exit.
         if (trace)
             std::cout << "GX frame " << frames << " front max=" << gx_front_max
@@ -197,7 +208,8 @@ struct Machine {
         std::cout << "frame " << frames << " pc9=0x" << std::hex << uint32_t(dut.pc)
                   << " pc7=0x" << uint32_t(dut.pc >> 32) << std::dec
                   << " colors=" << std::set<uint16_t>(pixels.begin(), pixels.end()).size()
-                  << " audio=" << sound.size()/2 << " waits=" << waits << "\n";
+                  << " audio=" << sound.size()/2 << " waits=" << waits
+                  << (dut.sleeping ? " sleeping=1" : "") << "\n";
         if (trace) {
             std::cout << "ROM words=" << rom_words << " save reads=" << save_reads
                       << " writes=" << save_writes << " nonzero audio="
@@ -405,9 +417,9 @@ static void play(Machine& m, unsigned limit) {
         }
         controls.sample(m);
         // Keep pumping SDL while the CPUs run. Quit, pause and input changes
-        // take effect at a complete frame boundary, including for checkpoints.
+        // take effect at a host frame boundary, including during sleep.
         m.frame(&controls);
-        if (audio) SDL_QueueAudio(audio, m.sound.data(), m.sound.size()*sizeof(int16_t));
+        if (audio && !m.sound.empty()) SDL_QueueAudio(audio, m.sound.data(), m.sound.size()*sizeof(int16_t));
         check(SDL_UpdateTexture(texture.get(), nullptr, m.pixels.data(), 512) == 0, SDL_GetError());
         check(SDL_RenderCopy(renderer.get(), texture.get(), nullptr, nullptr) == 0, SDL_GetError());
         SDL_RenderPresent(renderer.get());

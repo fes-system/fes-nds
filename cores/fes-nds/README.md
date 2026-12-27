@@ -18,8 +18,8 @@ Images must contain directly executable ARM or Thumb code. Software using BIOS
 services needs local system files. The IRQ probe uses its own synthetic ARM7
 vector. The host clock seeds the RTC on reset.
 
-A synchronous reset takes priority over clock enables. One enabled master
-cycle advances ARM9. Every second enabled cycle advances ARM7 and the shared
+A synchronous reset takes priority over clock enables. While awake, one
+enabled master cycle advances ARM9. Every second enabled cycle advances ARM7 and the shared
 bus. Every request has an aligned byte address. Four write strobes select
 little-endian byte lanes. Zero strobes select a full word read. CPU and DMA
 clients retain requests through waits. The master completes transfers at
@@ -86,12 +86,43 @@ The [TCM bench](sim/tcm.cpp) checks these collisions, all pairs of byte
 masks, resets, stalls, load mode, fetch priority and remapping against
 a byte-addressed reference.
 
+## Lid and system sleep
+
+Closing the lid sets EXTKEYIN bit 7. Software enters sleep by writing
+`C0h` to [ARM7 HALTCNT](https://mgba-emu.github.io/gbatek/#4000301h---nds7---haltcnt---low-power-mode-control-rw).
+The model freezes both CPUs, DMA, timers and the LCD and mutes audio.
+The RTC keeps time. Only an enabled lid-open interrupt (IE bit 22)
+wakes this implementation. IF latches the event even with IME clear.
+The separate `80h` HALT command waits on ARM7 alone. The behavior of
+ARM9 and additional wake sources still need hardware comparison.
+
+[ARM7](diagnostic/lid7.S) waits for the lid to close and sleeps on
+visible line 24. [ARM9](diagnostic/lid9.S) maintains a heartbeat in
+main RAM. ARM7 checks that the timer and heartbeat pause, verifies IF22,
+acknowledges it once, then checks that time and the heartbeat resume.
+The [test](sim/lid.py) verifies the held blue screen, zero samples and
+stable CPU and wait counters across a checkpoint. Both LCDs turn green
+after wake, or red on guest error.
+
+```sh
+make build/machine/Vnds_machine build/lid.nds
+python3 sim/lid.py build/machine/Vnds_machine build/lid.nds
+```
+
+Host frames continue through sleep so scripted input or the SDL L key
+can reopen the lid. In the following run, the lid closes on frame three
+and opens on frame five.
+
+```sh
+build/machine/Vnds_machine build/lid.nds --frames 6 --at 3,1000 --at 5,0 --stalls
+```
+
 ## Devices and limits
 
 | Block | Implemented behaviour | Open work |
 | --- | --- | --- |
 | [IPC](rtl/nds_ipc.sv) | IPCSYNC, two 16-word queues, disabled peeks, last-word reads, flush, sticky errors and FIFO interrupt edges | No same-cycle forwarding between queues. |
-| [Interrupts](rtl/nds_io.sv) | Per-CPU IME, IE, write-one-to-clear IF, ARM7 HALT, lid, active-low keys and RCNT latches | Full machine sleep and external link ports. |
+| [Interrupts](rtl/nds_io.sv) | Per-CPU IME, IE, write-one-to-clear IF, ARM7 HALT, system sleep, lid wake, active-low keys and RCNT latches | Other wake sources and external link ports. |
 | [Timers and arithmetic](rtl/nds_aux.sv) | Four timers per CPU, prescalers, cascade, keypad IRQ, signed division and integer square root | Hardware timing comparisons, including reload races. |
 | [SPI](rtl/nds_aux_spi.sv) | Touch ADC, TSC2046 PENIRQ at SPI byte boundaries, signed microphone input, gain, power registers and reads from a supplied flash or built-in synthetic profile | Analog behaviour, variable pressure, firmware writes. |
 | [DMA](rtl/nds_dma.sv) | Four channels per CPU, priority, fill, halfword and word transfers, repeat, reload, immediate, blanking, visible line start, display FIFO, card, Wi-Fi IRQ and geometry triggers | Hardware burst scheduling. Geometry requests are checked between words. |

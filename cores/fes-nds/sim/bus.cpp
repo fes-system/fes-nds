@@ -91,6 +91,10 @@ struct Bus {
         d.cpu_ce = d.ce = ce;
         d.mem_ready = ready;
         d.eval();
+        // The slow enable still ticks while asleep. Backing storage and
+        // both CPUs may retire only when the machine exposes bus_ce.
+        const bool active = d.bus_ce;
+        check(active == (ce && !d.sleeping), "incorrect sleeping bus enable");
         if (waiting)
             check(d.mem_valid && held.addr == d.mem_addr && held.data == d.mem_wdata &&
                   held.strobe == d.mem_wstrb, "memory grant changed under wait");
@@ -99,7 +103,7 @@ struct Bus {
             d.mem_rdata = ram(d.mem_addr);
             d.eval();
             held = {d.mem_addr, d.mem_wdata, d.mem_wstrb};
-            if (ready && ce && d.mem_wstrb) {
+            if (ready && active && d.mem_wstrb) {
                 writes.push_back(d.mem_addr);
                 auto& value = ram(d.mem_addr);
                 for (int i = 0; i < 4; ++i) {
@@ -109,14 +113,14 @@ struct Bus {
                 }
             }
         }
-        if (ce) waiting = d.mem_valid && !ready;
-        auto accepted = ce ? d.ready : 0;
+        if (active) waiting = d.mem_valid && !ready;
+        auto accepted = active ? d.ready : 0;
         check(!(d.ready & d.hold_cpu), "CPU accepted while held");
         result = d.rdata;
         d.clk = 1;
         d.eval();
-        cycle += ce;
-        if (ce && d.reply9) {
+        cycle += active;
+        if (ce && !d.sleeping && d.reply9) {
             check(!(accepted & 1) && !a.strobe && a.addr, "unexpected ARM9 reply");
             if (retire) {
                 retire9();
@@ -572,6 +576,66 @@ static void halt(Bus& b) {
     check(b.access(arm7, flags) & (1 << 12), "key wake event lost");
 }
 
+static void sleep_mode(Bus& b) {
+    constexpr uint32_t lid = 1u << 22, haltcnt = 0x04000300;
+    const Access sleep{haltcnt, 0xc000, 2}, store{main_ram, 0x13572468, 15};
+    b.reset();
+    b.d.lid_closed = 1;
+    b.access(arm7, ie, lid, 4);
+    b.access(arm7, 0x04000504, 0x220, 3); // nonzero DAC bias
+    b.access(arm9, haltcnt, 0xc000, 2);
+    b.access(arm7, haltcnt, 0xc000, 1);
+    check(!b.d.sleeping, "lid close, wrong CPU or wrong byte entered sleep");
+    b.until(1023);
+    check(b.step(store, sleep, false) == 2 && b.d.sleeping, "ARM7 sleep entry");
+    check(b.d.sample_valid && b.d.left && b.d.right, "lost sample at sleep entry");
+    for (unsigned i=0; i<2200; ++i) {
+        check(!b.step(store) && b.d.sleeping && !b.d.pixel_valid && !b.d.sample_valid &&
+              !b.d.left && !b.d.right, "activity while asleep");
+    }
+    b.d.lid_closed = 0;
+    check(!b.step(store, {}, true, false) && b.d.sleeping, "opened during host pause");
+    check(!b.step(store) && !b.d.sleeping && !b.d.irq && b.writes.empty(),
+          "wake with IME clear must not consume held transfer");
+    check(b.step(store) == 1 && b.writes.size() == 1 && b.ram(0) == store.data, "lost held store");
+    check(b.access(arm7, flags) == lid, "missing wake event");
+    b.access(arm7, haltcnt, 0xc000, 2);
+    check(!b.d.sleeping, "entered sleep with pending enabled lid interrupt");
+    b.access(arm7, flags, lid, 4);
+    check(!b.access(arm7, flags), "lid W1C or repeat event");
+
+    // A reply already captured from a side-effecting read survives the
+    // stopped ARM9 clocks. The second word must still be in the FIFO.
+    constexpr uint32_t fifo = 0x04000184, send = 0x04000188, receive = 0x04100000;
+    b.d.lid_closed = 1;
+    for (int cpu : {arm9,arm7}) b.access(cpu, fifo, 0x8000, 3);
+    b.access(arm7, send, 0x1234, 15);
+    b.access(arm7, send, 0x5678, 15);
+    check(b.step({receive}, sleep) == 2 && b.d.reply9 && b.d.sleeping, "pending IPC on sleep");
+    b.step({receive});
+    check(b.d.reply9 && uint32_t(b.result) == 0x1234, "ARM9 IPC reply advanced");
+    b.d.lid_closed = 0;
+    check(b.step({receive}) == 1 && uint32_t(b.result) == 0x1234 &&
+          b.access(arm9, receive) == 0x5678, "IPC reply lost or repeated");
+
+    b.reset();
+    b.d.lid_closed = 1;
+    b.access(arm7, ie, lid, 4);
+    b.d.lid_closed = 0;
+    b.access(arm7, haltcnt, 0xc000, 2);
+    check(!b.d.sleeping && b.access(arm7, flags) == lid, "lost simultaneous wake");
+    b.d.lid_closed = 1;
+    b.access(arm7, ie, 0, 4);
+    b.access(arm7, flags, lid, 4);
+    b.access(arm7, haltcnt, 0xc000, 2);
+    b.d.lid_closed = 0;
+    b.step();
+    b.step();
+    check(b.d.sleeping, "masked lid woke system");
+    b.reset();
+    check(!b.d.sleeping && !b.access(arm7, flags), "sleep reset without enable");
+}
+
 int main() {
     try {
         Bus b;
@@ -586,7 +650,8 @@ int main() {
         wireless(b);
         replies(b);
         halt(b);
-        std::puts("PASS: DS mappings, waits, TCM, BIOS, two DMA controllers, priority, repeat, display FIFO, Wi-Fi and HALT");
+        sleep_mode(b);
+        std::puts("PASS: DS mappings, waits, TCM, BIOS, two DMA controllers, priority, repeat, display FIFO, Wi-Fi, HALT and system sleep");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "FAIL: %s\n", e.what());
         return 1;

@@ -274,14 +274,17 @@ int main(int argc,char** argv) try {
     std::puts("PASS CPU HDMI presenter claim, crop, release, invalid state and kernel-only submission");
     b.reg(FesDe25NdsLoaderKeysOffset,0); b.keys(0);
     std::puts("PASS staged dual CPU program, RUN blocked until grant and release, pause, display enable");
-    const unsigned hid[]={29,27,42,40,79,80,82,81,26,20,4,22};
-    for(unsigned i=0;i<12;i++){
+    const unsigned hid[]={29,27,42,40,79,80,82,81,26,20,4,22,15};
+    for(unsigned i=0;i<13;i++){
         KeyboardHidRows rows{};
         rows[hid[i]/16]=1u<<(hid[i]&15);
         pass(driver.SetKeyboardHid(rows,deadline),"key");
         b.keys(1u<<i);
     }
+    b.reg(FesDe25NdsLoaderKeysOffset,0x1001); b.keys(0x1001);
     pass(driver.SetKeyboardHid({},deadline),"keyboard neutral");
+    b.keys(0x1001); // The loader still holds the lid closed.
+    b.reg(FesDe25NdsLoaderKeysOffset,0); b.keys(0);
     const unsigned remap[]={6,7,5,4,0,1,2,3};
     for(unsigned port=0;port<2;port++){
         for(unsigned i=0;i<8;i++){
@@ -296,7 +299,7 @@ int main(int argc,char** argv) try {
     pass(driver.SetController(0,0,0,deadline),"pad up released"); b.keys(0x401);
     b.reg(FesDe25NdsLoaderKeysOffset,0); b.keys(1);
     check(!driver.SetController(0,0x100,0,deadline).ok(),"unrepresentable input accepted");
-    std::puts("PASS all 12 HID keys, both eight-button ports, simultaneous sources, loader keys, release and invalid mask");
+    std::puts("PASS all 12 HID keys, lid, both eight-button ports, simultaneous sources, loader keys, release and invalid mask");
     b.reg(FesDe25NdsLoaderCmdOffset,FesDe25NdsLoaderCmdStop);
     check((b.reg(FesDe25NdsLoaderStatusOffset)&stop_mask)==held && b.d.exec_reset,"STOP failed");
     b.reg(FesDe25NdsLoaderCursorOffset,FesDe25NdsLoaderRamBase+0x10000);

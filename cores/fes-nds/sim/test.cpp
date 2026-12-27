@@ -69,6 +69,22 @@ static void inputs(Bench& b) {
     check(flags[0] == 0 && flags[1] == 0x400000, "ARM7 lid-open edge");
     b.step({}, {FLAGS, 0x400000, 4});
     check(!b.step({}, {FLAGS})[1], "held-open lid");
+
+    b.dut.lid_closed = 1;
+    b.step({}, {IE, 0x400080, 5});
+    b.dut.sleep_tick = 1;
+    b.dut.external_events = (uint64_t(0x88) << 32) | 8;
+    b.step({}, {}, false);
+    check(!b.dut.lid_wake, "RTC is not a lid wake");
+    b.dut.external_events = 0;
+    b.dut.lid_closed = 0;
+    b.step({}, {}, false);
+    check(b.dut.lid_wake && !b.dut.irq, "lid wake with IME clear");
+    b.dut.sleep_tick = 0;
+    check(b.step({FLAGS}, {FLAGS}) == std::array<uint32_t, 2>{0,0x400080},
+          "only ARM7 RTC and lid events latch during sleep");
+    b.step({}, {FLAGS, 0x400080, 5});
+    check(!b.dut.lid_wake, "lid wake after acknowledgement");
 }
 
 static void pen_irq(Bench& b) {

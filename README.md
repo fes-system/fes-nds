@@ -27,6 +27,8 @@ The [depth test](cores/fes-nds/diagnostic/wdepth.md) uses ARM9 display
 capture to compare Z and W buffering in both draw orders.
 [Ribbons](cores/fes-nds/diagnostic/ribbons9.S) drives two scrolling
 backgrounds with different DMA operations on every visible scanline.
+[The lid test](cores/fes-nds/README.md#lid-and-system-sleep) sleeps
+mid-scan, saves a checkpoint and checks wake-up after a restart.
 
 The [DE25 session simulation](boards/de25nano/nds/README.md) runs the same
 machine through an Avalon host port, external memory bridge and the shared
@@ -103,7 +105,7 @@ build/machine/Vnds_machine build/cube.nds --frames 3 --capture build/sample.ppm
 ```
 
 - `test` lints the complete machine and checks the loader, peripherals, memory arbitration, audio, video, backup devices and offline Wi-Fi registers.
-- `diagnostic` builds ten images and checks guest results on both CPUs. It writes the three raw 256 × 384 PPM captures under `build/`.
+- `diagnostic` builds eleven images and checks guest results on both CPUs. It writes the three raw 256 × 384 PPM captures under `build/`.
 - `synth` runs generic Yosys hierarchy, memory and structural checks. This check gives no board fit or timing evidence.
 - `board-guest` boots Beacon through the board transport, loader and display path.
 
@@ -139,7 +141,9 @@ The second command captures frame 3. Both `--frames` and `--at` count from
 the start of the new invocation. Headless runs retain the last input
 until the next change. The SDL window samples its own inputs. The guest
 clock, RAM, processor state, synthetic microphone sequence, stalls and
-backup chip contents survive the restart.
+backup chip contents survive the restart. A sleeping guest also retains
+its last complete display and the partial scan in progress. This changes
+the private checkpoint format to `FES-NDS-2`. Cartridge saves are unchanged.
 
 **Load only checkpoints you made yourself.** They include private guest
 data and use Verilator's internal representation. The runner compares the
