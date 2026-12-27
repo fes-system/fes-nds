@@ -12,6 +12,7 @@ from boards.de25nano.scanout.machine_findings import E, advisory
 TABLE = 'boards/de25nano/nds/signoff_bases.py'
 TOGGLE_ASSIGNMENT = ()
 SOURCES = {
+    'boards/de25nano/nds/nds_host_port.sv': '12d71a1868a25b89a87e5bcad2ebc4cdd4938cbada15c01acb47a998f8a93dae',
     'cores/fes-nds/rtl/nds_loader.sv': '89dc4f863f304a85a99381125a0590a642ab0e32691299d1b0bd2fd1d1a8bf98',
     'cores/fes-nds/rtl/nds_machine.sv': '595ed57a062a907e09bceabf58e848884713b30ffa2efda84e0954979d9e390e',
     'boards/de25nano/nds/nds_session.sv': '6deec5758a9db94d6f2d00af44ba810d2bbbe306dbcc27443aac6155bb88d7b4',
@@ -80,6 +81,9 @@ BASES = (
              r'window_control\|grant_seen|window\|p0_(?:local_reset|hold_sync\[1\]))' + _COPY),
     # Block inputs for the host STOP latch and the session's fractional
     # tick accumulator and comparison. Coordinates vary between placements.
+    # Fitted C4 copies of the Avalon STOP latch share its system clock.
+    # Bank B checks setup and hold on each synchronous reset load.
+    _tension('nds-stop-c4', _SESSION + re.escape('port|stopping~C4_') + _SITE),
     _tension('nds-stop', _SESSION + re.escape('port|stopping~') + _BLOCK_INPUT),
     _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-5]|2[246])\]~|LessThan_0~(?:[3-6]|3xsyn)_)' +
              _BLOCK_INPUT),
