@@ -256,7 +256,10 @@ The audio mixer emits a signed stereo sample every 1,024
 bus enables. The SDL runner plays the stream at 32,728 Hz. Slow host
 simulation leaves gaps between sample batches. The signed 12-bit microphone
 input uses zero for silence. Holding M in the runner injects pseudorandom
-samples without opening a recording device.
+samples without opening a recording device. The [ARM7 test](diagnostic/mic7.S)
+starts a conversion while M is held and another as soon as it is
+released. The first returns the expected noise sample. The second must
+read the ADC midpoint before another audio tick occurs.
 
 The [RTC guest](diagnostic/clock9.S) sets a leap date over serial GPIO and
 rolls it back, checks PM encoding and tests the RCNT interrupt gate. ARM9

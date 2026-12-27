@@ -101,6 +101,9 @@ struct Machine {
     }
 
     void frame(Controls* controls = nullptr) {
+        // Match nds_session. A press takes effect on the next audio sample,
+        // but releasing M restores silence before the next SPI conversion.
+        if (!blowing) dut.mic_sample = 0;
         sound.clear();
         rom_words = save_reads = save_writes = 0;
         gx_front_max = gx_rejected = gx_late = 0;
