@@ -94,9 +94,9 @@ BASES = (
     _tension('nds-stop', _SESSION + re.escape('port|stopping~') + _BLOCK_INPUT),
     _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-5]|2[124-6])\]~|LessThan_0~(?:[1-6]|[13]xsyn)_)' +
              _BLOCK_INPUT),
-    # Low counter bits feed comparator stages 1 and 4 through block
-    # inputs. Only the copy of bit 3 has a DUPLICATE suffix here.
-    _tension('nds-enable-low', _SESSION + r'fraction\[(?:[24679]\]~|3\]~DUPLICATE_)' +
+    # Fitted low counter bits feed the adders or comparison partials.
+    # Only bits 3, 5 and 9 also use duplicated block inputs.
+    _tension('nds-enable-low', _SESSION + r'fraction\[(?:[2-9]\]~|[359]\]~DUPLICATE_)' +
              _BLOCK_INPUT),
     _tension('nds-enable-copy', _SESSION + r'fraction\[1[25]\]~DUPLICATE_' + _BLOCK_INPUT),
     # C4 copies of these two bits feed both adders and the tick comparator.
