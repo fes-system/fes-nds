@@ -632,6 +632,82 @@ static void depth_order(Video& v) {
     draw(0,17,16);
 }
 
+static void single_dots(Video& v) {
+    v.reset();
+    v.write(power,0x820f);
+    v.write(io,0x10108);
+    v.write(pal,blue);
+    v.write(io+0x580,0xbf3fb000); // upper-left 64x16
+    v.write(io+0x440,0);
+    for (int i=0; i<16; ++i)
+        v.write(io+0x458,i%5==0 || i==11 ? 4096 : 0); // W = 1+Z
+    v.write(banks,0x80);
+    v.write(lcdc,0x80008000 | (red<<16) | green);
+    v.write(banks,0x83);
+    v.write(io+0x60,1);
+    auto vertex = [&](int x,int y,int w,unsigned rgb,unsigned s,int dx,int dy) {
+        v.write(io+0x480,rgb);
+        v.write(io+0x488,s<<4);
+        int vx = (x-32)*(w/32)+dx, vy = (8-y)*(w/8)+dy;
+        v.write(io+0x48c,(uint32_t(vy)<<16)|uint16_t(vx));
+        v.write(io+0x48c,w-4096);
+    };
+    auto dot = [&](int x,int w,int last,bool quad,bool force,bool textured) {
+        v.write(io+0x4a4,0x1f00c0 | (force ? 0x2000 : 0));
+        v.write(io+0x4a8,textured ? 7u<<26 : 0);
+        v.write(io+0x500,quad);
+        vertex(x,8,w,textured ? 0x7fff : red,1,0,0);
+        vertex(x,8,w,green,0,32,0);
+        if (quad) vertex(x,8,w,green,0,32,64);
+        vertex(x,8,last,green,0,0,64);
+        v.write(io+0x504,0);
+    };
+    for (int pass=0; pass<2; ++pass) {
+        v.write(io+0x354,0x7fff);
+        v.write(io+0x610,0,3);
+        dot(4,4096,4096,false,false,false);
+        // This direct register must affect even queued geometry.
+        v.write(io+0x610,8,3);
+        dot(8,8192,8192,false,false,false);  // all vertices too far
+        dot(12,8192,8192,false,true,false);  // POLYGON_ATTR bit 13
+        dot(16,8192,4096,true,false,false);  // only fourth W qualifies
+        dot(20,8192,4096,false,false,true);  // first UV selects red
+        // A collapsed first or last triangle of a longer, collinear
+        // quad cannot allocate a stray point for the whole polygon.
+        v.write(io+0x4a8,0);
+        for (int wide : {1,3}) {
+            v.write(io+0x500,1);
+            for (int i=0; i<4; ++i)
+                vertex(i==wide ? 36 : 28,8,4096,red,0,0,0);
+            v.write(io+0x504,0);
+        }
+        // An ordinary triangle covering a single center still bypasses
+        // the W cutoff, even when every vertex is farther away.
+        v.write(io+0x500,0);
+        vertex(25,9,8192,green,0,0,0);
+        vertex(24,9,8192,green,0,0,0);
+        vertex(25,8,8192,green,0,0,0);
+        v.write(io+0x504,0);
+        for (int i=0; i<3000; ++i) v.step();
+        v.expect(io+0x600,0x06000000);
+        v.expect(io+0x604,0x00100005);
+        v.write(io+0x540,2); // Z first, W in the next list
+        while (v.clock%2130) v.step();
+        v.clock=191*2130;
+        while (v.clock<192*2130) v.step();
+        v.frame("single dots",[](unsigned x,unsigned y) {
+            if (y!=8) return blue;
+            return x==24 ? green : x==4 || x==12 || x==16 || x==20 ? red : blue;
+        },16);
+        // Eligibility uses all vertices. Depth uses only the first.
+        v.write(io+0x354,pass ? 12 : 0x5000);
+        v.frame("single dot depth",[](unsigned x,unsigned y) {
+            return x==4 && y==8 ? red : blue;
+        },16);
+    }
+    v.expect(io+0x60,1);
+}
+
 static void w_buffer(Video& v) {
     // The projected XY corners coincide. W = 1 + z and projected Z
     // is -z/W, so Z buffering puts the most distant W in front.
@@ -1662,6 +1738,7 @@ static void textures(Video& v) {
 
 int main() try {
     Video v;
+    single_dots(v);
     w_buffer(v);
     depth_order(v);
     strip_count(v);
@@ -1679,7 +1756,7 @@ int main() try {
     clipping(v);
     textures(v);
     packed_vram(v);
-    std::cout << "PASS packed VRAM A-I, CPU read stalls, LCDC, capture, display FIFO, affine bitmap, text priorities, windows, effects, BG/OBJ mosaic, GX FIFO, box tests, matrices, lighting, toon, fog, edges, shadows, sorting, wireframes, clipping, Z/W depth, raster and all 7 texture formats\n";
+    std::cout << "PASS packed VRAM A-I, CPU read stalls, LCDC, capture, display FIFO, affine bitmap, text priorities, windows, effects, BG/OBJ mosaic, GX FIFO, box tests, matrices, lighting, toon, fog, edges, shadows, sorting, wireframes, clipping, single dots, Z/W depth, raster and all 7 texture formats\n";
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << '\n';
     return 1;

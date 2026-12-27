@@ -40,6 +40,9 @@ module nds_video_gx (
     logic [31:0] viewport, texcoord;
     logic clipping, clip_first, clip_valid;
     logic [3:0] clip_added;
+    logic [31:0] nearest_w;
+    logic [14:0] dot_depth;
+    logic coincident;
     logic [2:0][101:0] projected;
     logic [31:0] texture;
     logic [12:0] pal_base;
@@ -132,7 +135,7 @@ module nds_video_gx (
         .begin_list((consume && opcode == 'h40) || (box_command && last)),
         .vertex, .far_enable(attr[12]), .kind(box_active ? 2'd1 : kind), .transformed,
         .texcoord, .viewport, .color, .busy(clipping), .valid(clip_valid),
-        .first(clip_first), .added(clip_added), .ready(state == IDLE),
+        .first(clip_first), .added(clip_added), .nearest_w, .ready(state == IDLE),
         .prior_counted(counted), .triangle(projected)
     );
     wire signed [9:0] dx1 = $signed({1'b0,b[47:39]}) - $signed({1'b0,a[47:39]});
@@ -144,14 +147,22 @@ module nds_video_gx (
     // zero except at exactly 256. Start with a numerator of 256 to
     // retain eight more fractional bits in the same 25 iterations.
     wire scale = area >= 21'sd256 || area <= -21'sd256;
-    wire visible = a[48] && b[48] && c[48] && area != 0 &&
-                   (area < 0 ? attr[7] : attr[6]);
+    // GBATEK DISP_1DOT_DEPTH. A single collapsed fan triangle does
+    // not make a point. Only emit once the entire clipped face agrees.
+    // Snapped XY has no winding, so handle two-sided faces only.
+    wire same_xy = a[48] && b[48] && c[48] && a[47:30] == b[47:30] && a[47:30] == c[47:30];
+    wire single_dot = coincident && same_xy && !clipping && &attr[7:6] &&
+                      (attr[13] || nearest_w <= {8'd0,dot_depth,9'd0});
+    wire visible = single_dot || (a[48] && b[48] && c[48] && area != 0 &&
+                                  (area < 0 ? attr[7] : attr[6]));
     logic [20:0] magnitude;
     logic [21:0] remainder;
     logic [24:0] reciprocal;
     logic [4:0] bit_no;
     wire quotient_bit = remainder >= {1'b0,magnitude};
-    wire [24:0] quotient = {reciprocal[23:0],quotient_bit};
+    // Zero area can reach RECIP only for a dot. Reserve a zero
+    // reciprocal for this case without widening the triangle list.
+    wire [24:0] quotient = {reciprocal[23:0],quotient_bit && |magnitude};
     wire [101:0] second = area < 0 ? c : b;
     wire [101:0] third  = area < 0 ? b : c;
     wire store = state == RECIP && bit_no == 24;
@@ -196,6 +207,7 @@ module nds_video_gx (
             irq_mode <= 0;
             clear_color <= 0;
             clear_depth <= 0;
+            dot_depth <= 0;
             alpha_test <= 0;
             texture <= 0;
             pal_base <= 0;
@@ -223,6 +235,8 @@ module nds_video_gx (
                     'h354: if (power[0]) clear_depth <= (clear_depth & ~mask[14:0]) |
                                                         (wdata[14:0] & mask[14:0]);
                     'h600: if (wstrb[3]) irq_mode <= wdata[31:30];
+                    'h610: if (power[1]) dot_depth <= (dot_depth & ~mask[14:0]) |
+                                                      (wdata[14:0] & mask[14:0]);
                     default: ;
                 endcase
             end
@@ -248,9 +262,13 @@ module nds_video_gx (
             end
             if (clip_valid && state == IDLE) begin
                 {c,b,a} <= projected;
-                if (clip_first) counted <= 0;
+                if (clip_first) begin
+                    counted <= 0;
+                    coincident <= 1;
+                end
                 state <= AREA;
             end
+            if (state == AREA && !same_xy) coincident <= 0;
             if (state == AREA && !skip) begin
                 state <= RECIP;
                 bit_no <= 0;

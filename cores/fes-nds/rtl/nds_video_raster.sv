@@ -106,8 +106,13 @@ module nds_video_raster (
     wire wireframe = polygon[173:169] == 0;
     wire boundary = |(on_edge & {polygon[388:387],1'b1});
     wire [4:0] face_alpha = wireframe ? 31 : polygon[173:169];
-    wire intersects = target >= y_min && target < y_max && x_min < x_max &&
-                      (mask || face_alpha > threshold);
+    // Nonzero areas have a nonzero reciprocal. A dot occupies its
+    // single projected coordinate and still uses normal fragment tests.
+    wire single_dot = !(|polygon[168:144]);
+    wire in_row = single_dot ? target == vertex[0][38:30] && !vertex[0][47] :
+                  target >= y_min && target < y_max && x_min < x_max;
+    wire intersects = in_row && (mask || face_alpha > threshold);
+    logic dot_q;
     // Present the next sorted index one cycle before FETCH so the
     // synchronous indirection RAM adds no bubbles between polygons.
     logic [7:0] position;
@@ -136,6 +141,7 @@ module nds_video_raster (
                 SETUP: begin
                     if (intersects) begin
                         state <= DRAW;
+                        dot_q <= single_dot;
                         x <= x_min;
                         inverse <= polygon[168:144];
                         scaled <= polygon[389];
@@ -203,11 +209,11 @@ module nds_video_raster (
     always_ff @(posedge clk) begin
         if (reset) perspective_depth <= 0;
         else if (ce && state == SETUP)
-            perspective_depth <= w_buffer && (vertex[0][29:15] != vertex[1][29:15] ||
-                                               vertex[0][29:15] != vertex[2][29:15]);
+            perspective_depth <= w_buffer && !single_dot &&
+                (vertex[0][29:15] != vertex[1][29:15] || vertex[0][29:15] != vertex[2][29:15]);
     end
     nds_video_texture sampler (
-        .clk, .ce, .setup(state == SETUP),
+        .clk, .ce, .setup(state == SETUP), .single_dot,
         .vertex(polygon[334:176]), .weights(weight_q),
         .image(polygon[364:335]), .palette(polygon[377:365]),
         .enable(texturing), .mode(polygon[379:378]), .highlight, .toon_table, .compressed,
@@ -263,11 +269,17 @@ module nds_video_raster (
             valid_1 <= 0;
             valid_2 <= 0;
         end else if (ce) begin
-            valid_1 <= state == DRAW && &covered && (!wireframe || boundary);
-            edge_1 <= |on_edge;
+            valid_1 <= state == DRAW && (dot_q || (&covered && (!wireframe || boundary)));
+            edge_1 <= dot_q || |on_edge;
             edge_2 <= edge_1;
             attrib_q <= attrib;
             weight_q <= {third_weight,weights};
+            // Zero reciprocal gives (0,0,1). Move that exact unit
+            // weight to the first vertex without muxing all 48 bits.
+            if (dot_q) begin
+                weight_q[0][15] <= 1;
+                weight_q[2][15] <= 0;
+            end
             x_1 <= x[7:0];
             alpha_1 <= alpha;
             equal_1 <= equal_z;

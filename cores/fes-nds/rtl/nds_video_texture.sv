@@ -3,7 +3,7 @@
 // Triangle configuration is held through the last fragment's palette read.
 // The pipeline accepts one new set of barycentric weights per enabled cycle.
 module nds_video_texture (
-    input  logic clk, ce, setup,
+    input  logic clk, ce, setup, single_dot,
     input  logic [2:0][52:0] vertex, // exponent, reciprocal mantissa, T, S
     input  logic [2:0][15:0] weights,
     input  logic [29:0] image,
@@ -44,7 +44,10 @@ module nds_video_texture (
             decal_q <= mode == 1;
             toon_q <= mode == 2;
             for (int n=0; n<3; n++) begin
-                inv_w[n] <= vertex[n][47:32] >> (vertex[n][52:48]-exponent);
+                // A dot takes S,T directly from vertex zero. Normalize
+                // its factor to one even if the other W values are tiny.
+                inv_w[n] <= single_dot && n == 0 ? 16'h8000 :
+                            vertex[n][47:32] >> (vertex[n][52:48]-exponent);
                 st[0][n] <= vertex[n][15:0] ^ 16'h8000;
                 st[1][n] <= vertex[n][31:16] ^ 16'h8000;
             end

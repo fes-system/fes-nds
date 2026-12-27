@@ -228,6 +228,17 @@ A–D and texture palettes in E–G. The tests cover all seven texture formats,
 including both compressed descriptor halves. [Cube](diagnostic/cube.md) checks
 the FIFO, six quads, two projections and their raw pixel coverage.
 
+A two-sided polygon whose clipped vertices all project to one coordinate
+can emit a single fragment. The geometry engine checks the smallest
+vertex W against [DISP_1DOT_DEPTH](https://problemkaputt.de/gbatek.htm#ds3ddisplaycontrol)
+in either depth mode. Bit 13 of POLYGON_ATTR bypasses that cutoff. The
+first projected vertex supplies color, depth and texture coordinates.
+A zero reciprocal in the existing triangle record marks this case.
+The video bench checks the cutoff, both depth modes, a textured dot, a
+quad that qualifies only at vertex four and a regular one-pixel triangle.
+Single-sided dots still need winding before screen rounding. General
+line segments and hardware antialiasing of dots remain unsupported.
+
 Only banks E through G can drive the texture palette. The sampler
 registers each expanded channel after palette selection and compressed
 interpolation on the free edge. A pause holds that palette result.

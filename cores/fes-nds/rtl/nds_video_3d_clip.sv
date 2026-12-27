@@ -14,6 +14,7 @@ module nds_video_3d_clip (
     input  logic [14:0] color,
     output logic busy, valid, first,
     output logic [3:0] added,
+    output logic [31:0] nearest_w,
     input  logic ready, prior_counted,
     output logic [2:0][101:0] triangle
 );
@@ -236,6 +237,9 @@ module nds_video_3d_clip (
                     end else state <= EDGE;
                 end
                 PROJECT: begin
+                    // Retain full precision for the inclusive 1-dot
+                    // cutoff. The last fan triangle sees every vertex.
+                    if (position == 0 || w < nearest_w) nearest_w <= w;
                     w_rem <= 32'd1 << exponent;
                     for (int i=0; i<3; i++) begin
                         rems[i] <= head[i*32+:32] + w;
