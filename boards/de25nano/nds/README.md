@@ -419,6 +419,11 @@ so the capture path must keep all 16 bits per channel. The component
 test checks that staging changes only the RAM hint. The standalone
 session uses the original shared source.
 
+With antialiasing at `24496bd` and FES `6b230b34f87`, a full DE25 fit
+used 42,918 ALMs, 355 M20Ks and 58 DSPs. The 100 MHz setup slack was
++0.245 ns with zero TNS. One placement advisory on the tick comparator
+prevented package export. That build predates the backup page buffer.
+
 The full board also needs the Bank B, scanout and host bridge memories.
 On the first board trial Quartus implemented the Wi-Fi banks and GX
 command queue in registers. After placing those in M20Ks and MLABs
@@ -451,6 +456,8 @@ its own fit and timing checks.
 | Even and odd polygon groups | 512 × 37 | 2 | MLAB |
 | Sorted triangle indices | 512 × 9 | 1 | MLAB |
 | Raster rows | 256 × 50 | 4 | MLAB |
+| Antialiasing background samples | 1024 × 20 | 1 | M20K |
+| Backup chip page buffer | 256 × 8 | 1 | MLAB |
 | Palette | 256 × 32 | 2 | MLAB |
 
 The cache has no lookups during a response or the second write of a
