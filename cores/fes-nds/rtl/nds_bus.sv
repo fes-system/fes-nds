@@ -48,7 +48,7 @@ module nds_bus (
     logic [1:0][3:0] lanes, dma_lanes, dma_irq;
     logic display_req, display_first, line_start;
     logic vblank, hblank, halt7, gx_request;
-    logic [1:0] mem_req;
+    logic [1:0] mem_req, candidate;
     logic [1:0][22:0] offset;
     logic locked, turn;
     logic [1:0] owner, grant;
@@ -151,6 +151,9 @@ module nds_bus (
         end
     end
 
+    // A private ARM9 cycle takes only the CPU off the shared bus.
+    // Its DMA controller can still contend for the external port.
+    wire private9 = !use_dma[0] && (local9 || reply9);
     for (genvar i = 0; i < 2; i++) begin : port
         logic mapped, readonly;
         // A pending ARM9 reply retires between bus ticks. Like TCM it
@@ -158,8 +161,12 @@ module nds_bus (
         wire off_bus = i == 0 && (local9 || reply9);
         wire boot_flag = a[i] == 32'h04000300;
         assign use_dma[i] = dma_active[i] && !cpu_wait[i];
-        assign hold_cpu[i] = (!off_bus && !cpu_wait[i] && (dma_active[i] || queued[i])) || (i == 1 && halt7);
-        assign req[i] = !reset && (use_dma[i] || (valid[i] && !off_bus && !hold_cpu[i]));
+        wire dma_hold = !cpu_wait[i] && (dma_active[i] || queued[i]);
+        wire halted = i == 1 && halt7;
+        wire presented = !reset && (use_dma[i] || (valid[i] && !dma_hold && !halted));
+        wire external_access = i != 0 || !private9;
+        assign hold_cpu[i] = (!off_bus && dma_hold) || halted;
+        assign req[i] = presented && external_access;
         assign a[i] = use_dma[i] ? dma_addr[i] : addr[i];
         assign d[i] = use_dma[i] ? dma_data[i] : wdata[i];
         assign lanes[i] = use_dma[i] ? dma_lanes[i] : wstrb[i];
@@ -190,7 +197,8 @@ module nds_bus (
         // WRAMCNT may change on the other port during a memory wait.
         wire ram = mapped || (locked && owner == i);
         assign swap_ram[i] = swap_read[i] && !readonly;
-        assign mem_req[i] = req[i] && ram && !(readonly && |lanes[i]);
+        assign candidate[i] = presented && ram && !(readonly && |lanes[i]);
+        assign mem_req[i] = candidate[i] && external_access;
         assign io_sel[i] = req[i] && !ram;
         assign done[i] = req[i] && (mem_req[i] ? (grant == i && mem_ready) : !io_stall[i]);
         wire [31:0] peripheral = io_hit[i] ? io_data[i] : dma_hit[i] ?
@@ -227,11 +235,17 @@ module nds_bus (
     // Audio has priority. Use the other slots round-robin for CPU/DMA
     // traffic and lock the grant through waits.
     wire sound_access = audio_req && audio_ram;
-    assign grant = locked ? owner : sound_access ? 2 : mem_req[1] && (!mem_req[0] || turn) ? 1 : 0;
+    // Consider both candidates in parallel with ARM9 TCM decode.
+    // Select ARM7 last so a late private hit need not pass through
+    // the audio and held-address muxes on the way to the cache.
+    wire slot7 = !locked && !sound_access && candidate[1];
+    wire take7 = slot7 && (turn || !candidate[0] || private9);
+    assign grant = locked ? owner : {sound_access,take7};
     assign mem_valid = !reset && (locked || sound_access || |mem_req);
-    assign mem_addr = locked ? saved_addr : grant == 2 ? audio_offset : offset[grant[0]];
-    assign mem_wstrb = grant == 2 ? audio_strobe : lanes[grant[0]];
-    assign mem_wdata = grant == 2 ? audio_payload : d[grant[0]];
+    assign mem_addr = take7 ? offset[1] : locked ? saved_addr :
+                      sound_access ? audio_offset : offset[0];
+    assign mem_wstrb = grant[0] ? lanes[1] : grant[1] ? audio_strobe : lanes[0];
+    assign mem_wdata = grant[0] ? d[1] : grant[1] ? audio_payload : d[0];
 
     always_ff @(posedge clk) begin
         if (reset) begin

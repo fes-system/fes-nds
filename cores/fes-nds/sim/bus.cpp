@@ -250,6 +250,40 @@ static void maps(Bus& b) {
           "DMA and DTCM interfered");
 }
 
+static void fetch_grants(Bus& b) {
+    b.reset();
+    b.d.dtcm_enable = 1;
+    b.d.cp15_dtcm = main_ram | 0x0a;
+    const Access fetch{main_ram + 0x1c, 0, 0, true};
+    b.ram(0x1c) = 0x12345678;
+    b.ram(0x400004) = 0xaaaa5678;
+    b.ram(0x80) = 0x11223344;
+    b.setup(arm7, 3, local7 + 4, main_ram + 0x82);
+    b.access(arm7, dma(3) + 8, enable | 1, 15);
+    b.step(); // ARM7 DMA ready to read. ARM9 has the first turn.
+    check(!b.step(fetch, {}, false) && b.held.addr == 0x1c && !b.held.strobe,
+          "ARM9 fetch through DTCM lost to DMA");
+    b.step(fetch, {}, true, false);
+    check(b.step(fetch) == 1 && uint32_t(b.result) == 0x12345678, "stalled fetch data");
+    b.step(); // ARM7 DMA source read gives priority back to ARM9.
+    check(b.step({fetch.addr, 0xdeadbeef, 15}) == 1 && b.held.addr == 0x80 &&
+          b.held.strobe == 12 && b.ram(0x80) == 0x56783344 && b.ram(0x1c) == 0x12345678,
+          "DTCM store blocked or corrupted ARM7 DMA write");
+
+    // A private read must not yield the shared port on behalf of ARM9 DMA.
+    b.setup(arm9, 0, fetch.addr, main_ram + 0x100);
+    b.access(arm9, dma(0) + 8, enable | words | 1, 15);
+    b.step();
+    const Access store7{local7 + 8, 0x99887766, 15};
+    check(!b.step({fetch.addr}, store7) && b.held.addr == 0x1c && !b.held.strobe,
+          "DTCM read suppressed ARM9 DMA");
+    check(b.step({fetch.addr}, store7) == 3 && uint32_t(b.result) == 0xdeadbeef &&
+          b.ram(0x400008) == store7.data, "parallel DTCM reply and ARM7 store");
+    check(!b.step() && !b.d.hold_cpu && b.ram(0x100) == 0x12345678,
+          "ARM9 DMA write lost or observed private data");
+    std::puts("PASS contended ARM9 fetch, DTCM and both DMA ports");
+}
+
 static void contention(Bus& b) {
     b.reset();
     Access a{main_ram, 1, 15}, c{local7, 2, 15};
@@ -906,6 +940,7 @@ int main() {
         maps(b);
         video_ports(b);
         vram_bytes(b);
+        fetch_grants(b);
         contention(b);
         swaps(b);
         immediate(b);
