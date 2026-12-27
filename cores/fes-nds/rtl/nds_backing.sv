@@ -81,7 +81,7 @@ module nds_backing (
     wire [7:0] set_index = request_addr[12:5] ^ {request_addr[29],request_addr[23:17]};
     wire [7:0] held_index = held_addr[12:5] ^ {held_addr[29],held_addr[23:17]};
     // Both halves carry the same tag. Each lookup reads one 16-byte row.
-    logic [144:0] cache [0:511];
+    (* ramstyle = "M20K, no_rw_check" *) logic [144:0] cache [0:511];
     logic [255:0] present;
     logic [144:0] row;
     logic [127:0] other;

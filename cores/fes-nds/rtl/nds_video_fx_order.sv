@@ -14,7 +14,7 @@ module nds_video_fx_order (
     // Primary sort by maximum LCD Y, then minimum LCD Y. The original
     // index breaks ties and is the only key for manual translucent lists.
     wire [17:0] y_key = translucent && manual ? 0 : {bottom_y,top_y};
-    logic [34:0] groups [0:511];
+    (* ramstyle = "MLAB, no_rw_check" *) logic [34:0] groups [0:511];
     (* ramstyle = "MLAB" *) logic [7:0] ordered [0:255];
     logic [34:0] item, best;
     logic [26:0] previous;

@@ -46,7 +46,7 @@ module nds_video_matrix (
     logic position, direction, clip;
     logic pos_identity, dir_identity, clip_identity;
     logic pos_short, dir_short;
-    logic [63:0] stack [0:511];
+    (* ramstyle = "MLAB, no_rw_check" *) logic [63:0] stack [0:511];
     logic [63:0] stack_q;
     logic [4:0] slot;
     logic [5:0] sp;

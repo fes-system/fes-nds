@@ -359,3 +359,26 @@ of each raster row in MLABs and request MLABs for the four sprite
 attribute arrays. The lower 40 bits of each raster row still use M20Ks.
 Retest placement and timing with the complete board before budgeting
 the remaining space for scanout and the host bridges.
+
+The full board also needs the Bank B, scanout and host bridge memories.
+On the first board trial Quartus implemented the Wi-Fi banks and GX
+command queue in registers. After placing those in M20Ks and MLABs
+respectively, the automatic allocator moved the cache, matrix stack and
+polygon groups into registers instead. Keep these assignments explicit.
+
+| Storage | Depth × width | Instances | Requested memory |
+| --- | ---: | ---: | --- |
+| Backing cache | 512 × 145 | 1 | M20K |
+| GX triangle lists | 512 × 390 | 1 | M20K |
+| Wi-Fi RAM | 2048 × 16 | 2 | M20K |
+| GX command queue | 256 × 40 | 1 | MLAB |
+| Modelview stack | 512 × 64 | 1 | MLAB |
+| Polygon groups | 512 × 35 | 1 | MLAB |
+| Palette | 256 × 32 | 2 | MLAB |
+
+The cache has no lookups during a response or the second write of a
+refill. The stack alternates reads and writes. List writers use the bank
+opposite the reader. A palette collision selects the saved old word,
+and the queue forwards an incoming command on a collision.
+`make synth` checks the requested memory types, dimensions and synchronous
+ports. Check actual mapping in the full board reports on every build.

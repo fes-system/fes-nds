@@ -201,9 +201,20 @@ diagnostic: check-bootstrap machine build/session/Vnds_session build/loader/Vnds
 	$(SIM) build/touch.nds --beacon --capture build/beacon.ppm
 	python3 sim/replay.py $(SIM) build/touch.nds
 
+# Match storage, geometry and synchronous ports together. A correctly
+# sized AUTO memory can still become thousands of FFs in a full board.
+RAM_CHECK = select -assert-count $(2) $(1)/t:$$mem_v2 $(1)/a:ramstyle=$(3)*no_rw_check %i \
+	$(1)/r:WIDTH=$(4) %i $(1)/r:SIZE=$(5) %i \
+	$(1)/r:RD_PORTS=1 %i $(1)/r:WR_PORTS=1 %i $(1)/r:RD_CLK_ENABLE>0 %i $(1)/r:WR_CLK_ENABLE>0 %i;
+
 # Count memory definitions separately from their instances. Four raster
 # rows share one module and the 36 VRAM lanes share eight parameter sets.
 MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
+	$(call RAM_CHECK,nds_backing,1,M20K,145,512) \
+	$(call RAM_CHECK,nds_video_gx,1,M20K,390,512) \
+	$(call RAM_CHECK,nds_video_matrix,1,MLAB,64,512) \
+	$(call RAM_CHECK,nds_video_fx_order,1,MLAB,35,512) \
+	$(call RAM_CHECK,nds_video_palette,1,MLAB,32,256) \
 	select -assert-count 36 *nds_video_bank*/t:*nds_video_bank_ram*; \
 	select -assert-count 8 *nds_video_bank_ram*/t:$$mem_v2; \
 	select -assert-count 4 nds_video_raster/t:nds_video_raster_row; \
@@ -212,17 +223,14 @@ MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
 	select -assert-count 2 *nds_video_engine*/t:nds_video_palette; \
 	select -assert-count 6 *nds_video_obj*/t:$$mem_v2; \
 	select -assert-count 1 nds_video_fifo/t:$$mem_v2; \
-	select -assert-count 1 nds_video_fifo/t:$$mem_v2 nds_video_fifo/a:ramstyle=MLAB*no_rw_check %i \
-		nds_video_fifo/r:WIDTH=40 %i nds_video_fifo/r:SIZE=256 %i nds_video_fifo/r:RD_CLK_ENABLE>0 %i; \
-	select -assert-count 1 nds_video_matrix/t:$$mem_v2 nds_video_matrix/r:WIDTH=64 %i nds_video_matrix/r:SIZE=512 %i; \
+	$(call RAM_CHECK,nds_video_fifo,1,MLAB,40,256) \
 	select -assert-count 12 nds_video_matrix/t:*nds_video_matrix_ram*; \
 	select -assert-count 2 *nds_video_matrix_ram*/t:$$mem_v2 *nds_video_matrix_ram*/a:ramstyle=MLAB*no_rw_check %i \
 		*nds_video_matrix_ram*/r:RD_PORTS=1 %i *nds_video_matrix_ram*/r:WR_PORTS=1 %i \
 		*nds_video_matrix_ram*/r:RD_CLK_ENABLE>0 %i; \
-	select -assert-count 1 nds_video_matrix/t:$$mem_v2 nds_video_matrix/a:ramstyle=MLAB*no_rw_check %i; \
+	select -assert-count 1 nds_video_matrix/t:$$mem_v2 nds_video_matrix/a:ramstyle=MLAB*no_rw_check %i nds_video_matrix/r:WIDTH=32 %i nds_video_matrix/r:SIZE=64 %i; \
 	select -assert-count 3 nds_wifi/t:$$mem_v2; \
-	select -assert-count 2 nds_wifi/t:$$mem_v2 nds_wifi/a:ramstyle=M20K*no_rw_check %i \
-		nds_wifi/r:WIDTH=16 %i nds_wifi/r:SIZE=2048 %i nds_wifi/r:RD_CLK_ENABLE>0 %i; \
+	$(call RAM_CHECK,nds_wifi,2,M20K,16,2048) \
 	select -assert-count 2 nds_tcm/t:$$mem_v2; \
 	select -assert-count 2 nds_ipc/t:$$mem_v2; \
 	select -assert-min 26 *nds_video*/t:$$mem_v2;
