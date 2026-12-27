@@ -216,14 +216,32 @@ module nds_video_engine #(
     // Vertical comparators see the low eight bits of LY, including
     // 256..262 during VBlank. Latch each match before column zero's
     // prefetch. An end match wins when both bounds are equal.
-    wire [7:0] next_y = line == 262 ? 8'd0 : line[7:0] + 8'd1;
+    // In the VCOUNT sync interval a write through cycle 2129 can
+    // change the next line. Save the original prefetch-time controls,
+    // then compare on entry to the actual (still blank) line.
+    wire sync_line = line >= 202 && line <= 212;
+    logic deferred;
+    logic [1:0] saved_enable;
+    logic [1:0][15:0] saved_v;
+    always_ff @(posedge clk) begin
+        if (reset) deferred <= 0;
+        else if (ce && line_cycle == 2123) begin
+            deferred <= sync_line;
+            saved_enable <= display[14:13];
+            saved_v <= win_v;
+        end
+    end
+    wire entered = deferred && line_cycle == 0;
+    wire [7:0] next_y = entered ? line[7:0] : line == 262 ? 8'd0 : line[7:0] + 8'd1;
     logic [1:0] win_active;
     for (genvar n=0; n<2; n++) begin : g_window
+        wire enabled = entered ? saved_enable[n] : display[13+n];
+        wire [15:0] bounds = entered ? saved_v[n] : win_v[n];
         always_ff @(posedge clk) begin
             if (reset) win_active[n] <= 0;
-            else if (ce && line_cycle == 2123) begin
-                if (!display[13+n] || next_y == win_v[n][7:0]) win_active[n] <= 0;
-                else if (next_y == win_v[n][15:8]) win_active[n] <= 1;
+            else if (ce && (entered || (line_cycle == 2123 && !sync_line))) begin
+                if (!enabled || next_y == bounds[7:0]) win_active[n] <= 0;
+                else if (next_y == bounds[15:8]) win_active[n] <= 1;
             end
         end
     end

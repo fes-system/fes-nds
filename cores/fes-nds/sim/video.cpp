@@ -413,6 +413,44 @@ static void window_vertical(Video& v) {
     }
 }
 
+// Enter VBlank lines 204 -> 208, 208 -> 204, then 204 -> 205 normally.
+// A opens on the actual line (left) and the sequential line (right).
+// B closes its already open right window on the actual line.
+static void window_vcount(Video& v) {
+    for (unsigned to : {208u,204u,205u}) {
+        unsigned from = to == 204 ? 208 : 204;
+        uint32_t right = ((from+1)<<24) | (100<<16);
+        v.reset();
+        v.clock = (from-1)*2130;
+        v.write(power,0x8203);
+        for (auto r : {io, io+0x1000}) {
+            v.write(r,0x16000);
+            v.write(r+0x40,0x80000080);
+            uint32_t other = r == io ? right : (from<<24) | (to<<16);
+            v.write(r+0x44,other | (to<<8) | 100);
+            v.write(r+0x48,0x2020);
+            v.write(r+0x50,0xa0);
+            v.write(r+0x54,16);
+        }
+        v.write(pal,0);
+        v.write(pal+0x400,0);
+        while (v.clock < from*2130+2123) v.step();
+        v.step(false);
+        v.write(io+0x44,right | 0xc964); // Same-edge write misses the sample.
+        while (v.clock < from*2130+2129) v.step();
+        v.write(io+0x1000,0x10000); // Disable after sampling.
+        v.clock = to*2130;
+        v.step(false);
+        v.write(io+0x1000,0x16000);
+        v.write(io+0x1044,0xc964c964); // Don't reopen B on the repeated line.
+        while (v.clock < 214*2130) v.step();
+        v.frame("A VCOUNT window",[&](unsigned x,unsigned) {
+            check(v.dut.bottom_rgb == (x<128 ? 0x7fff : 0),"B VCOUNT window");
+            return x<128 || to<=from+1 ? 0x7fff : 0;
+        },1);
+    }
+}
+
 static void window_blend(Video& v) {
     v.reset();
     v.write(power,0x820f);
@@ -2795,6 +2833,7 @@ static void textures(Video& v) {
 int main() try {
     Video v;
     window_vertical(v);
+    window_vcount(v);
     segments(v);
     clipped_segments(v);
     single_dots(v);

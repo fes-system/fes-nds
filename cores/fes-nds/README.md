@@ -332,9 +332,11 @@ top and bottom matches during blanking as well as visible lines. For
 example, a window covering rows 1 through 8 opens at line 257, so the
 first visible row is already inside. A bottom match at line 259 can
 close it before row zero. Disabling the window during blanking avoids
-the early match. The model samples just before column zero prefetch,
-with the bottom edge winning a tie. Exact write timing needs a hardware
-comparison.
+the early match. The model samples bounds and enable bits just before
+column zero prefetch, with the bottom edge winning a tie. On lines 202–212
+it compares those samples against the line actually entered, so skipped
+lines never trigger a match and repeated lines can trigger again. Exact
+write timing needs a hardware comparison.
 
 Each engine keeps [live BG2 and BG3 origins](https://mgba-emu.github.io/gbatek/#internal-reference-point-registers).
 At HBlank they advance by the signed PB and PD steps before DMA runs.
