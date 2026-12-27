@@ -165,8 +165,16 @@ module nds_loader (
                           (axi_rvalid && axi_rready && (!axi_rlast || |axi_rresp));
     wire reject = active && (abandoned || !same || hold);
     always_ff @(posedge clk) begin
-        if (axi_reset) state <= IDLE;
-        else if (start) begin
+        // The shared port reset cancels both AXI endpoints. Clear the
+        // live transaction flags with state so that port release never
+        // acts as their clock enable. A warm reset still drains below.
+        if (axi_reset) begin
+            state <= IDLE;
+            aw_pending <= 0;
+            w_pending <= 0;
+            abandoned <= 0;
+            bad_read <= 0;
+        end else if (start) begin
             saved_addr <= address;
             saved_data <= host_writedata;
             saved_be <= host_byteenable;
