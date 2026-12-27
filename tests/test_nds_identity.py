@@ -53,6 +53,7 @@ class NdsIdentityTest(unittest.TestCase):
                      "fraction[26]~BLOCK_INPUT_MUX_PASSTHROUGH_X108_Y17_N0_I61_dff",
                      "loader|guest|machine|i19~BLOCK_INPUT_MUX_PASSTHROUGH_X96_Y17_N0_I3_dff",
                      "LessThan_0~3xsyn_BLOCK_INPUT_MUX_PASSTHROUGH_X102_Y7_N0_I66_dff",
+                     "fraction[21]~BLOCK_INPUT_MUX_PASSTHROUGH_X105_Y10_N0_I60_dff",
                      "fraction[22]~BLOCK_INPUT_MUX_PASSTHROUGH_X108_Y7_N0_I4_dff",
                      "fraction[13]~R6_X103_Y7_N0_I12_dff", "fraction[14]~R6_X103_Y7_N0_I14_dff",
                      "fraction[15]~R4_X103_Y7_N0_I18_dff",
@@ -72,6 +73,8 @@ class NdsIdentityTest(unittest.TestCase):
                      "LessThan_0~7_" + site, "LessThan_1~4_" + site,
                      "LessThan_0~6_" + site.replace("_N0", ""),
                      "LessThan_0~4xsyn_" + site, "fraction[23]~" + site,
+                     "fraction[20]~" + site, "fraction[21]~DUPLICATE_" + site,
+                     "fraction[21]~" + site + "_q", "fraction[21]~C4_X94_Y11_N0_I0_dff",
                      "fraction[15]~R6_X103_Y7_N0_I18_dff", "fraction[12]~R6_X103_Y7_N0_I12_dff",
                      "fraction[13]~R6_X103_Y7_N0_I12_dff~DUPLICATE", "fraction[14]~R6_X103_Y7_I14_dff",
                      phase + "~DUPLICATE1", "machine|phase~DUPLICATE"):

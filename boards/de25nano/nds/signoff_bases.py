@@ -90,7 +90,7 @@ BASES = (
     # Bank B checks setup and hold on each synchronous reset load.
     _tension('nds-stop-c4', _SESSION + re.escape('port|stopping~C4_') + _SITE),
     _tension('nds-stop', _SESSION + re.escape('port|stopping~') + _BLOCK_INPUT),
-    _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-5]|2[246])\]~|LessThan_0~(?:[3-6]|3xsyn)_)' +
+    _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-5]|2[1246])\]~|LessThan_0~(?:[3-6]|3xsyn)_)' +
              _BLOCK_INPUT),
     _tension('nds-enable-copy', _SESSION + re.escape('fraction[12]~DUPLICATE_') + _BLOCK_INPUT),
     # Retiming moves bits 13 and 14 to R6 and bit 15 to R4. Only
