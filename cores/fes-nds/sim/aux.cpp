@@ -170,7 +170,17 @@ static void serial(Bench& b) {
     check(transfer(0xca01, 0) == 0x6f, "touch high byte");
     check(transfer(0xca01, 0x90) == 0x78, "touch pipelined command");
     check(transfer(0xca01, 0) == 0x09 && transfer(0xc201, 0) == 0x18, "touch Y");
+    // The sample is taken at command completion. 8-bit replies keep
+    // the same leading zero and discard the bottom four ADC bits.
+    b.d.touch_x = 0xdf7;
+    transfer(0x8a01, 0xd9);
+    b.d.touch_x = 0;
+    check(transfer(0x8a01, 0) == 0x6f && transfer(0x8a01, 0x98) == 0x80, "8-bit X");
+    check(transfer(0x8a01, 0) == 0x09 && transfer(0x8201, 0) == 0, "8-bit Y");
     b.d.pen_down = 0;
+    b.d.touch_x = 0xfff;
+    transfer(0x8a01, 0xd0);
+    check(!transfer(0x8a01, 0) && !transfer(0x8201, 0), "released X");
     transfer(0x8a01, 0x90);
     check(transfer(0x8a01, 0) == 0x7f && transfer(0x8201, 0) == 0xf8, "released Y");
     transfer(0x8802, 0x03);

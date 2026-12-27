@@ -40,6 +40,7 @@ module nds_io (
     logic [11:0] line_cycle;
     logic [8:0] line;
     logic gx_irq, video_hit, video_ready, video_owner, video_locked, round_robin;
+    logic pen_irq_n;
     logic [1:0] video_req, aux_hit;
     logic [1:0][31:0] aux_data, aux_events;
     logic [1:0][31:0] video_data;
@@ -55,7 +56,7 @@ module nds_io (
     nds_aux aux (
         .firmware_present, .firmware_data, .firmware_addr,
         .clk, .reset, .ce, .valid(request), .addr, .wdata, .wstrb,
-        .keys, .pen_down, .touch_x, .touch_y, .mic_sample,
+        .keys, .pen_down, .pen_irq_n, .touch_x, .touch_y, .mic_sample,
         .hit(aux_hit), .rdata(aux_data), .events(aux_events)
     );
 
@@ -162,7 +163,7 @@ module nds_io (
                 EXT: begin
                     hit[i] = i == 1 && request[i] && (reading || |strobe[1:0]);
                     if (i == 1)
-                        rdata[i] = {8'd0, lid_closed, !pen_down, 4'hf, ~keys[11:10], rcnt};
+                        rdata[i] = {8'd0, lid_closed, pen_irq_n, 4'hf, ~keys[11:10], rcnt};
                 end
                 SYNC, FIFO: begin
                     rdata[i] = {16'd0, a == SYNC ? sync_value[i] : control[i]};

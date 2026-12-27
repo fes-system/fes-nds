@@ -13,13 +13,19 @@ module nds_aux_spi (
     input  logic signed [11:0] mic_sample,
     output logic hit,
     output logic [31:0] rdata,
-    output logic irq
+    output logic irq, pen_irq_n
 );
     logic [15:0] control;
     logic [9:0] cycles;
     logic [7:0] response, tx, command;
     logic [2:0] phase;
     logic [15:0] adc_reply;
+    // Original DS TSC2046, Table 5 and PENIRQ Output. During conversion
+    // X/Y/Z drive the pin low and other channels high. Between conversions
+    // PD0 masks the active-low pen sense, even across chip deselect.
+    logic pen_disabled, measuring_touch;
+    wire converting = control[9:8] == 2 && phase != 0;
+    assign pen_irq_n = converting ? !measuring_touch : pen_disabled || !pen_down;
     logic [17:0] flash_addr;
     assign firmware_addr = flash_addr;
     logic [6:0] power;
@@ -94,6 +100,8 @@ module nds_aux_spi (
             gain <= 0;
             command <= 0;
             adc_reply <= 0;
+            pen_disabled <= 0;
+            measuring_touch <= 0;
             flash_addr <= 0;
             tx <= 0;
         end else if (ce) begin
@@ -141,7 +149,15 @@ module nds_aux_spi (
                             endcase
                         end
                         2: begin
+                            // At byte boundaries, conversion finishes after
+                            // the high reply byte (8 bits) or low byte (12).
                             // A new command may overlap the previous low byte.
+                            if (tx[7]) begin
+                                phase <= tx[3] ? 1 : 2;
+                                pen_disabled <= tx[0];
+                                measuring_touch <= tx[6:4] == 1 || tx[6:4] == 3 ||
+                                                   tx[6:4] == 4 || tx[6:4] == 5;
+                            end else phase <= phase == 2 ? 1 : 0;
                             response <= adc_reply[15:8];
                             adc_reply <= tx[7] ? {1'b0, sample, 3'd0} :
                                                  {adc_reply[7:0], 8'd0};

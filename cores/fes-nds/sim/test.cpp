@@ -71,6 +71,49 @@ static void inputs(Bench& b) {
     check(!b.step({}, {FLAGS})[1], "held-open lid");
 }
 
+static void pen_irq(Bench& b) {
+    b.reset();
+    constexpr unsigned spi = 0x040001c0;
+    auto pen_up = [&] { return (b.step({}, {0x04000134})[1] >> 22) & 1; };
+    auto transfer = [&](unsigned byte, bool hold = true) {
+        b.step({}, {spi, hold ? 0x8a01u : 0x8201u, 3});
+        b.step({}, {spi, byte << 16, 4});
+        for (int i = 0; i < 128; ++i) b.step();
+    };
+
+    b.dut.pen_down = 1;
+    check(!pen_up(), "PENIRQ enabled at reset");
+    for (unsigned mode : {1, 2, 3, 0}) {
+        transfer(0xd0 | mode);
+        transfer(0);
+        transfer(0, false);
+        b.step({}, {spi, 0, 3});
+        check(pen_up() == (mode & 1), "TSC2046 PD0 controls EXTKEYIN after deselect");
+        b.dut.pen_down = 0;
+        check(pen_up(), "released pen");
+        b.dut.pen_down = 1;
+        check(pen_up() == (mode & 1), "PENIRQ mode persists on re-touch");
+    }
+
+    // The released pen distinguishes the conversion level from idle.
+    b.dut.pen_down = 0;
+    transfer(0x90);
+    check(!pen_up(), "Y measurement pulls PENIRQ low");
+    transfer(0);
+    check(!pen_up(), "12-bit measurement in progress");
+    transfer(0xd8); // start 8-bit X while clocking out 12-bit Y
+    check(!pen_up(), "X measurement overlaps Y reply");
+    transfer(0);
+    check(pen_up(), "8-bit measurement complete");
+    transfer(0, false);
+    b.dut.pen_down = 1;
+    transfer(0xe4);
+    check(pen_up(), "AUX measurement holds PENIRQ high");
+    transfer(0);
+    transfer(0, false);
+    check(!pen_up(), "AUX conversion restores pen sense");
+}
+
 static void raster(Bench& b) {
     b.reset();
     b.step({STAT, 0x06b8, 3}, {STAT, 0x0138, 3});  // compare 262 and 1
@@ -147,6 +190,7 @@ int main() try {
     random_fifo(b);
     std::cout << "PASS IPC, IRQ and 10000 dual-port FIFO trials\n";
     inputs(b);
+    pen_irq(b);
     raster(b);
     video(b);
     std::cout << "PASS 263-line LCD timing, both 256x192 panels and display swap\n";
