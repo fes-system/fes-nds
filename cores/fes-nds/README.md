@@ -33,6 +33,13 @@ This costs one extra backing read per command. The card bench stalls
 each beat on both CPU ports and checks all four alignments for 4-byte,
 512-byte and 16 KiB transfers. SanDisk-specific alignment is unmodeled.
 
+The plain [ROM ID](https://mgba-emu.github.io/gbatek/#ds-cartridge-protocol)
+uses manufacturer `C2h` and the size byte in the host's direct boot
+record at `027FF801h`. The loader samples this byte on a completed
+staging write. A sparse diagnostic that omits it gets the 8 MiB code.
+A trimmed card can report a larger physical capacity than its uploaded
+byte count. Reads remain bounded by the uploaded image.
+
 Backup accesses are bytes. Firmware uses a separate read-only byte port.
 
 The shared CPU is multicycle. Instruction and data accesses outside the
@@ -169,7 +176,7 @@ checks still apply.
 | [Timers and arithmetic](rtl/nds_aux.sv) | Four timers per CPU, prescalers, cascade, keypad IRQ, signed division and integer square root | Hardware timing comparisons, including reload races. |
 | [SPI](rtl/nds_aux_spi.sv) | Touch ADC, TSC2046 PENIRQ at SPI byte boundaries, signed microphone input, gain, power registers and reads from a supplied flash or built-in synthetic profile | Analog behaviour, variable pressure, firmware writes. |
 | [DMA](rtl/nds_dma.sv) | Four channels per CPU, priority, fill, halfword and word transfers, repeat, reload, immediate, blanking, visible line start, display FIFO, card, Wi-Fi IRQ and geometry bursts of up to 112 words | Hardware burst timing. |
-| [Card](rtl/nds_card.sv) | Plain block reads, busy, DRQ, transfer IRQ, EXMEM controls, serial EEPROM and flash with identification, sleep and busy polling, BCD calendar, alarms and periodic interrupts | Fixed card ID, approximate command and erase timing, no protected card protocol, infrared or clock drift correction. |
+| [Card](rtl/nds_card.sv) | Plain block reads, busy, DRQ, transfer IRQ, EXMEM controls, serial EEPROM and flash with identification, sleep and busy polling, BCD calendar, alarms and periodic interrupts | Fixed manufacturer and flags, approximate command and erase timing, no protected card protocol, infrared or clock drift correction. |
 | [Sound](rtl/nds_audio.sv) | Sixteen streaming PCM8/16, IMA ADPCM, square and noise voices, pan, looping, volume, bias, output routing and two 8/16-bit capture channels | Analog path and exact capture timing. Two buffered words per voice. Underflow holds the last sample. |
 | [Wi-Fi](rtl/nds_wifi.sv) | Local register access, BB/RF control, 8 KiB memory, power, clock and compare IRQ | Offline idle state only. No radio or host network. |
 

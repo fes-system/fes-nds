@@ -23,6 +23,7 @@ int main() try {
         check(rejected_input, "bad input accepted");
     }
     Bytes rom(0x210);
+    rom[0x14] = 8; // trimmed 32 MiB card
     store(rom, 0x20, 0x200);
     store(rom, 0x24, 0x02000000);
     store(rom, 0x28, 0x02000000);

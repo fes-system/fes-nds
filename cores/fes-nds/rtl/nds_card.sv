@@ -12,6 +12,7 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
     output logic [31:0] rom_addr,
     input  logic rom_ready,
     input  logic [31:0] rom_rdata,
+    input  logic [7:0] rom_size_code,
     output logic save_valid, save_write, save_incomplete,
     input logic [2:0] save_kind,
     output logic [19:0] save_addr,
@@ -163,7 +164,7 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
                     else rom_addr <= rom_addr + 4;
                     delay_count <= slow ? 7'd31 : 7'd19;
                 end else if (!drq && words != 0 && (!read_rom || rom_ready)) begin
-                    if (!read_rom) word_data <= chip_id ? 32'h00001fc2 : 32'hffffffff;
+                    if (!read_rom) word_data <= chip_id ? {16'd0,rom_size_code,8'hc2} : 32'hffffffff;
                     else begin
                         trailing <= rom_rdata[31:8];
                         case (byte_offset)

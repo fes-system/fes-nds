@@ -72,6 +72,10 @@ These are the only host windows. Unmapped and unaligned accesses fail.
    startup records and the original [bootstrap](https://github.com/fes-system/fes/blob/04890dc1e3dd6d192555d838849832a3df3145e2/sources/libmister-runtime/src/native/de25_nds_bootstrap.S)
    at RAM offsets `3ff900` and `3ffa00`. Initialize unused RAM, BIOS,
    firmware and save bytes as required. LOAD does not erase memory.
+   A successful write of lane 1 at host address `403ff800` sets the
+   card ID size byte from the first boot record. A new LOAD clears
+   the selection to the 8 MiB code. The byte count at `0c` continues
+   to bound the actual upload and guest reads.
 3. Upload the card in ascending aligned word order starting at `60000000`.
    Multiple byte masks may complete one word. The cursor advances only
    after every required lane has succeeded. For a partial final word,

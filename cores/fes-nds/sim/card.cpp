@@ -54,6 +54,7 @@ struct Bench {
     void reset() {
         cpu = reads = save_reads = writes = rtc_edges = 0;
         events = 0;
+        d.rom_size_code = 0x1f;
         d.save_kind = 0;
         d.sleep_tick = 0;
         stall_save = false;
@@ -216,10 +217,16 @@ static void gamecard(Bench &b) {
     check(b.events == (1ULL<<51),"ROM IRQ owner");
     check(!(b.step(CTRL)&0x80800000),"busy after last word");
     b.events = 0;
-    b.step(CMD,0xb8,1);
-    b.step(CTRL,0xa7000000,15);
-    for (unsigned n=0; !b.d.dma_req && n<100; ++n) b.step();
-    check(b.step(DATA) == 0x1fc2 && b.reads == 128,"chip ID");
+    for (unsigned code : {0x07,0x0f,0x1f,0x3f,0x7f,0xff,0xfe}) {
+        b.d.rom_size_code = code;
+        for (auto op : {0x90,0xb8}) {
+            b.step(CMD,op,op==0xb8 ? 1 : 15);
+            b.step(CTRL,0xa7000000,15);
+            for (unsigned n=0; !b.d.dma_req && n<100; ++n) b.step();
+            check(b.d.dma_req == 2 && b.step(DATA) == ((code<<8)|0xc2) &&
+                  b.reads == 128,"plain chip ID");
+        }
+    }
     b.step(CTRL,0xa0000000,15);
     b.events = 0;
     for (unsigned n=0; n<100; ++n) b.step();

@@ -14,8 +14,8 @@ TOGGLE_ASSIGNMENT = ()
 SOURCES = {
     'boards/de25nano/nds/nds_host_port.sv': '12d71a1868a25b89a87e5bcad2ebc4cdd4938cbada15c01acb47a998f8a93dae',
     'cores/fes-nds/rtl/nds_backing.sv': 'b3495ef0c891291634ac51bd56f3da0eceeffed35356c28ac37517fe14e890c4',
-    'cores/fes-nds/rtl/nds_loader.sv': '21c707bee3a0a35757af10ab585d2b096a204b79c7c9db0a4dbce1330fd53079',
-    'cores/fes-nds/rtl/nds_machine.sv': 'c1fa14075088983978954c2a946f14fc1d382a5d214c884a2d97c65c09759eb5',
+    'cores/fes-nds/rtl/nds_loader.sv': '97d6753d451ede4456b41770c485603caaad4c52b3fee9d7e8ca0dce9ea3210a',
+    'cores/fes-nds/rtl/nds_machine.sv': 'aa4510b4402cbb5427d0bba2931331350cb290f1fa79598f50ce79c5db282e5d',
     'boards/de25nano/nds/nds_session.sv': '722a07a3eb64f064f109af760182120110a77d6ebbc609afac6920e0bcbeee3b',
     'boards/de25nano/nds/nds_emif.sv': '0d2c8f8247717b0905730f8e57a86cfc7579883797e9ebf7c8d3b6ea60a1de95',
     'boards/de25nano/nds/fes_de25_nds.sv': '2825c6947108d5ff479ad144aa28225d7542bd72169f436b9d41bf7a367d7a1f',

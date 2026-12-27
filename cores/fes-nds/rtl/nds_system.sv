@@ -6,6 +6,7 @@ module nds_system (
     input  logic clk, running, backing_reset, axi_reset, ce,
     input  logic [1:0][31:0] entry,
     input  logic [29:0] rom_bytes,
+    input  logic [7:0] rom_size_code,
     input  logic [2:0] save_kind,
     input  logic firmware_present,
     input  logic [55:0] rtc_bcd,
@@ -50,7 +51,7 @@ module nds_system (
     assign guest_ce = ce && firmware_ready;
     nds_machine machine (
         .clk, .reset(!running), .ce(guest_ce), .entry, .sleeping(unused_sleeping),
-        .rom_valid, .rom_addr, .rom_ready, .rom_rdata,
+        .rom_valid, .rom_addr, .rom_ready, .rom_rdata, .rom_size_code,
         .save_valid, .save_write, .save_incomplete, .save_kind, .save_addr, .save_wdata, .save_ready, .save_rdata,
         .firmware_present, .firmware_addr, .firmware_data, .rtc_bcd,
         .bus_ce, .mem_valid, .mem_ready, .mem_addr, .mem_wstrb, .mem_wdata, .mem_rdata,

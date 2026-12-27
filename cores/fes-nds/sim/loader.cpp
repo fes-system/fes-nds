@@ -311,6 +311,39 @@ struct Test {
         check(d.running && !d.loaded,"launch rejected");
     }
 
+    void card_ids() {
+        // ARM9 requests a single ID word, polls DRQ, and stores the result
+        // in main RAM. ARM7 stays in a self-branch.
+        constexpr uint32_t program[] = {
+            0xe3a00301,                         // mov r0,#0x04000000
+            0xe3a01902, 0xe58011a0,             // AUX = 0x8000
+            0xe3a01090, 0xe58011a8,             // CMD = 0x90
+            0xe3a014a7, 0xe58011a4,             // CTRL = 0xa7000000
+            0xe59011a4, 0xe3110502, 0x0afffffc, // wait for CTRL bit 23
+            0xe2800601, 0xe5901010,             // load DATA at 0x04100010
+            0xe3a00402, 0xe5801000, 0xeafffffe  // store at 0x02000000 and loop
+        };
+        write(12,512);
+        for (unsigned code : {0x3f,0xfe,0x07}) {
+            write(8,load);
+            if (code != 7) write(mem+0x3ff800,code<<8,2);
+            write(mem+0x3ff800,0x00c2,13); // other lanes must preserve size
+            for (unsigned i=0; i<512; i+=4) write(card+i,0);
+            unsigned at=mem+0x3ff900;
+            for (auto word : program) { write(at,word); at+=4; }
+            write(mem+0x3ffa00,0xeafffffe);
+            write(mem+0x3ffe24,0x027ff900);
+            write(mem+0x3ffe34,0x027ffa00);
+            write(8,run);
+            write(mem+0x3ff800,0x7fc2,15,true); // rejected while running
+            const auto before=writes;
+            for (int n=0; n<30000 && writes==before; ++n) step(rng()&all);
+            check(writes==before+1 && uint32_t(d.pc)==0x027ff938,"chip ID guest timed out");
+            write(8,stop);
+            check(read(mem)==((code<<8)|0xc2),"wrong staged chip ID");
+        }
+    }
+
     void spi_guest(unsigned kind, unsigned op, std::initializer_list<uint32_t> payload) {
         // ARM9 streams AUXSPI words until the zero terminator, then spins
         // at 027ff928. ARM7 stays in a self-branch.
@@ -540,6 +573,7 @@ int main(int argc, char** argv) try {
     test->flash_stop(false);
     test->power_off();
     test->probe(argv[1]);
+    test->card_ids();
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << "\n";
     return 1;

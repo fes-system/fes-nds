@@ -39,6 +39,7 @@ module nds_loader (
     logic [2:0] state;
     logic loading, firmware_present, guest_drained, guest_fault, save_incomplete;
     logic [2:0] save_kind;
+    logic [7:0] rom_size_code;
     logic [29:0] rom_bytes, progress;
     logic [3:0] covered;
     logic [15:0] boot_bytes;
@@ -73,7 +74,7 @@ module nds_loader (
     logic [31:0] g_wstrb;
     nds_system guest (
         .clk, .running, .backing_reset, .axi_reset, .ce, .entry(ENTRY),
-        .rom_bytes, .save_kind, .firmware_present, .rtc_bcd,
+        .rom_bytes, .rom_size_code, .save_kind, .firmware_present, .rtc_bcd,
         .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
         .sample_valid, .left, .right, .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,
         .fault, .unmapped, .pc(guest_pc), .guest_ce, .drained(guest_drained), .memory_fault(guest_fault), .save_incomplete,
@@ -247,6 +248,9 @@ module nds_loader (
                 firmware_present <= host_writedata[3];
             end
         end
+        // A short diagnostic upload can omit the ID. Never reuse a
+        // previous card's size in a new staging transaction.
+        if (hold || begin_load || stop) rom_size_code <= 8'h07;
         if (reset || axi_reset || begin_load) begin
             memory_fault <= 0;
             running <= 0;
@@ -273,6 +277,9 @@ module nds_loader (
                 end else covered <= covered | write_lanes;
             end
             case (saved_addr)
+                // The direct boot record identifies the physical ROM.
+                // Its capacity can exceed the exact, trimmed upload size.
+                'h3ff800: if (saved_be[1]) rom_size_code <= saved_data[15:8];
                 'h3ff900: boot_bytes[3:0]   <= boot_bytes[3:0] | saved_be;
                 'h3ffa00: boot_bytes[7:4]   <= boot_bytes[7:4] | saved_be;
                 'h3ffe24: boot_bytes[11:8]  <= boot_bytes[11:8] | saved_be;

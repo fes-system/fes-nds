@@ -43,6 +43,7 @@ struct Bus {
         d.ce = d.valid = d.fetch9 = d.thumb_low9 = d.cpu_ce = d.wstrb = d.mem_ready = 0;
         d.addr = d.wdata = d.mem_rdata = 0;
         d.itcm_enable = d.dtcm_enable = d.cp15_dtcm = d.cp15_itcm = 0;
+        d.rom_size_code = 0x1f;
         d.save_kind = 0;
         d.rom_ready = d.save_ready = d.firmware_present = 0;
         d.rom_rdata = d.save_rdata = d.firmware_data = d.rtc_bcd = 0;
