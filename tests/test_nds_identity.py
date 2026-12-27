@@ -16,8 +16,11 @@ class NdsIdentityTest(unittest.TestCase):
         # source paths while the Bank B review binds the staged wrapper.
         fes = Path(__file__).resolve().parents[3]
         captured = assembly.capture(fes)
-        for name in ("fes_de25_computer_transport.v", "generated/fes_de25_computer.vh"):
-            source = assembly.MODULE + "/boards/de25nano/shared-rtl/" + name
+        board = assembly.MODULE + "/boards/de25nano/"
+        self.assertNotIn(board + "zx81-hps/build.py", captured)
+        for name in ("machine/board.py", "shared-rtl/fes_de25_computer_transport.v",
+                     "shared-rtl/generated/fes_de25_computer.vh"):
+            source = board + name
             self.assertEqual(captured[source], (fes / source).read_bytes())
         table = machine_findings.bases("fes.nds")
         inputs = {path: hashlib.sha256(captured[assembly.MODULE + "/" + path]).hexdigest()
