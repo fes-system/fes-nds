@@ -38,10 +38,18 @@ module nds_audio_mixer (
             3: route = ch1 + ch3;
         endcase
     endfunction
+    // Freeze the shared controls for the same sweep as the samples.
+    // One SOUNDCNT write can change exclusion, output routing and gain
+    // together. A paired SNDCAP write can switch both pre-pan adders.
+    logic [13:8] mix_route;
+    logic [6:0] mix_volume;
+    logic mix_enabled;
+    logic [1:0] mix_addition, mix_even;
+
     function automatic signed [15:0] output_level(input logic signed [14:0] scaled);
         logic signed [15:0] level;
         // The DAC has ten unsigned bits. Recenter and expand to signed PCM.
-        level = (master_enable ? $signed({scaled[14], scaled}) : 16'sd0) +
+        level = (mix_enabled ? $signed({scaled[14], scaled}) : 16'sd0) +
                 $signed({6'd0, bias});
         if (level < 0) level = 0;
         if (level > 1023) level = 1023;
@@ -65,11 +73,11 @@ module nds_audio_mixer (
     wire paired = pan_voice == 0 || pan_voice == 2;
     wire pair_id = pan_voice[1];
     wire signed [27:0] combined = amplitude + partner;
-    wire combine = paired && addition[pair_id] && even_enabled[pair_id] &&
-                   !(pair_id ? routing[13] : routing[12]);
+    wire combine = paired && mix_addition[pair_id] && mix_even[pair_id] &&
+                   !(pair_id ? mix_route[13] : mix_route[12]);
     wire signed [27:0] pan_input = combine ? combined : $signed({amplitude[26], amplitude});
-    wire exclude_voice = (voice == 1 && (routing[12] || addition[0])) ||
-                         (voice == 3 && (routing[13] || addition[1]));
+    wire exclude_voice = (voice == 1 && (mix_route[12] || mix_addition[0])) ||
+                         (voice == 3 && (mix_route[13] || mix_addition[1]));
     wire [4:0] phase = cycle[4:0];
 
     always_ff @(posedge clk) begin
@@ -85,6 +93,11 @@ module nds_audio_mixer (
             // sources together every 32 clocks without extra multipliers.
             if (phase == 31) begin
                 snapshot <= samples;
+                mix_route <= routing;
+                mix_volume <= master_volume;
+                mix_enabled <= master_enable;
+                mix_addition <= addition;
+                mix_even <= even_enabled;
                 snapshot_valid <= 1;
                 sum_l <= 0;
                 sum_r <= 0;
@@ -103,7 +116,7 @@ module nds_audio_mixer (
                     // Hardware quirks apply only at the direct capture tap.
                     // Addition wraps and a negative pair without addition
                     // yields the most negative possible sample.
-                    if (addition[pair_id]) direct_next[pair_id] <= combined[26:10];
+                    if (mix_addition[pair_id]) direct_next[pair_id] <= combined[26:10];
                     else if (amplitude[26] && partner[26]) direct_next[pair_id] <= 17'h10000;
                     else direct_next[pair_id] <= amplitude[26:10];
                 end
@@ -126,8 +139,8 @@ module nds_audio_mixer (
                 mixed[0] <= capture_level(sum_l);
                 mixed[1] <= capture_level(sum_r);
                 direct <= direct_next;
-                scaled_l <= route(routing[9:8], sum_l, ch1_l, ch3_l) * gain(master_volume);
-                scaled_r <= route(routing[11:10], sum_r, ch1_r, ch3_r) * gain(master_volume);
+                scaled_l <= route(mix_route[9:8], sum_l, ch1_l, ch3_l) * gain(mix_volume);
+                scaled_r <= route(mix_route[11:10], sum_r, ch1_r, ch3_r) * gain(mix_volume);
             end
             if (cycle == 1023) begin
                 left <= output_level(15'(scaled_l >>> 21));

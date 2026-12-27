@@ -339,6 +339,50 @@ static void mixing(Bench& b) {
     check(b.reads.size() >= 16, "channel starvation");
 }
 
+static void atomic_mix(Bench& b) {
+    // Change SOUNDCNT in the middle of the final 32-clock mixer sweep.
+    // The two constant voices have identical levels on either route.
+    b.reset();
+    b.words.fill(0x10001000);
+    b.voice(1, pcm16 | loop | 127);
+    b.voice(3, pcm16 | loop | pan_right | 127);
+    b.silent(3);
+    b.sample(4096, 4096);
+    for (unsigned phase : {3u, 5u, 18u}) {
+        b.step(master, 0xb97f, 3); // bypass mixer on both sides, exclude 1 and 3
+        b.idle(991 + phase);
+        b.step(master, 0x807f, 3, false);
+        b.step(master, 0x807f, 3); // include both, take the mixer output
+        b.sample(4096, 4096);
+    }
+    // Master disabled at full gain and enabled at zero gain are both silent.
+    b.step(master, 0x007f, 3);
+    b.idle(1010);
+    b.step(master, 0x8000, 3);
+    b.sample();
+
+    // Enabling both pre-pan adders swaps the odd voices' stereo positions
+    // through silent, oppositely panned even partners. Each side must still
+    // receive exactly one voice, including the first recorded sample.
+    b.reset();
+    b.words.fill(0x10001000);
+    b.voice(0, pcm16 | loop | pan_right);
+    b.voice(1, pcm16 | loop | 127);
+    b.voice(2, pcm16 | loop);
+    b.voice(3, pcm16 | loop | pan_right | 127);
+    b.silent(3);
+    b.sample(4096, 4096);
+    b.words[16] = b.words[17] = 0;
+    b.recorder(0, 16, 1, 0xfff0);
+    b.recorder(1, 17, 1, 0xfff0);
+    b.idle(989); // between the two pair additions at phase 3
+    b.step(capture, 0x8585, 3);
+    b.sample(4096, 4096);
+    b.idle(120);
+    check(b.writes.size() == 2 && b.words[16] == 0x10001000 &&
+          b.words[17] == 0x10001000, "partial stereo update in mixer capture");
+}
+
 static void stalled(Bench& b) {
     b.reset();
     b.wait = true;
@@ -528,6 +572,7 @@ int main() {
         fast_adpcm(b);
         generators(b);
         mixing(b);
+        atomic_mix(b);
         stalled(b);
         capture_mix(b);
         capture_rounding(b);
