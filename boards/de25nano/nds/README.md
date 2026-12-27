@@ -273,7 +273,7 @@ the sequence again on the second boot.
 HID L closes the lid while held. The keyboard and host port can each hold
 it closed, and both must release it to open it. The session starts with
 stale backing data and uses the
-[streaming loader](https://github.com/fes-system/fes/blob/62731327b6f8ec1aed089cee2ba40c68c15af276/sources/libmister-runtime/src/native/de25_nds_stream.hpp) to initialize and
+[streaming loader](https://github.com/fes-system/fes/blob/dfc70021a1053fd2561fa5fea6466021bf00a41a/sources/libmister-runtime/src/native/de25_nds_stream.hpp) to initialize and
 read back both images, including an unaligned card tail. The first boot
 sleeps twice under HID L. The test checks a partial FV56 frame and silent
 PCM2 blocks, wakes the machine and checks every pixel through frame commit.
