@@ -7,7 +7,7 @@ Stop the machine to read back RAM or save data. Stopping resets both CPUs,
 so a later launch starts a new session.
 
 The host follows the single-word Avalon convention of the
-[FES DE25 Dreamcast loader](https://github.com/fes-system/fes/blob/915868c4125dc00390d7b8dc4ab6faa2459ce199/sources/misteross/boards/de25nano/dreamcast/fes_dreamcast_loader.sv).
+[FES DE25 Dreamcast loader](https://github.com/fes-system/fes/blob/fdd48f11688e8d00552dddbad100da95b1be1384/sources/misteross/boards/de25nano/dreamcast/fes_dreamcast_loader.sv).
 The register and memory layout below belongs to this family.
 
 ## Host contract
