@@ -148,7 +148,11 @@ struct Bench {
         if (d.bus_ce && c) {
             check(d.rom_valid,"stale ROM response");
             uint64_t a=d.rom_addr;
-            uint32_t expected=a+4<=d.rom_bytes && a<rom ? reference.word(rom+a) : 0xffffffff;
+            uint32_t expected=0;
+            for (unsigned i=0; i<4; ++i) {
+                unsigned byte=a+i<d.rom_bytes && a+i<rom ? reference.byte(rom+a+i) : 0xff;
+                expected|=byte<<(8*i);
+            }
             check(d.rom_rdata==expected,"ROM word or bounds");
             ++nc;
         }
@@ -203,7 +207,17 @@ static void cache(Bench& b) {
         b.ram(a); b.finish();
     }
     b.card(rom-4); b.finish();
-    b.d.rom_bytes=0x123;
+    for (unsigned n=1; n<=3; ++n) {
+        // Fresh AXI reply, then a cache hit on each half of a line.
+        const unsigned last=0x120+0x40*n+(n&1)*16;
+        b.d.rom_bytes=last+n;
+        before=b.reads;
+        b.card(last); b.finish();
+        b.card(last); b.finish();
+        b.card(last+4); b.finish();
+        check(b.reads==before+1,"trimmed line refill or open bus");
+    }
+    b.d.rom_bytes=0x120;
     b.card(0x11c); b.finish();
     before=b.reads;
     for (unsigned a : {0x120u,0x124u,rom,0xfffffffcu}) { b.card(a); b.finish(); }

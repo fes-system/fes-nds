@@ -40,12 +40,28 @@ _start:
     mov r0, #0
     str r0, [r4, #0x1ac]
     mov r0, #0x90
-    bl read_id
+    bl check_word
     mov r0, #0xb8
-    bl read_id
+    bl check_word
 
-    @ Split the returned size byte across two RGB555 channels.
-    lsr r0, r0, #8
+    @ The trimmed image ends in "NDS-FES" at 004001F8h. Read the
+    @ last three bytes with FF padding, straddle the word boundary
+    @ without padding, then check a word wholly beyond the image.
+    mov r6, r0
+    ldr r8, =0x014000b7
+    mov r1, #0xfc
+    ldr r7, =0xff534546
+    bl read_tail
+    mov r1, #0xfb
+    ldr r7, =0x5345462d
+    bl read_tail
+    ldr r8, =0x024000b7
+    mov r1, #0
+    mvn r7, #0
+    bl read_tail
+
+    @ Split the returned ID size byte across two RGB555 channels.
+    lsr r0, r6, #8
     and r1, r0, #31
     lsr r2, r0, #5
     lsl r3, r1, #5
@@ -57,7 +73,10 @@ _start:
 done:
     b done
 
-read_id:
+read_tail:
+    str r1, [r4, #0x1ac]
+    mov r0, r8
+check_word:
     str r0, [r4, #0x1a8]
     mov r0, #0xa7000000          @ One 32-bit word
     str r0, [r4, #0x1a4]

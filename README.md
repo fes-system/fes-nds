@@ -18,6 +18,7 @@ These are unscaled captures from original test programs. [Probe](cores/fes-nds/d
 tests both IRQ stacks, sleep, timers, TCM, card transfers, DMA and IPC.
 [Capacity](cores/fes-nds/diagnostic/capacity9.S) compares the declared
 card size with four boot records and two replies from the cartridge.
+It also checks aligned and unaligned reads at the trimmed end of the image.
 The upper and lower panels encode the size in different colors.
 [The EEPROM test](cores/fes-nds/diagnostic/save.md) boots twice to check that
 a save made through ARM7 serial I/O survives a process restart.

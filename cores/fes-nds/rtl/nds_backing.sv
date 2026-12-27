@@ -60,7 +60,17 @@ module nds_backing (
     // Arbitration advances on a guest transfer, including a cache hit.
     // Upper address bits and the entire word must be in the loaded image.
     wire any_request = mem_valid || rom_valid || save_valid;
-    wire rom_outside = |rom_addr[31:29] || {1'b0,rom_addr[28:2],2'b11} >= rom_bytes;
+    wire rom_outside = |rom_addr[31:29] || {1'b0,rom_addr[28:2],2'b00} >= rom_bytes;
+    // The card holds the aligned address through a miss. Mask only its
+    // reply, including a cached hit on a partially populated final word.
+    wire final_word = rom_addr[29:2] == rom_bytes[29:2];
+    logic [31:0] rom_fill;
+    always_comb case (rom_bytes[1:0])
+        1: rom_fill = 32'hffffff00;
+        2: rom_fill = 32'hffff0000;
+        3: rom_fill = 32'hff000000;
+        default: rom_fill = 0;
+    endcase
     always_comb begin
         case (turn)
             ROM: selected = rom_valid ? ROM : save_valid ? SAVE : RAM;
@@ -119,7 +129,7 @@ module nds_backing (
     wire [2:0] card_word = {!current,request_addr[3:2]};
     wire [31:0] card_data = line_data[{card_word,5'd0}+:32];
     assign mem_rdata = done ? reply : line_data[{ram_word,5'd0}+:32];
-    assign rom_rdata = done ? reply : open_bus ? 32'hffffffff : card_data;
+    assign rom_rdata = (done ? reply : open_bus ? 32'hffffffff : card_data) | (final_word ? rom_fill : 0);
     assign save_rdata = done ? reply[7:0] : card_data[{request_addr[1:0],3'd0}+:8];
 
     // A new winner may hit this set but need the unsampled half. Wait for

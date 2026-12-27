@@ -34,12 +34,12 @@ def main(simulator, rom, code):
         run = subprocess.run([simulator, rom, "--frames", "2", "--stalls", "--trace",
                               "--capture", capture.name], timeout=150, text=True,
                              stdout=subprocess.PIPE, check=True)
-        transfers = {"40001a8W2", "40001a4W2", "4100010R2"}
+        transfers = {"40001a8W5", "40001a4W5", "4100010R5"}
         if "unmapped " in run.stdout or not transfers.issubset(run.stdout.split()):
-            raise RuntimeError("expected two card commands and replies\n" + run.stdout)
+            raise RuntimeError("expected five card commands and replies\n" + run.stdout)
         if capture.read() != b"P6\n256 384\n255\n" + panel(top) + panel(bottom):
             raise RuntimeError(f"card ID {code} failed on the native panels\n" + run.stdout)
-    print(f"PASS {code} size byte in four boot IDs and both plain card replies")
+    print(f"PASS {code} size byte in four boot IDs and both ID replies, aligned and unaligned trimmed reads")
 
 
 if __name__ == "__main__":

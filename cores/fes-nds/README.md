@@ -43,11 +43,13 @@ byte count. Reads remain bounded by the uploaded image.
 [Capacity](diagnostic/capacity9.S) reads the [header capacity](https://mgba-emu.github.io/gbatek/#ds-cartridge-header)
 and computes the expected ID on ARM9. It checks all four words at
 `027FF800h`, `027FF804h`, `027FFC00h` and `027FFC04h` before reading the
-cartridge through commands `90h` and `B8h`. Both panels stay red on a
-mismatch or missing response. On success each panel encodes the size
-byte from the last reply in two color components. The
-[checker](sim/capacity.py) verifies both transfers and all 98,304
-pixels on the second frame with memory stalls.
+cartridge through commands `90h` and `B8h`. The 4,194,815-byte image
+ends with `NDS-FES` at offset `004001F8h`. Three `B7h` reads check
+the last three bytes with padding, a word spanning the boundary and
+a word past the end. Both panels stay red on a mismatch or missing
+response. On success each panel encodes the returned size byte in two
+color components. The [checker](sim/capacity.py) verifies all five
+replies and 98,304 pixels on the second frame with memory stalls.
 
 `make build/capacity.nds` declares a trimmed 32 MiB card. Its size byte
 is `1Fh` and it turns the top panel green and the bottom panel blue.

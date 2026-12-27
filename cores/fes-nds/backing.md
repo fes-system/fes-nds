@@ -17,10 +17,13 @@ The shell supplies the controller, calibration, loader and clock.
 
 Load the guest RAM, boot records, save and any ROM or firmware while the
 machine is held in reset and the bridge has drained. Supply the actual card
-byte length on `rom_bytes` and keep it stable during the run. A card word
-extending beyond the image returns `ffffffff` without any AXI access. The
-last valid word can still fetch a whole 32-byte line, so reserve the image
-extent rounded up to 32 bytes. Set `firmware_present` only with a full image.
+byte length on `rom_bytes` and keep it stable during the run. A card
+word starting beyond the image returns `ffffffff` without any AXI access.
+When a final word contains one to three bytes, the bridge retains them
+and returns `ff` in each missing lane on either a cache hit or a refill.
+The card assembles unaligned reads from these padded words. Reserve the
+image extent rounded up to 32 bytes for the final line fetch. Set
+`firmware_present` only with a full image.
 Other Bank B clients must leave these regions alone during execution.
 
 ## Transfers and cache

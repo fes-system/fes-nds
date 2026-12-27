@@ -148,7 +148,12 @@ struct Machine {
                 if (dut.rom_valid) {
                     ++rom_words;
                     size_t a = dut.rom_addr;
-                    dut.rom_rdata = a+4 <= image.rom.size() ? word(image.rom, a) : 0xffffffff;
+                    uint32_t data = 0;
+                    for (unsigned i = 0; i < 4; ++i) {
+                        uint32_t byte = a+i < image.rom.size() ? image.rom[a+i] : 0xff;
+                        data |= byte << (8*i);
+                    }
+                    dut.rom_rdata = data;
                 }
                 if (dut.save_valid) {
                     if (dut.save_write) ++save_writes;

@@ -157,10 +157,11 @@ build/panels.nds: build/arm9.bin build/arm7.bin diagnostic/image.py
 build/cube.nds build/overload.nds build/gxdma.nds build/wdepth.nds build/kites.nds build/ribbons.nds build/regatta.nds: build/%.nds: build/%9.bin build/arm7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/arm7.bin $@
 
-# A short direct-boot image declaring 32 MiB in header byte 0x14.
+# A trimmed 32 MiB card. The seven-byte marker starts at 0x004001f8.
 build/capacity.nds: build/capacity9.bin build/arm7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/arm7.bin $@
 	printf '\010' | dd of=$@ bs=1 seek=20 conv=notrunc status=none
+	printf 'NDS-FES' | dd of=$@ bs=1 seek=4194808 conv=notrunc status=none
 
 build/flash.nds: build/save9.bin build/flash7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/flash7.bin $@
