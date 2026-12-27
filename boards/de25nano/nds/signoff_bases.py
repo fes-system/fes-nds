@@ -13,6 +13,7 @@ TABLE = 'boards/de25nano/nds/signoff_bases.py'
 TOGGLE_ASSIGNMENT = ()
 SOURCES = {
     'boards/de25nano/nds/nds_host_port.sv': '12d71a1868a25b89a87e5bcad2ebc4cdd4938cbada15c01acb47a998f8a93dae',
+    'cores/fes-nds/rtl/nds_backing.sv': 'b3495ef0c891291634ac51bd56f3da0eceeffed35356c28ac37517fe14e890c4',
     'cores/fes-nds/rtl/nds_loader.sv': '21c707bee3a0a35757af10ab585d2b096a204b79c7c9db0a4dbce1330fd53079',
     'cores/fes-nds/rtl/nds_machine.sv': 'c1fa14075088983978954c2a946f14fc1d382a5d214c884a2d97c65c09759eb5',
     'boards/de25nano/nds/nds_session.sv': '722a07a3eb64f064f109af760182120110a77d6ebbc609afac6920e0bcbeee3b',

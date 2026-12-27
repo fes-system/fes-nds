@@ -22,6 +22,10 @@ class NdsIdentityTest(unittest.TestCase):
         bound = machine_findings.sources({"source_inputs": inputs}, table)
         self.assertEqual(bound["boards/de25nano/nds/nds_emif.sv"],
                          nds_bank.PINNED["fes_fpga_ddr/nds_emif.sv"])
+        # Both backing reset terms depend on the receiving controller.
+        changed = inputs | {"cores/fes-nds/rtl/nds_backing.sv": "0" * 64}
+        with self.assertRaisesRegex(machine_findings.BuildError, "nds_backing"):
+            machine_findings.sources({"source_inputs": changed}, table)
 
     def test_endpoint_tension_variants(self):
         bases = machine_findings.bases("fes.nds").BASES
