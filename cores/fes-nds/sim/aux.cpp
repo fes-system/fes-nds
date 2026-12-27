@@ -314,16 +314,28 @@ static void serial(Bench& b) {
         transfer(0x8900, bank);
         transfer(0x8900, 0);
         uint16_t crc = 0xffff;
+        uint8_t settings[112];
         for (int i = 0; i < 112; ++i) {
             auto byte = transfer(0x8900, 0);
-            if (i == 0x62) check(byte == 255, "calibration x");
-            if (i == 0x63) check(byte == 191, "calibration y");
+            settings[i] = byte;
             crc ^= byte;
             for (int j = 0; j < 8; ++j) crc = (crc >> 1) ^ ((crc & 1) ? 0xa001 : 0);
         }
         check(transfer(0x8900, 0) == (bank & 1) && transfer(0x8900, 0) == 0, "update count");
         check(transfer(0x8900, 0) == (crc & 255u) && transfer(0x8100, 0) == (crc >> 8u),
               "synthetic settings CRC");
+        // Apply the guest's one-based conversion, including the last
+        // pixel beyond the representable horizontal calibration range.
+        auto half = [&](int i) { return settings[i] | settings[i+1] << 8; };
+        for (int axis : {0, 1}) {
+            int a1 = half(0x58+2*axis), a2 = half(0x5e + 2*axis);
+            int p1 = settings[0x5c+axis], p2 = settings[0x62+axis];
+            check(a2 > a1 && p1 == 1 && p2 == (axis ? 191 : 255), "touch reference points");
+            for (int pixel = 0; pixel < (axis ? 192 : 256); ++pixel) {
+                int raw = 256 + pixel*(axis ? 18 : 14);
+                check((raw-a1)*(p2-p1)/(a2-a1) + p1-1 == pixel, "touchscreen pixel offset");
+            }
+        }
     }
 }
 

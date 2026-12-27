@@ -197,6 +197,13 @@ checks still apply.
 | [Sound](rtl/nds_audio.sv) | Sixteen streaming PCM8/16, IMA ADPCM, square and noise voices, pan, looping, volume, bias, output routing and two 8/16-bit capture channels | Analog path and exact capture timing. Two buffered words per voice. Underflow holds the last sample. |
 | [Wi-Fi](rtl/nds_wifi.sv) | Local register access, BB/RF control, 8 KiB memory, power, clock and compare IRQ | Offline idle state only. No radio or host network. |
 
+The built-in SPI profile uses [one-based screen points](https://mgba-emu.github.io/gbatek/#touchscreen-position).
+The two records map LCD pixels (0,0) and (254,190) to ADC readings
+(256,256) and (3812,3676). The last pixel on each axis extrapolates one
+step. The SPI test reads both settings copies, checks their CRCs and
+converts all 256 X and 192 Y values back to screen coordinates. The
+host must stage the same profile in the direct-start settings copy.
+
 The FIFO bench drives 10,000 seeded transaction pairs. The arithmetic bench
 checks 4,096 divider and square root inputs. It also restarts each unit on
 its final busy cycle and checks that the results are available when an

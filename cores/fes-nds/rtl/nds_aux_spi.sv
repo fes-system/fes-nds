@@ -73,26 +73,27 @@ module nds_aux_spi (
     end
 
     // Synthetic, read-only user profile. No boot code. Both copies contain
-    // "FES", English, and calibration xADC=256+14*x, yADC=256+18*y.
+    // "FES", English. Screen points are one-based. The stored second
+    // point (255,191) represents LCD (254,190) at 256+14*x, 256+18*y.
     function automatic [7:0] flash_byte(input logic [17:0] offset);
         if (offset == 18'h20) flash_byte = 8'hc0;  // 0x3fe00 / 8
         else if (offset == 18'h21) flash_byte = 8'h7f;
         else if (offset < 18'h3fe00 || offset[7:0] > 8'h73) flash_byte = 8'hff;
         else case (offset[7:0])
             8'h00: flash_byte = 5;
-            8'h03, 8'h04, 8'h59, 8'h5b, 8'h64: flash_byte = 1;
+            8'h03, 8'h04, 8'h59, 8'h5b, 8'h5c, 8'h5d, 8'h64: flash_byte = 1;
             8'h06: flash_byte = "F";
             8'h08: flash_byte = "E";
             8'h0a: flash_byte = "S";
             8'h1a: flash_byte = 3;
-            8'h5e: flash_byte = 8'hf2;
+            8'h5e: flash_byte = 8'he4;
             8'h5f, 8'h61: flash_byte = 8'h0e;
-            8'h60: flash_byte = 8'h6e;
+            8'h60: flash_byte = 8'h5c;
             8'h62: flash_byte = 255;
             8'h63: flash_byte = 191;
             8'h70: flash_byte = {7'd0, offset[8]};
-            8'h72: flash_byte = 8'ha1; // CRC16 of bytes 00..6f
-            8'h73: flash_byte = 8'h3e;
+            8'h72: flash_byte = 8'hd0; // CRC16 of bytes 00..6f
+            8'h73: flash_byte = 8'h2a;
             default: flash_byte = 0;
         endcase
     endfunction
