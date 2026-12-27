@@ -165,6 +165,52 @@ static void arithmetic(Test& t, const Matrix& identity) {
     }
 }
 
+// Dirty every spare slot with full matrices before short loads and saves.
+// The implicit entries of a partial operand must still come from identity.
+static void short_forms(Test& t, const Matrix& identity) {
+    const Matrix x=pattern(72), y=pattern(73);
+    auto short_matrix=[&](unsigned op, const Matrix& m, unsigned words, unsigned cycles) {
+        for (unsigned i=0; i<words; ++i) t.send(op,m[i+i/3],i,i+1==words);
+        t.finish(cycles);
+    };
+    Matrix a=pattern(91), b=pattern(92);
+    for (unsigned i=0; i<16; ++i) {
+        if (i%4==3) a[i]=identity[i];
+        if (i%4==3 || i>=12) b[i]=identity[i];
+    }
+    t.reset();
+    t.load(2,x);
+    t.load(2,y);
+    short_matrix(0x17,a,12,17);
+    t.expect(a,a);
+    t.transfer(0x13,20,a,a);
+    short_matrix(0x1a,b,9,48);
+    const Matrix product=multiply(b,a);
+    t.expect(product,product);
+    t.transfer(0x14,20,product,product);
+    t.expect(a,a);
+
+    // Updating projection and texture several times must preserve their
+    // independent saved slots, including the omitted fourth column.
+    for (unsigned mode : {0u,3u}) {
+        t.load(mode,x);
+        t.load(mode,y);
+        short_matrix(0x17,a,12,17);
+        t.send(0x13);
+        t.load(mode,y);
+        t.matrix(0x18,x,32);
+        short_matrix(0x19,a,12,32);
+        t.send(0x14);
+        t.finish(17);
+    }
+    t.expect(multiply(a,a),a);
+    t.m.tex_mode=1;
+    t.send(0x22,0x76548000);
+    t.finish(2);
+    const auto tex=multiply({0xffff8000u,0x7654,1,1},a);
+    check(t.m.texcoord==((tex[1]<<16)|(tex[0]&65535)), "short texture restore");
+}
+
 int main() try {
     Test t;
     Matrix identity{};
@@ -239,6 +285,7 @@ int main() try {
         check(t.m.texcoord==((27u<<16)|14), "texture restore");
         t.expect(a,identity);
     }
+    short_forms(t,identity);
     arithmetic(t,identity);
     std::cout << "PASS matrix stacks, atomic restore, signed products, fractional carries, "
                  "all modes, command latency, CE stalls and reset\n";

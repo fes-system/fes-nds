@@ -168,13 +168,29 @@ box through the transform and clip stages without adding them to the
 polygon list. Tests include a box that encloses the entire view volume
 and one that intersects it without a corner inside.
 
-The [matrix unit](rtl/nds_video_matrix.sv) stores one position and one
-direction element per word in a 512 × 64 memory. Saving a modelview
+The [matrix unit](rtl/nds_video_matrix.sv) streams one word per enabled
+cycle into an inactive slot. Each projection and texture matrix has
+three slots so a saved matrix can survive repeated updates to the active
+one. Position, direction and clip each alternate between two slots.
+Reset selects identity matrices. Short loads supply the missing fourth
+column from identity, independent of the previous slot contents.
+
+Thirteen arrays request MLAB storage. Each has one asynchronous read
+and one clocked write. Four 32 × 32 arrays hold projection, texture and
+direction rows, and four 16 × 32 arrays hold position and clip rows.
+Four more 16 × 32 arrays provide the transposed position copy and
+multiply operand. A 64 × 32 array handles simultaneous CPU readback.
+
+The modelview stack keeps one position and one direction element per
+word in a single-port 512 × 64 memory. Saving a modelview
 slot takes 16 enabled cycles after command acceptance. Restoring it takes
 16 cycles to read the pair and 16 to recompute the clip matrix. The
 registers publish the new clip and direction matrices together. The
 [stack test](sim/video_matrix.cpp) checks distinct position and direction
-values, mode changes, stack errors, readback while busy and paused clocks.
+values, mode changes, short forms, saved slots under repeated updates,
+stack errors, readback while busy and paused clocks. Reset retains stored
+words. An interrupted save can leave a partly updated modelview slot.
+Only restore a slot whose latest save completed.
 
 The machine leaves at least one free master clock between bus enables.
 On that edge the matrix unit registers the low 44 bits of each signed
