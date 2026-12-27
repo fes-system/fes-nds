@@ -365,6 +365,54 @@ static void master_brightness(Video& v) {
     v.frame("B master brightness",[](unsigned,unsigned){return 24*0x421;},1);
 }
 
+// GBATEK, DS Window Glitches. Both vertical comparators see the low
+// eight bits even during lines 256..262. Use WININ's effect permission
+// to turn a black backdrop white inside each window.
+static void window_vertical(Video& v) {
+    for (unsigned pattern = 0; pattern < 4; ++pattern) {
+        v.reset();
+        v.write(power,0x8203);
+        for (auto r : {io, io+0x1000}) {
+            v.write(r,pattern == 1 ? 0x10000 : 0x16000);
+            v.write(r+0x40,0x80000080); // WIN0 on left, WIN1 on right
+            v.write(r+0x44,r == io ? 0x070b0109 : 0x0204060b);
+            if (pattern == 2) v.write(r+0x44,0x0404fa08);
+            if (pattern == 3) v.write(r+0x44,0x0404fa03);
+            v.write(r+0x48,0x2020);
+            v.write(r+0x50,0xa0);
+            v.write(r+0x54,16);
+        }
+        v.write(pal,0);
+        v.write(pal+0x400,0);
+        while (v.clock%2130) v.step();
+        v.clock=248*2130;
+        do {
+            // The workaround enables both windows after LY 262 has begun.
+            if (pattern == 1 && v.clock == 262*2130+128) {
+                v.write(io,0x16000);
+                v.write(io+0x1000,0x16000);
+            }
+            if (v.clock%2130 == 2123) v.step(false);
+            v.step();
+        } while (v.clock);
+        unsigned count=0;
+        while (v.clock < 12*2130) {
+            v.step();
+            if (!v.dut.pixel_valid) continue;
+            unsigned x=count%256, y=count/256;
+            bool a = x<128 ? (pattern == 0 || y>=1) && y<9 : y>=7 && y<11;
+            // WIN1 opens and closes during VBlank, then again at LY 2..3.
+            bool b = x<128 ? (pattern == 0 || y>=6) && y<11 : y>=2 && y<4;
+            if (pattern == 2) a=b=x<128 && y<8; // Y=250 wraps, equal bounds stay empty.
+            if (pattern == 3) a=b=false; // Y=3 closes both left edges at LY 259.
+            check(v.dut.top_rgb == (a ? 0x7fff : 0), "A vertical window latch");
+            check(v.dut.bottom_rgb == (b ? 0x7fff : 0), "B vertical window latch");
+            ++count;
+        }
+        check(count==12*256,"window scan length");
+    }
+}
+
 static void window_blend(Video& v) {
     v.reset();
     v.write(power,0x820f);
@@ -634,6 +682,59 @@ static void mosaic(Video& v) {
         if ((x>=95 && x<99) || x==102) return pattern(x+5,y+6);
         return 0u;
     },8);
+}
+
+// The same 8x8 image in a 16x16 field, first padded with index zero,
+// then centered by a double-size identity transform. The transparent
+// margin participates in mosaic on either side of the visible image.
+static void affine_obj_mosaic(Video& v) {
+    for (unsigned panel : {0,1}) {
+        v.reset();
+        v.write(power,panel ? 0x0203 : 0x8203);
+        v.write(banks,0x84008200); // B and D hold OBJ tiles
+        unsigned regs=io+0x1000*panel, entries=oam+0x400*panel, tiles=ob+0x200000*panel;
+        unsigned ext=lcdc+offsets[panel ? 8 : 5]+3*512;
+        v.write(banks+4+4*panel,0x8000); // F or I, extended OBJ palette 3
+        v.write(ext,red<<16);
+        v.write(ext+4,green);
+        v.write(banks+4+4*panel,panel ? 0x8300 : 0x8500);
+        v.write(pal+0x400*panel,blue);
+        for (unsigned n=0; n<128; ++n) {
+            v.write(entries+n*8,0x200);
+            v.write(entries+n*8+4,0);
+        }
+        v.write(entries,0x40003000); // 16x16, tile 2
+        v.write(entries+4,0x01003002); // PA
+        v.write(entries+8,(32u<<16)|0x3300);
+        v.write(entries+12,0x3000);
+        v.write(entries+16,(64u<<16)|0x3b00); // OBJ window
+        v.write(entries+20,0x3000);
+        v.write(entries+24,(96u<<16)|0x2300); // mosaic off
+        v.write(entries+28,0x01003000); // PD
+        for (unsigned i=0; i<64; i+=4) {
+            unsigned color=i&4 ? 0x02020202 : 0x01010101;
+            v.write(tiles+i,color);
+            for (unsigned n=0; n<4; ++n) {
+                unsigned x=(n%2)*8+i%8, y=(n/2)*8+i/8;
+                unsigned pad=y<4 || y>=12 ? 0 : x==4 ? 0x01010101 : x==8 ? 0x02020202 : 0;
+                v.write(tiles+64+n*64+i,pad);
+            }
+        }
+        v.write(regs,0x80019010);
+        v.write(regs+0x48,0x20100000); // brighten backdrop through OBJ window
+        v.write(regs+0x50,0xa0);
+        v.write(regs+0x54,16);
+        for (unsigned width : {1,8,5,16}) {
+            v.write(regs+0x4c,(width-1)<<8);
+            v.frame("affine OBJ mosaic",[&](unsigned x,unsigned y) {
+                if (y<4 || y>=12 || x>=112 || x%32>=16) return blue;
+                unsigned sample=x>=96 ? x : x-x%width;
+                if (sample%32<4 || sample%32>=12) return blue;
+                if (x>=64 && x<80) return 0x7fffu;
+                return sample%32<8 ? red : green;
+            },16);
+        }
+    }
 }
 
 static void strip_count(Video& v) {
@@ -2432,6 +2533,7 @@ static void textures(Video& v) {
 
 int main() try {
     Video v;
+    window_vertical(v);
     segments(v);
     clipped_segments(v);
     single_dots(v);
@@ -2450,6 +2552,7 @@ int main() try {
     cross_bank_text(v);
     layers(v);
     mosaic(v);
+    affine_obj_mosaic(v);
     box_test(v);
     for (bool closer : {false,true}) overlapping_dots(v,closer);
     narrow_spans(v);

@@ -213,12 +213,25 @@ module nds_video_engine #(
             is_in = p >= bounds[15:8] && p < bounds[7:0];
     endfunction
     wire [7:0] wx = line_cycle >= 2124 ? 8'd0 : dot + 8'd1;
-    wire [7:0] wy = line_cycle >= 2124 ? (line == 262 ? 8'd0 : line[7:0]+8'd1) : line[7:0];
+    // Vertical comparators see the low eight bits of LY, including
+    // 256..262 during VBlank. Latch each match before column zero's
+    // prefetch. An end match wins when both bounds are equal.
+    wire [7:0] next_y = line == 262 ? 8'd0 : line[7:0] + 8'd1;
+    logic [1:0] win_active;
+    for (genvar n=0; n<2; n++) begin : g_window
+        always_ff @(posedge clk) begin
+            if (reset) win_active[n] <= 0;
+            else if (ce && line_cycle == 2123) begin
+                if (!display[13+n] || next_y == win_v[n][7:0]) win_active[n] <= 0;
+                else if (next_y == win_v[n][15:8]) win_active[n] <= 1;
+            end
+        end
+    end
     logic [5:0] region, saved_region;
     always_comb begin
         if (!(|display[15:13])) region = '1;
-        else if (display[13] && is_in(wx,win_h[0]) && is_in(wy,win_v[0])) region = windows[5:0];
-        else if (display[14] && is_in(wx,win_h[1]) && is_in(wy,win_v[1])) region = windows[13:8];
+        else if (display[13] && is_in(wx,win_h[0]) && win_active[0]) region = windows[5:0];
+        else if (display[14] && is_in(wx,win_h[1]) && win_active[1]) region = windows[13:8];
         else if (display[15] && obj[25]) region = windows[29:24];
         else region = windows[21:16];
     end

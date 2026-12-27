@@ -185,7 +185,7 @@ module nds_video_obj #(
     end
 
     // Pipeline sprite metadata alongside the synchronous texel read.
-    logic draw_q, eight_q, mosaic_q;
+    logic draw_q, inside_q, eight_q, mosaic_q;
     logic [1:0] type_q, prio_q;
     logic [3:0] bank_q;
     logic [2:0] lane_q;
@@ -193,7 +193,11 @@ module nds_video_obj #(
     always_ff @(posedge clk) begin
         if (reset) draw_q <= 0;
         else if (ce) begin
-            draw_q <= active && inside_obj;
+            // An affine reference outside the source is transparent
+            // inside the destination field. Keep its mosaic metadata
+            // just like index zero, including for the OBJ window.
+            draw_q <= active && (inside_obj || attr[12]);
+            inside_q <= inside_obj;
             type_q <= attr[11:10];
             prio_q <= attr[43:42];
             bank_q <= attr[47:44];
@@ -206,7 +210,8 @@ module nds_video_obj #(
     wire [15:0] raw = lane_q[2] ? obj_data[31:16] : obj_data[15:0];
     wire [7:0] idx = eight_q ? obj_data[{lane_q[2:1],3'b0} +: 8] :
                                {bank_q,obj_data[{lane_q,2'b0} +: 4]};
-    wire opaque = type_q == 3 ? raw[15] && |bank_q : (eight_q ? |idx : |idx[3:0]);
+    wire opaque = inside_q && (type_q == 3 ? raw[15] && |bank_q :
+                                eight_q ? |idx : |idx[3:0]);
     wire build = line != 262 && !line[0];
     wire [7:0] scan_x = line_cycle >= 2124 ? 8'd0 : dot + 8'd1;
     logic [27:0] prior;

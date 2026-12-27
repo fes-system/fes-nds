@@ -303,6 +303,16 @@ textures latch the combined VRAM replies on that same free edge. A map
 or texture index can then select the next fetch without a combinational
 path between banks. The video bench checks a map in B selecting tiles in D.
 
+The vertical [window comparators](https://mgba-emu.github.io/gbatek/#ds-window-glitches)
+see only the low eight bits of the scanline. Each window latches its
+top and bottom matches during blanking as well as visible lines. For
+example, a window covering rows 1 through 8 opens at line 257, so the
+first visible row is already inside. A bottom match at line 259 can
+close it before row zero. Disabling the window during blanking avoids
+the early match. The model samples just before column zero prefetch,
+with the bottom edge winning a tie. Exact write timing needs a hardware
+comparison.
+
 Each engine keeps [live BG2 and BG3 origins](https://mgba-emu.github.io/gbatek/#internal-reference-point-registers).
 At HBlank they advance by the signed PB and PD steps before DMA runs.
 A reference write updates that axis immediately. Partial writes merge with
@@ -327,7 +337,13 @@ python3 sim/ribbons.py build/machine/Vnds_machine build/ribbons.nds
 ```
 
 Each sprite engine shares one RAM between its current scanline
-and the one under construction. OAM fetches concurrent with a CPU write
+and the one under construction. Within an affine object's destination
+area, a sample outside its source image is transparent. It still carries
+mosaic state for color and OBJ windows, just like a transparent texel.
+The video bench compares a double-size 8 × 8 object to the equivalent
+16 × 16 bitmap padded with transparent pixels on both engines.
+
+OAM fetches concurrent with a CPU write
 consume the original entry. The rasterizer uses free edges for horizontal
 neighbor reads so each rolling row has one read port and one write port.
 
