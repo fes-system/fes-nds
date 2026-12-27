@@ -75,7 +75,7 @@ BASES = (
     # Block inputs for the host STOP latch and the session's fractional
     # tick accumulator and comparison. Coordinates vary between placements.
     _tension('nds-stop', _SESSION + re.escape('port|stopping~') + _BLOCK_INPUT),
-    _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-2]|22)\]~|LessThan_0~(?:[346]|3xsyn)_)' +
+    _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-2]|2[26])\]~|LessThan_0~(?:[3-6]|3xsyn)_)' +
              _BLOCK_INPUT),
     # Retiming moves bits 13 and 14 to R6 and bit 15 to R4. Only
     # these three copies of the 27-bit accumulator were observed.

@@ -38,6 +38,8 @@ class NdsIdentityTest(unittest.TestCase):
         for node in ("port|stopping~BLOCK_INPUT_MUX_PASSTHROUGH_X95_Y14_N0_I61_dff",
                      "LessThan_0~3_" + site, "LessThan_0~4_" + site,
                      "LessThan_0~6_BLOCK_INPUT_MUX_PASSTHROUGH_X113_Y22_N0_I61_dff",
+                     "LessThan_0~5_BLOCK_INPUT_MUX_PASSTHROUGH_X108_Y17_N0_I57_dff",
+                     "fraction[26]~BLOCK_INPUT_MUX_PASSTHROUGH_X108_Y17_N0_I61_dff",
                      "LessThan_0~3xsyn_BLOCK_INPUT_MUX_PASSTHROUGH_X102_Y7_N0_I66_dff",
                      "fraction[22]~BLOCK_INPUT_MUX_PASSTHROUGH_X108_Y7_N0_I4_dff",
                      "fraction[13]~R6_X103_Y7_N0_I12_dff", "fraction[14]~R6_X103_Y7_N0_I14_dff",
@@ -47,7 +49,10 @@ class NdsIdentityTest(unittest.TestCase):
                 result, = review(node)
                 self.assertEqual(result["violations"], 1)
         for node in ("port|pause~" + site, "port|stopping~" + site + "~DUPLICATE",
-                     "LessThan_0~5_" + site, "LessThan_1~4_" + site,
+                     "loader|guest|machine|i19~" + site, "loader|guest|machine|i19",
+                     "loader|guest|machine|i19~" + site + "~DUPLICATE",
+                     "loader|guest|i19~" + site, "fraction[25]~" + site, "fraction[27]~" + site,
+                     "LessThan_0~7_" + site, "LessThan_1~4_" + site,
                      "LessThan_0~6_" + site.replace("_N0", ""),
                      "LessThan_0~4xsyn_" + site, "fraction[23]~" + site,
                      "fraction[15]~R6_X103_Y7_N0_I18_dff", "fraction[12]~R6_X103_Y7_N0_I12_dff",

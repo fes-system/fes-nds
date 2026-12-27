@@ -242,7 +242,7 @@ The [original dual-CPU guest](sim/keys.S) reports inputs through shared
 memory. HID L closes the lid while held. The keyboard and host port can
 each hold it closed, and both must release it to open it. The session
 starts with stale backing data and uses the
-[streaming loader](https://github.com/fes-system/fes/blob/728e8da82e88442951c6b6712b80f5c48024c401/sources/libmister-runtime/src/native/de25_nds_stream.hpp) to initialize and
+[streaming loader](https://github.com/fes-system/fes/blob/4399610f60a19fdd3f9e7cc29405006557a498a6/sources/libmister-runtime/src/native/de25_nds_stream.hpp) to initialize and
 read back both images, including an unaligned card tail. The first boot
 sleeps twice under HID L. The test checks a partial FV56 frame and silent
 PCM2 blocks, wakes the machine and checks every pixel through frame commit.
