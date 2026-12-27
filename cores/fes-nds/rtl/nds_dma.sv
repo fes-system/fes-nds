@@ -90,6 +90,7 @@ module nds_dma #(parameter bit ARM7 = 0) (
         wire [21:0] length = next_ctrl[21:0] & (LIMIT-1);
         wire [2:0] timing = ARM7 ? {1'b0,control[i][29:28]} : control[i][29:27];
         wire geometry = !ARM7 && timing == 7;
+        logic [6:0] gx_words;
         // The display FIFO takes one programmed burst (normally four
         // words, fixed destination and repeat) per group of eight pixels.
         // A newly enabled channel must wait until the following frame.
@@ -120,7 +121,10 @@ module nds_dma #(parameter bit ARM7 = 0) (
                 src[i] <= 0;
                 dst[i] <= 0;
                 remaining[i] <= 0;
+                gx_words <= 0;
             end else if (ce) begin
+                if (!pending[i]) gx_words <= 0;
+                else if (complete) gx_words <= gx_words + 1'b1;
                 if (hit && addr == BASE) source[i] <= ((source[i] & ~mask) | regbits) & SRC_MASK;
                 if (hit && addr == BASE + 4) dest[i] <= ((dest[i] & ~mask) | regbits) & DST_MASK;
                 if (!ARM7 && hit && addr == 32'h040000e0 + i*4)
@@ -144,9 +148,9 @@ module nds_dma #(parameter bit ARM7 = 0) (
                     src[i] <= advance(src[i], control[i][24:23], word_size) & SRC_MASK;
                     dst[i] <= advance(dst[i], control[i][22:21], word_size) & DST_MASK;
                     remaining[i] <= remaining[i] - 1'b1;
-                    // Recheck the geometry FIFO request between words. Do
-                    // not hold the CPU while waiting for the FIFO to drain.
-                    if (geometry) pending[i] <= 0;
+                    // A geometry request admits up to 112 words. Count
+                    // accepted writes, even across stalls and preemption.
+                    if (geometry && gx_words == 7'd111) pending[i] <= 0;
                     if (remaining[i] == 1) begin
                         pending[i] <= 0;
                         if (control[i][25] && timing != 0) begin

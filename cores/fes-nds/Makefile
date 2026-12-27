@@ -143,7 +143,7 @@ check-bootstrap:
 build/panels.nds: build/arm9.bin build/arm7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/arm7.bin $@
 
-build/cube.nds build/overload.nds build/wdepth.nds build/ribbons.nds: build/%.nds: build/%9.bin build/arm7.bin diagnostic/image.py
+build/cube.nds build/overload.nds build/gxdma.nds build/wdepth.nds build/ribbons.nds: build/%.nds: build/%9.bin build/arm7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/arm7.bin $@
 
 build/flash.nds: build/save9.bin build/flash7.bin diagnostic/image.py
@@ -157,7 +157,7 @@ $(SIM): $(RTL) $(ARM) $(LOADER_HEADER) sim/machine.cpp sim/panels.h sim/beacon.h
 		-CFLAGS "-std=c++17 -I$(RUNTIME)/src $(SDL_FLAGS)" -LDFLAGS "$(SDL_LIBS)" \
 		$(RTL) $(ARM) $(abspath sim/machine.cpp)
 
-machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/flash.nds build/clock.nds build/overload.nds build/wdepth.nds build/ribbons.nds build/lid.nds
+machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/flash.nds build/clock.nds build/overload.nds build/gxdma.nds build/wdepth.nds build/ribbons.nds build/lid.nds
 
 # Boot through the actual computer transport and loader, with simulated
 # Bank B, HPS capture and scanout memories. The emif target models calibration.
@@ -205,6 +205,7 @@ diagnostic: check-bootstrap machine build/session/Vnds_session build/loader/Vnds
 	$(SIM) build/probe.nds --probe --stalls --trace
 	$(SIM) build/clock.nds --clock --stalls
 	python3 sim/overload.py $(SIM) build/overload.nds
+	python3 sim/gxdma.py $(SIM) build/gxdma.nds
 	python3 sim/wdepth.py $(SIM) build/wdepth.nds
 	python3 sim/ribbons.py $(SIM) build/ribbons.nds
 	python3 sim/lid.py $(SIM) build/lid.nds

@@ -377,6 +377,60 @@ static void triggered(Bus& b) {
     }
 }
 
+static void geometry_dma(Bus& b) {
+    constexpr uint32_t fifo = 0x04000400, stat = 0x04000600;
+    constexpr uint32_t ctrl = enable | irq | words | (2u << 21) | (7u << 27);
+    constexpr unsigned vblank = 192*2130, done = 1u << 11;
+    auto count = [&]() { return (b.access(arm9, stat) >> 16) & 511; };
+    auto prepare = [&]() {
+        b.reset();
+        b.access(arm9, 0x04000304, 0x820f, 3);
+        b.access(arm9, 0x04000540, 0, 15); // SWAP_BUFFERS blocks until VBlank.
+        for (int i = 0; i < 127; ++i) b.access(arm9, 0x04000480, i, 15);
+        check(count() == 127, "geometry DMA threshold setup");
+        b.setup(arm9, 3, main_ram, fifo);
+        b.access(arm9, ie, done, 15);
+        b.access(arm9, ime, 1, 1);
+    };
+
+    // Request drops after one identity command. DMA0 takes the bus in
+    // HBlank, then DMA3 must finish all 112 words despite memory waits.
+    prepare();
+    for (unsigned i = 0; i < 113; ++i) b.ram(i*4) = 0x15;
+    b.ram(512) = 42;
+    b.setup(arm9, 0, main_ram + 512, main_ram + 516);
+    b.access(arm9, dma(0)+8, enable | words | (2u << 27) | 1, 15);
+    b.until(1560);
+    b.access(arm9, dma(3)+8, ctrl | 113, 15);
+    bool resumed = false;
+    for (int i = 0; i < 640; ++i) {
+        b.step({}, {}, i%3 != 0, i%7 != 0);
+        if (b.ram(516) == 42 && b.held.addr < 112*4) resumed = true;
+    }
+    check(!b.d.hold_cpu && !b.waiting && count() == 127+112, "geometry DMA burst length");
+    check(resumed && b.held.addr == 111*4, "geometry DMA priority or source position");
+    check((b.access(arm9, dma(3)+8) & enable) && !(b.access(arm9, flags) & done),
+          "geometry DMA completed before tail");
+    b.until(vblank + 512);
+    check(b.held.addr == 112*4 && !(b.access(arm9, dma(3)+8) & enable) &&
+          b.d.irq == 1 && (b.access(arm9, flags) & done), "geometry DMA tail or IRQ");
+
+    // Packed triples fill the 256 entries after 43 words. The 44th
+    // destination must wait for room before the completion interrupt.
+    prepare();
+    for (unsigned i = 0; i < 44; ++i) b.ram(i*4) = 0x00151515;
+    b.until(vblank - 300);
+    b.access(arm9, dma(3)+8, ctrl | 44, 15);
+    b.until(vblank - 50);
+    for (; b.cycle < vblank; b.step()) {
+        check((b.d.hold_cpu & 1) && b.held.addr == 43*4 && !b.d.irq &&
+              uint32_t(b.d.transaction_addr) == fifo && !(b.d.transaction_valid & 1),
+              "geometry DMA full FIFO backpressure");
+    }
+    b.drain();
+    check(b.d.irq == 1 && !(b.access(arm9, dma(3)+8) & enable), "geometry DMA stalled IRQ");
+}
+
 static void display(Bus& b) {
     b.reset();
     b.ram(0) = 0x1234;
@@ -856,6 +910,7 @@ int main() {
         swaps(b);
         immediate(b);
         triggered(b);
+        geometry_dma(b);
         display(b);
         sound_reads(b);
         wireless(b);

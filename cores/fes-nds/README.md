@@ -168,7 +168,7 @@ applies.
 | [Interrupts](rtl/nds_io.sv) | Per-CPU IME, IE, write-one-to-clear IF, ARM7 HALT, system sleep, lid, keypad and RTC wake, active-low keys and RCNT latches | Wake timing, other wake sources and external link ports. |
 | [Timers and arithmetic](rtl/nds_aux.sv) | Four timers per CPU, prescalers, cascade, keypad IRQ, signed division and integer square root | Hardware timing comparisons, including reload races. |
 | [SPI](rtl/nds_aux_spi.sv) | Touch ADC, TSC2046 PENIRQ at SPI byte boundaries, signed microphone input, gain, power registers and reads from a supplied flash or built-in synthetic profile | Analog behaviour, variable pressure, firmware writes. |
-| [DMA](rtl/nds_dma.sv) | Four channels per CPU, priority, fill, halfword and word transfers, repeat, reload, immediate, blanking, visible line start, display FIFO, card, Wi-Fi IRQ and geometry triggers | Hardware burst scheduling. Geometry requests are checked between words. |
+| [DMA](rtl/nds_dma.sv) | Four channels per CPU, priority, fill, halfword and word transfers, repeat, reload, immediate, blanking, visible line start, display FIFO, card, Wi-Fi IRQ and geometry bursts of up to 112 words | Hardware burst timing. |
 | [Card](rtl/nds_card.sv) | Plain block reads, busy, DRQ, transfer IRQ, EXMEM controls, serial EEPROM and flash with identification, sleep and busy polling, BCD calendar, alarms and periodic interrupts | Fixed card ID, approximate command and erase timing, no protected card protocol, infrared or clock drift correction. |
 | [Sound](rtl/nds_audio.sv) | Sixteen streaming PCM8/16, IMA ADPCM, square and noise voices, pan, looping, volume, bias, output routing and two 8/16-bit capture channels | Analog path and exact capture timing. Two buffered words per voice. Underflow holds the last sample. |
 | [Wi-Fi](rtl/nds_wifi.sv) | Local register access, BB/RF control, 8 KiB memory, power, clock and compare IRQ | Offline idle state only. No radio or host network. |
@@ -178,6 +178,18 @@ checks 4,096 divider and square root inputs. The [bus test](sim/bus.cpp)
 injects memory waits and checks independent CPU requests, remaps, priority,
 DMA reload and wake. [Probe](diagnostic/probe.md) exercises the same paths
 from guest code.
+
+Each ARM9 [geometry FIFO request](https://mgba-emu.github.io/gbatek/#gxfifo-access-via-dma)
+starts a burst of up to 112 words. The bus test crosses the half-full
+threshold, interrupts a burst with higher-priority HBlank DMA, and checks
+that a full FIFO delays the final write and completion IRQ.
+
+The [guest test](diagnostic/gxdma9.S) blocks the geometry engine with a
+pending swap and primes the FIFO with 120 direct COLOR commands. DMA0
+sends 114 words in packed command and parameter pairs. At scanline 96 the
+guest expects 56 new queue entries, an enabled DMA channel and no interrupt.
+The final two words must transfer after the swap. Both panels turn green
+when the guest sees the completion flag and an idle engine.
 
 The sound arbiter visits the 16 readers and two capture writers in pairs.
 It skips an idle second slot and holds a pending transfer until the bus
