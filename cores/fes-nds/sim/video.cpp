@@ -775,6 +775,64 @@ static void affine_obj_mosaic(Video& v) {
     }
 }
 
+// Charge overlapping black objects before a red 8x8 marker. Engine A
+// may render through HBlank, engine B must leave HBlank free.
+static void obj_budget(Video& v) {
+    v.reset();
+    v.write(power,0x8203);
+    v.write(banks,0x84008200); // B and D hold OBJ tiles
+    for (unsigned p : {0,1}) {
+        unsigned entries=oam+0x400*p, tiles=ob+0x200000*p;
+        v.write(io+0x1000*p,0x11010 | (p<<23));
+        v.write(pal+0x400*p,0);
+        v.write(pal+0x400*p+0x200,0);
+        v.write(pal+0x400*p+0x204,red);
+        for (unsigned i=0; i<520; ++i) v.write(tiles+4*i,i<512 ? 0x11111111 : 0x22222222);
+        for (unsigned i=0; i<128; ++i) {
+            v.write(entries+8*i,0x200);
+            v.write(entries+8*i+4,0); // Matrix 0 samples the sprite center.
+        }
+    }
+    constexpr unsigned normal=0xc0400000, affine=normal|0x100, doubled=normal|0x300;
+    auto row = [&](unsigned count,unsigned mode,bool full,bool shortened,
+                   unsigned extra=0,unsigned edge=0) {
+        for (unsigned p : {0,1}) {
+            unsigned entries=oam+0x400*p;
+            for (unsigned i=0; i<32; ++i) {
+                unsigned marker=count+extra;
+                v.write(entries+8*i,i<count ? mode : i<marker ? edge :
+                        i==marker ? 0x00c00000 : 0x200);
+                v.write(entries+8*i+4,i==marker ? 64 : 0);
+            }
+        }
+        v.frame("A OBJ budget",[&](unsigned x,unsigned) {
+            unsigned color=x>=192 && x<200 ? red : 0;
+            check(v.dut.bottom_rgb==(shortened ? color : 0),"B OBJ budget");
+            return full ? color : 0;
+        },1);
+    };
+    // At either boundary each field overlaps just one pixel. Spending
+    // DRAW ticks on the other 63 or 127 would miss the red marker.
+    for (unsigned edge : {255u,449u}) row(29,0xc0000000|(edge<<16),true,true);
+    for (unsigned edge : {255u,385u}) row(14,0xc0000300|(edge<<16),true,true);
+    row(23,normal,true,true);
+    row(24,normal,true,false);  // 24*64 > 1530
+    row(12,affine,true,false);  // 12*(10+2*64)
+    row(15,affine,true,false);
+    row(16,affine,false,false); // 16*138 > 2124
+    row(6,doubled,true,false);
+    row(8,doubled,false,false); // 8*266 > 2124
+    // 11*138 leaves 12 cycles with HBlank free. A missed row or a
+    // fully hidden X costs two. X=-60 and X=252 leave four pixels each.
+    row(11,affine,true,true,2,normal|80);
+    row(11,affine,true,false,6,normal|80);
+    row(11,affine,true,true,2,0xc1c00000);
+    row(11,affine,true,false,2,0xc1c400ff);
+    row(11,affine,true,false,2,0xc0fc0000);
+    row(23,normal,true,true,2,0xc1c400ff); // Y=-1, wraps onto this row.
+    row(11,affine,true,false,6,0xc1c00000); // X=-64, entirely hidden.
+}
+
 static void strip_count(Video& v) {
     v.reset();
     v.write(power,0x820f);
@@ -2905,6 +2963,7 @@ int main() try {
     layers(v);
     mosaic(v);
     affine_obj_mosaic(v);
+    obj_budget(v);
     box_test(v);
     for (bool closer : {false,true}) overlapping_dots(v,closer);
     for (unsigned width : {2u,3u,4u}) narrow_spans(v,width);

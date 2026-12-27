@@ -369,6 +369,20 @@ mosaic state for color and OBJ windows, just like a transparent texel.
 The video bench compares a double-size 8 × 8 object to the equivalent
 16 × 16 bitmap padded with transparent pixels on both engines.
 
+Each engine samples [DISPCNT bit 23](https://mgba-emu.github.io/gbatek/#ds-video-bg-modes--control)
+when it starts building the next row. Setting it reserves HBlank and
+reduces the [sprite budget](https://wiki.dshack.org/wiki/General%20Hardware%20Restrictions)
+from 2,124 to 1,530 cycles. Normal objects cost one cycle per pixel.
+Affine objects cost ten setup cycles and two per destination pixel,
+including double-size fields. Overlap and transparency do not refund time.
+The model charges two cycles for a skipped entry or a horizontally clipped
+field, plus the cost of its on-screen pixels. Negative X wraps at 512.
+Exact clipping costs and mid-row control changes need hardware tests.
+This models the row budget only. Fetches can still fall in HBlank and
+observe a late OAM write, even with bit 23 set. The physical line buffer
+still has a separate deadline and can end a dense row of normal sprites
+early.
+
 OAM fetches concurrent with a CPU write
 consume the original entry. The rasterizer uses free edges for horizontal
 neighbor reads so each rolling row has one read port and one write port.

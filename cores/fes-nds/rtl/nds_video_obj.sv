@@ -98,30 +98,55 @@ module nds_video_obj #(
     wire [7:0] span = width_px << (affine && attr[9]);
     wire [7:0] rise = height_px << (affine && attr[9]);
     wire [8:0] dest = attr[24:16] + {1'b0,u};
-    wire last = u + 8'd1 == span;
-    wire active = state == DRAW && !dest[8] && display[12] && powered && line_cycle < 2122;
+    wire last = u + 8'd1 == span || dest == 9'd255;
+    wire start_row = line_cycle == 255 && (line < 191 || line == 262);
+    wire [2:0] double_field = {2'd0, &fetched[9:8]};
+    // A field spans at most 128 pixels. Crossing either 256-pixel
+    // boundary clips the right edge or wraps a negative X onto the left.
+    wire clipped = fetched[23:16] > (8'hff << (w + double_field));
+    wire absent = fetched[9:8] == 2 || fetched[15:14] == 3 ||
+                  row >= (8'd1 << (h + double_field)) || (fetched[24] && !clipped);
+
+    // DS OBJ processing budget (NITRO table 5-8). The five MATRIX
+    // steps account for ten setup cycles. Charge the destination field,
+    // including transparent and overlapping texels, before priority.
+    logic [11:0] budget;
+    wire charge = (state == ATTR && (absent || clipped)) || state == MATRIX ||
+                  (state == DRAW && !dest[8]);
+    wire two_left = |budget[11:1];
+    wire active = state == DRAW && !dest[8] && display[12] && powered &&
+                  line_cycle < 2122 && (two_left || (!affine && budget[0]));
+    always_ff @(posedge clk) begin
+        if (reset) budget <= 0;
+        else if (ce) begin
+            if (start_row) budget <= display[23] ? 12'd1530 : 12'd2124;
+            else if (charge)
+                budget <= two_left ? budget - (state == DRAW && !affine ? 12'd1 : 12'd2) : 0;
+        end
+    end
 
     always_ff @(posedge clk) begin
         if (reset) begin
             state <= IDLE;
             number <= 0;
         end else if (ce) begin
-            if (line_cycle == 255 && (line < 191 || line == 262)) begin
+            if (start_row) begin
                 state <= LOOKUP;
                 number <= 0;
             end else if (line_cycle >= 2122) state <= IDLE;
             else case (state)
                 LOOKUP: state <= ATTR;
                 ATTR: begin
-                    if (fetched[9:8] == 2 || fetched[15:14] == 3 ||
-                        row >= (8'd1 << (h + {2'd0, &fetched[9:8]}))) begin
+                    if (absent) begin
                         state <= number == 127 ? IDLE : LOOKUP;
                         number <= number + 1'b1;
                     end else begin
                         attr <= fetched[47:0];
                         width_log <= w;
                         height_log <= h;
-                        u <= 0;
+                        // Start at the first visible destination column.
+                        // Preserve the full-field origin for flips and rotation.
+                        u <= fetched[24] ? -fetched[23:16] : 8'd0;
                         v <= row;
                         state <= fetched[8] ? MATRIX : DRAW;
                         matrix_step <= 0;
