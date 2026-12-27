@@ -182,26 +182,23 @@ machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds b
 # Bank B, HPS capture and scanout memories. The emif target models calibration.
 BOARD_COMMON := $(FES_ROOT)/sources/misteross/cores/fes-common
 BOARD_GUEST := $(BOARD)/sim/nds_board_guest.sv $(BOARD)/fes_de25_nds.sv \
-	build/fes_de25_computer_transport.v $(DE25)/shared-rtl/fes_computer_mailbox.v \
+	$(DE25)/shared-rtl/fes_de25_computer_transport.v $(DE25)/shared-rtl/fes_computer_mailbox.v \
 	$(DE25)/shared-rtl/fes_menu_control.v $(DE25)/scanout/fes_de25_min_session_display.v \
 	$(DE25)/scanout/fes_de25_min_scanout.v $(DE25)/shared-rtl/fes_de25_machine_audio.v \
 	$(BOARD_COMMON)/rtl/fes_display_cdc.v $(BOARD_COMMON)/rtl/fes_audio_output.v \
 	$(BOARD_COMMON)/rtl/fes_audio_i2s.v
 BOARD_HEADERS := $(DE25)/scanout/generated/fes_de25_scanout.vh \
-	$(DE25)/zx81-hps/generated/fes_de25_computer.vh $(BOARD_COMMON)/generated/fes_computer.vh \
+	$(DE25)/shared-rtl/generated/fes_de25_computer.vh $(BOARD_COMMON)/generated/fes_computer.vh \
 	$(BOARD_COMMON)/generated/fes_application.vh $(BOARD_COMMON)/generated/fes_display_plane.vh
 
 .PHONY: board-guest
 board-guest: build/board_guest/Vnds_board_guest build/touch.nds
 	$< build/touch.nds
 
-build/fes_de25_computer_transport.v: $(DE25)/zx81-hps/fes_de25_computer.v $(DE25)/machine/transport.py Makefile | build/OWNER
-	python3 -B -c 'from pathlib import Path; import runpy,sys; Path(sys.argv[3]).write_bytes(runpy.run_path(sys.argv[1])["transport"](Path(sys.argv[2]).read_bytes())[0])' "$(DE25)/machine/transport.py" "$<" "$@"
-
 build/board_guest/Vnds_board_guest: $(SESSION) $(SESSION_HEADERS) $(BOARD_GUEST) $(BOARD_HEADERS) \
 	sim/session.vlt sim/session.cpp sim/board_guest.h sim/image.h $(IMAGE_HEADERS) sim/panels.h Makefile $(LINT_CONFIG) | build/OWNER
 	$(VERILATOR) $(VFLAGS) -Wno-PINCONNECTEMPTY --assert $(SHARED_INCLUDE) -I$(DE25)/scanout \
-		-I$(DE25)/zx81-hps -I$(BOARD_COMMON)/generated $(GUARD_RESET) \
+		-I$(BOARD_COMMON)/generated $(GUARD_RESET) \
 		--top-module nds_board_guest $(COMMON) --Mdir $(@D) \
 		-CFLAGS "-std=c++17 -I$(RUNTIME)/src -DNDS_BOARD_GUEST" \
 		sim/session.vlt $(SESSION) $(BOARD_GUEST) $(abspath sim/session.cpp)

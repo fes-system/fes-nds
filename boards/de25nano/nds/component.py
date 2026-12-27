@@ -51,7 +51,8 @@ def fileset(fes, core):
     sources += [common / "rtl/fes_display_cdc.v",
                 board / "shared-rtl/fes_computer_mailbox.v",
                 board / "shared-rtl/fes_menu_control.v",
-                board / "zx81-hps/generated/fes_de25_computer.vh",
+                board / "shared-rtl/fes_de25_computer_transport.v",
+                board / "shared-rtl/generated/fes_de25_computer.vh",
                 board / "scanout/fes_de25_min_session_display.v",
                 board / "scanout/fes_de25_min_scanout.v",
                 board / "scanout/generated/fes_de25_scanout.vh"]
@@ -76,9 +77,6 @@ def fileset(fes, core):
     # The shared mailbox and display include these generated files by basename.
     for name in ("fes_computer.vh", "fes_application.vh", "fes_display_plane.vh"):
         selected[name] = ("VERILOG_INCLUDE", common / "generated" / name)
-    # Keep the complete source in the identity. The staged RTL contains
-    # only the standard machine transport selected from that file.
-    selected["fes_de25_computer_transport.v"] = ("VERILOG", board / "zx81-hps/fes_de25_computer.v")
     return selected
 
 
@@ -92,14 +90,11 @@ def pcm_storage(content):
 def stage_component(fes, core, local):
     files = fileset(fes, core)
     board = fes / SHELL
-    transport = runpy.run_path(str(board / "machine/transport.py"))["transport"]
     script = []
     for name, (kind, path) in sorted(files.items()):
         dest = local / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         content = path.read_bytes()
-        if name == "fes_de25_computer_transport.v":
-            content = transport(content)[0]
         if name == "fes_de25_pcm_capture.v":
             content = pcm_storage(content)
         if name == "fes_hps_ddr_guard.v":
