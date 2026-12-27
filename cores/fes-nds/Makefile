@@ -157,6 +157,11 @@ build/panels.nds: build/arm9.bin build/arm7.bin diagnostic/image.py
 build/cube.nds build/overload.nds build/gxdma.nds build/wdepth.nds build/kites.nds build/ribbons.nds build/regatta.nds: build/%.nds: build/%9.bin build/arm7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/arm7.bin $@
 
+# A short direct-boot image declaring 32 MiB in header byte 0x14.
+build/capacity.nds: build/capacity9.bin build/arm7.bin diagnostic/image.py
+	python3 diagnostic/image.py $< build/arm7.bin $@
+	printf '\010' | dd of=$@ bs=1 seek=20 conv=notrunc status=none
+
 build/flash.nds: build/save9.bin build/flash7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/flash7.bin $@
 
@@ -168,7 +173,7 @@ $(SIM): $(RTL) $(ARM) $(LOADER_HEADER) sim/machine.cpp sim/panels.h sim/beacon.h
 		-CFLAGS "-std=c++17 -I$(RUNTIME)/src $(SDL_FLAGS)" -LDFLAGS "$(SDL_LIBS)" \
 		$(RTL) $(ARM) $(abspath sim/machine.cpp)
 
-machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/flash.nds build/clock.nds build/overload.nds build/gxdma.nds build/wdepth.nds build/kites.nds build/ribbons.nds build/regatta.nds build/lid.nds build/loopback.nds build/services.nds build/sync.nds
+machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/flash.nds build/clock.nds build/overload.nds build/gxdma.nds build/wdepth.nds build/kites.nds build/ribbons.nds build/regatta.nds build/capacity.nds build/lid.nds build/loopback.nds build/services.nds build/sync.nds
 
 # Boot through the actual computer transport and loader, with simulated
 # Bank B, HPS capture and scanout memories. The emif target models calibration.
@@ -221,6 +226,7 @@ diagnostic: check-bootstrap machine build/session/Vnds_session build/loader/Vnds
 	python3 sim/kites.py $(SIM) build/kites.nds
 	python3 sim/ribbons.py $(SIM) build/ribbons.nds
 	python3 sim/regatta.py $(SIM) build/regatta.nds
+	python3 sim/capacity.py $(SIM) build/capacity.nds 0x1f
 	python3 sim/lid.py $(SIM) build/lid.nds
 	$(SIM) build/panels.nds --panels --capture build/panels.ppm
 	$(SIM) build/touch.nds --beacon --capture build/beacon.ppm

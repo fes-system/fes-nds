@@ -16,6 +16,9 @@ homebrew on DE25. There is no qualified game list yet.
 
 These are unscaled captures from original test programs. [Probe](cores/fes-nds/diagnostic/probe.md)
 tests both IRQ stacks, sleep, timers, TCM, card transfers, DMA and IPC.
+[Capacity](cores/fes-nds/diagnostic/capacity9.S) compares the declared
+card size with four boot records and two replies from the cartridge.
+The upper and lower panels encode the size in different colors.
 [The EEPROM test](cores/fes-nds/diagnostic/save.md) boots twice to check that
 a save made through ARM7 serial I/O survives a process restart.
 [Loopback](cores/fes-nds/diagnostic/loopback9.S) checks stereo capture

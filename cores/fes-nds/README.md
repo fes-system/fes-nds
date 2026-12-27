@@ -40,6 +40,23 @@ staging write. A sparse diagnostic that omits it gets the 8 MiB code.
 A trimmed card can report a larger physical capacity than its uploaded
 byte count. Reads remain bounded by the uploaded image.
 
+[Capacity](diagnostic/capacity9.S) reads the [header capacity](https://mgba-emu.github.io/gbatek/#ds-cartridge-header)
+and computes the expected ID on ARM9. It checks all four words at
+`027FF800h`, `027FF804h`, `027FFC00h` and `027FFC04h` before reading the
+cartridge through commands `90h` and `B8h`. Both panels stay red on a
+mismatch or missing response. On success each panel encodes the size
+byte from the last reply in two color components. The
+[checker](sim/capacity.py) verifies both transfers and all 98,304
+pixels on the second frame with memory stalls.
+
+`make build/capacity.nds` declares a trimmed 32 MiB card. Its size byte
+is `1Fh` and it turns the top panel green and the bottom panel blue.
+To check that the host follows the header, set byte `14h` in a copy
+of that image to `09h` (64 MiB) and run
+`python3 sim/capacity.py build/machine/Vnds_machine copy.nds 0x3f`.
+The two native colors must be `13E0h` and `7C04h`. The latter test
+requires a host that stages the declared capacity.
+
 Backup accesses are bytes. Firmware uses a separate read-only byte port.
 
 The shared CPU is multicycle. Instruction and data accesses outside the
