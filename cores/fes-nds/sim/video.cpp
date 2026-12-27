@@ -413,6 +413,47 @@ static void window_vertical(Video& v) {
     }
 }
 
+// NITRO DISPCNT bit 7. A request during active display is readable
+// immediately. Only the transition to white waits three line starts.
+static void forced_blank(Video& v) {
+    v.reset();
+    v.write(power,0x8203);
+    v.write(pal,green);
+    v.write(pal+0x400,blue);
+    v.write(io,0x10000);
+    v.write(io+0x1000,0x10000);
+    while (v.clock%2130) v.step();
+    unsigned count=0;
+    while (v.clock<15*2130) {
+        switch (v.clock) {
+            case 2*2130+384: v.write(io,0x80,1); break;
+            case 2*2130+385: v.expect(io,0x10080); break;
+            case 3*2130+1535: v.write(io+0x1000,0x80,1); break;
+            case 4*2130+432: v.write(io,0x10080); break; // no restart
+            case 4*2130+2129:
+                for (int i=0; i<10; ++i) v.step(false);
+                v.step();
+                break;
+            case 6*2130+384: v.write(io,0,1); break;
+            case 7*2130+12: v.write(io+0x1000,0,1); break;
+            case 8*2130+144: v.write(io,0x80,1); break;
+            case 9*2130+144: v.write(io,0,1); break; // cancel before onset
+            case 10*2130+1800: v.write(io+0x1000,0x80,1); break;
+            case 11*2130+2129: v.write(io+0x1000,0,1); break;
+            default: v.step();
+        }
+        if (!v.dut.pixel_valid) continue;
+        unsigned x=count%256, y=1+count/256;
+        check(v.dut.pixel_x==x && v.dut.pixel_y==y, "forced blank lost sync");
+        bool a=y==5 || (y==6 && x<64);
+        bool b=y==6 || (y==7 && x<2) || y==11;
+        check(v.dut.top_rgb==(a ? 0x7fffu : green), "main forced blank transition");
+        check(v.dut.bottom_rgb==(b ? 0x7fffu : blue), "sub forced blank transition");
+        ++count;
+    }
+    check(count==14*256, "forced blank pixel count");
+}
+
 // NITRO 5.6.1, Note 2. Compare HBlank and post-close WINxH writes
 // over a 5x3 mosaic. Its grid stays screen-relative as the map wraps.
 static void window_horizontal(Video& v) {
@@ -3113,6 +3154,7 @@ static void textures(Video& v) {
 
 int main() try {
     Video v;
+    forced_blank(v);
     window_vertical(v);
     window_horizontal(v);
     window_vcount(v);

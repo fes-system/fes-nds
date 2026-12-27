@@ -400,7 +400,18 @@ module nds_video_engine #(
     wire [4:0] wa = alpha == 0 ? blend[20:16] : alpha;
     wire [4:0] wb = alpha == 0 ? blend[28:24] : 5'd16 - alpha;
     wire [14:0] source = display[17] ? direct_rgb : frame_color;
-    wire blank = !lcd_on || !powered || display[7] || display[17:16] == 0;
+    // NITRO DISPCNT bit 7. The CPU sees the request at once. Count
+    // three line starts from an active-picture rising edge. Repeated
+    // writes of one leave the deadline alone. Clearing cancels it.
+    logic [1:0] blank_delay;
+    always_ff @(posedge clk) begin
+        if (reset) blank_delay <= 0;
+        else if (write && io && reg_addr == 0 && wstrb[0] && wdata[7] != display[7])
+            blank_delay <= wdata[7] && line < 192 && line_cycle < 1536 ? 2'd3 : 2'd0;
+        else if (ce && line_cycle == 2129 && blank_delay != 0)
+            blank_delay <= blank_delay - 1'b1;
+    end
+    wire blank = !lcd_on || !powered || (display[7] && blank_delay == 0) || display[17:16] == 0;
     for (genvar n = 0; n < 15; n += 5) begin : g_channel
         wire [4:0] c = first[n+:5];
         assign mixed[n+:5] = mix_on ? mix_channel(c, second[n+:5], wa, wb) :

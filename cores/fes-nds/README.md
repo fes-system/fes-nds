@@ -324,6 +324,16 @@ starting on the next frame and stopping at VBlank. The bus bench verifies
 a complete main-memory frame with memory waits.
 Software must initialize its own maps, tiles, palettes and object attributes.
 
+Each engine reads back DISPCNT bit 7 immediately. Setting it during
+visible output makes the panel white on the third following line start.
+Repeating a set bit leaves that deadline alone. Clearing it restores
+the picture at the next pixel or cancels a pending blank. This follows
+the [NITRO programming manual, pages 56–57](https://www.scribd.com/document/52151943/NDS-NITRO-Programming-Manual-V1-44).
+The model treats cycles 0–1535 of rows 0–191 as visible and applies
+blanking writes outside that interval immediately. The exact boundary
+needs hardware comparison. Only the panel output is gated. Fetch and
+capture continue internally.
+
 The last cycle of line 262 samples the capture enable including a write
 to its high byte on that cycle. Clearing it on this edge leaves VRAM
 untouched. Master brightness expands each RGB555 channel by one bit
