@@ -84,8 +84,8 @@ module nds_video_gx (
     logic w_pending, w_build, w_front;
     logic [8:0] index, order_request;
     logic sorting, list_read;
-    (* ramstyle = "M20K, no_rw_check" *) logic [389:0] lists [0:1023];
-    logic [389:0] triangle;
+    (* ramstyle = "M20K, no_rw_check" *) logic [379:0] lists [0:1023];
+    logic [379:0] triangle;
     logic [31:0][14:0] toon_table;
     logic [14:0] center_z;
     logic [20:0] scanout;
@@ -175,8 +175,12 @@ module nds_video_gx (
     logic segment_q;
     wire [24:0] quotient = {reciprocal[23:0],quotient_bit && |magnitude};
     wire [24:0] packed_inverse = segment_q ? {2'b11,quotient[24:2]} : quotient;
-    wire [101:0] second = area < 0 ? c : b;
-    wire [101:0] third  = area < 0 ? b : c;
+    // Align all three reciprocal W mantissas to the smallest exponent.
+    // The common scale cancels in S/T and is retained for W depth.
+    wire [4:0] exp_ab = a[101:97] < b[101:97] ? a[101:97] : b[101:97];
+    logic [4:0] w_exp;
+    wire [96:0] second = area < 0 ? c[96:0] : b[96:0];
+    wire [96:0] third  = area < 0 ? b[96:0] : c[96:0];
     wire store = state == RECIP && bit_no == 24;
     wire skip = state == AREA && (!visible || length == 512);
     wire rejected = state == AREA && visible && length == 512;
@@ -206,8 +210,8 @@ module nds_video_gx (
             if (list_read) triangle <= lists[{front,index}];
             if (store)
                 lists[{!front,length[8:0]}] <= {magnitude >= 256,fan_edges,attr[29:24],attr[15],attr[5:4],
-                    pal_base,texture[29:0],
-                    third[101:49],second[101:49],a[101:49],
+                    pal_base,texture[29:0],w_exp,
+                    third[96:49],second[96:49],a[96:49],
                     attr[14],attr[11],attr[20:16],packed_inverse,third[47:0],second[47:0],a[47:0]};
         end
     end
@@ -284,6 +288,7 @@ module nds_video_gx (
             if (state == AREA && !skip) begin
                 state <= RECIP;
                 bit_no <= 0;
+                w_exp <= exp_ab < c[101:97] ? exp_ab : c[101:97];
                 segment_q <= segment;
                 magnitude <= segment ? {11'd0, ax >= ay ? ax : ay} : area < 0 ? -area : area;
                 remainder <= scale ? 22'd256 : 22'd1;
@@ -305,6 +310,11 @@ module nds_video_gx (
                 end
             end
             if (state == RECIP) begin
+                // Shift in place while dividing the area. All 16 bits
+                // can shift out before the store at iteration 24.
+                if (bit_no < a[101:97] - w_exp) a[96:81] <= a[96:81] >> 1;
+                if (bit_no < b[101:97] - w_exp) b[96:81] <= b[96:81] >> 1;
+                if (bit_no < c[101:97] - w_exp) c[96:81] <= c[96:81] >> 1;
                 remainder <= (remainder - (quotient_bit ? {1'b0,magnitude} : 22'd0)) << 1;
                 reciprocal <= quotient;
                 bit_no <= bit_no + 1'b1;

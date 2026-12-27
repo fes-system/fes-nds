@@ -372,6 +372,14 @@ at 0x7fff. In Z mode and for flat W, those same registers delay the linear
 depth. The first stage uses the free edge after
 an enabled cycle. The remaining stages advance on enabled cycles.
 
+GX aligns the three reciprocal W values once per triangle. During the
+25 area reciprocal iterations, it shifts each 16-bit mantissa right by
+the difference from the smallest vertex exponent. A difference of 16
+or more discards the entire mantissa. The texture sampler still uses
+unit weight for the first vertex of a dot. Storing one five-bit exponent
+per triangle saves ten bits per entry, reducing the combined lists to
+1024 × 380 bits without adding setup cycles.
+
 Each of the two lists holds 512 triangles. A clipped fan still takes one
 entry per triangle. The sorter compares even and odd groups in parallel.
 Sorting 512 separate polygons takes 132,608 enables, within the 146,970

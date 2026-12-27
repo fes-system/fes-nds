@@ -222,7 +222,7 @@ RAM_CHECK = select -assert-count $(2) $(1)/t:$$mem_v2 $(1)/a:ramstyle=$(3)*no_rw
 # rows share one module and the 36 VRAM lanes share eight parameter sets.
 MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
 	$(call RAM_CHECK,nds_backing,1,M20K,145,512) \
-	$(call RAM_CHECK,nds_video_gx,1,M20K,390,1024) \
+	$(call RAM_CHECK,nds_video_gx,1,M20K,380,1024) \
 	$(call RAM_CHECK,nds_video_matrix,1,MLAB,64,512) \
 	$(call RAM_CHECK,nds_video_fx_order,2,MLAB,37,512) \
 	$(call RAM_CHECK,nds_video_fx_order,1,MLAB,9,512) \

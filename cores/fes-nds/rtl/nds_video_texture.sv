@@ -4,7 +4,8 @@
 // The pipeline accepts one new set of barycentric weights per enabled cycle.
 module nds_video_texture (
     input  logic clk, ce, setup, single_dot,
-    input  logic [2:0][52:0] vertex, // exponent, reciprocal mantissa, T, S
+    input  logic [4:0] exponent,
+    input  logic [2:0][47:0] vertex, // aligned reciprocal W, T, S
     input  logic [2:0][15:0] weights,
     input  logic [29:0] image,
     input  logic [12:0] palette,
@@ -26,12 +27,8 @@ module nds_video_texture (
     wire [2:0] format = cfg[28:26];
     assign compressed = active && format == 5;
 
-    // Scale all three reciprocal W values by a common power of two. This
-    // cancels out in the perspective divide. Keep S and T biased by 2048
+    // GX has already aligned the reciprocals. Keep S and T biased by 2048
     // texels so both coordinate lanes can use simple unsigned division.
-    wire [4:0] exp_ab = vertex[0][52:48] < vertex[1][52:48] ?
-                        vertex[0][52:48] : vertex[1][52:48];
-    wire [4:0] exponent = exp_ab < vertex[2][52:48] ? exp_ab : vertex[2][52:48];
     logic [23:0] scale;
     logic [2:0][15:0] inv_w, corrected;
     logic [1:0][2:0][15:0] st;
@@ -46,8 +43,7 @@ module nds_video_texture (
             for (int n=0; n<3; n++) begin
                 // A dot takes S,T directly from vertex zero. Normalize
                 // its factor to one even if the other W values are tiny.
-                inv_w[n] <= single_dot && n == 0 ? 16'h8000 :
-                            vertex[n][47:32] >> (vertex[n][52:48]-exponent);
+                inv_w[n] <= single_dot && n == 0 ? 16'h8000 : vertex[n][47:32];
                 st[0][n] <= vertex[n][15:0] ^ 16'h8000;
                 st[1][n] <= vertex[n][31:16] ^ 16'h8000;
             end

@@ -12,7 +12,7 @@ module nds_video_raster (
     input  logic [9:0] list_length,
     output logic [8:0] list_index,
     output logic list_read,
-    input  logic [389:0] polygon,
+    input  logic [379:0] polygon,
     input  logic w_buffer,
     input  logic texturing, highlight,
     input  logic [31:0][14:0] toon_table,
@@ -104,20 +104,20 @@ module nds_video_raster (
             // The line weight opposite C is the distance from its
             // center sample to C along the major axis. Ignore the
             // duplicate endpoint. C gets the remaining weight.
-            wire [16:0] along = polygon[387] == 1'(n) ? {7'd0,distance_to_c} : 0;
+            wire [16:0] along = polygon[377] == 1'(n) ? {7'd0,distance_to_c} : 0;
             wire [16:0] area = segment_q ? along : delta[16:0];
             wire [41:0] fraction = area * inverse;
             assign weights[n] = scaled ? fraction[33:18] : fraction[25:10];
             wire unused = &{1'b0,fraction};
         end
         if (P == 2) begin : g_distance
-            wire signed [10:0] start = polygon[388] ? u : v;
+            wire signed [10:0] start = polygon[378] ? u : v;
             logic decreasing;
             always_ff @(posedge clk) begin
                 if (ce && state == SETUP && segment) begin
                     distance_to_c <= start[10] ? -start[9:0] : start[9:0];
                     decreasing <= start[10];
-                end else if (ce && state == DRAW && segment_q && polygon[388])
+                end else if (ce && state == DRAW && segment_q && polygon[378])
                     distance_to_c <= distance_to_c + (jump ? (decreasing ? -10'd16 : 10'd16) :
                                                             (decreasing ? -10'd2 : 10'd2));
             end
@@ -126,11 +126,11 @@ module nds_video_raster (
 
     // Keep uniform colors and coplanar depths exact despite truncation.
     wire [15:0] third_weight = 16'd32768 - weights[0] - weights[1];
-    wire [5:0] id = polygon[386:381];
-    wire shadow = polygon[379:378] == 3;
+    wire [5:0] id = polygon[376:371];
+    wire shadow = polygon[369:368] == 3;
     wire mask = shadow && id == 0;
     wire wireframe = polygon[173:169] == 0;
-    wire boundary = |(on_edge & {polygon[388:387],1'b1});
+    wire boundary = |(on_edge & {polygon[378:377],1'b1});
     wire [4:0] face_alpha = wireframe ? 31 : polygon[173:169];
     // Nonzero areas have a nonzero reciprocal. A dot occupies its
     // single projected coordinate and still uses normal fragment tests.
@@ -176,7 +176,7 @@ module nds_video_raster (
                         x <= x_min;
                         segment_q <= segment;
                         inverse <= segment ? {polygon[166:144],2'b0} : polygon[168:144];
-                        scaled <= polygon[389] && !segment;
+                        scaled <= polygon[379] && !segment;
                         alpha <= face_alpha;
                         equal_z <= polygon[175];
                         write_z <= polygon[174];
@@ -246,9 +246,9 @@ module nds_video_raster (
     end
     nds_video_texture sampler (
         .clk, .ce, .setup(state == SETUP), .single_dot,
-        .vertex(polygon[334:176]), .weights(weight_q),
-        .image(polygon[364:335]), .palette(polygon[377:365]),
-        .enable(texturing), .mode(polygon[379:378]), .highlight, .toon_table, .compressed,
+        .exponent(polygon[324:320]), .vertex(polygon[319:176]), .weights(weight_q),
+        .image(polygon[354:325]), .palette(polygon[367:355]),
+        .enable(texturing), .mode(polygon[369:368]), .highlight, .toon_table, .compressed,
         .w_buffer(perspective_depth), .z_in(depth), .depth(new_z),
         .tex_addr, .tex_data, .fragment(fragment[19:0]), .shaded
     );
@@ -261,7 +261,7 @@ module nds_video_raster (
     wire [49:0] prior = taps[build];
     wire translucent = opacity < 31;
     wire duplicate = (translucent || shadow) && prior[49] && prior[48:43] == id;
-    wire fog = polygon[380] && ((!translucent && !shadow) || prior[35]);
+    wire fog = polygon[370] && ((!translucent && !shadow) || prior[35]);
     wire [6:0] outline = translucent ? prior[42:36] : {pipe_edge[LATENCY-1],id};
     wire [14:0] old_z = prior[34:20];
     wire [4:0] old_alpha = prior[19:15];

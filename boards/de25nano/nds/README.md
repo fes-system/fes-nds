@@ -394,8 +394,10 @@ four sprite attribute arrays. Earlier fits split each raster row between
 a 40-bit M20K and ten bits of MLAB storage.
 
 With 512 triangles per list the rasterizer moves all four shallow
-rows into MLABs. This saves four blocks against the ten additional
-M20Ks expected for the deeper list. That leaves very little margin.
+rows into MLABs. This saves four blocks. Sharing one reciprocal W
+exponent per triangle reduces the list width from 390 to 380 bits.
+At 1024 words per block and 20 bits per word, the two lists together
+are expected to use 19 M20Ks. That leaves very little margin.
 Validate both memory placement and timing on a fresh board fit.
 
 The full board also needs the Bank B, scanout and host bridge memories.
@@ -407,7 +409,7 @@ polygon groups into registers instead. Keep these assignments explicit.
 | Storage | Depth × width | Instances | Requested memory |
 | --- | ---: | ---: | --- |
 | Backing cache | 512 × 145 | 1 | M20K |
-| GX triangle lists | 1024 × 390 | 1 | M20K |
+| GX triangle lists | 1024 × 380 | 1 | M20K |
 | Wi-Fi RAM | 2048 × 16 | 2 | M20K |
 | GX command queue | 256 × 40 | 1 | MLAB |
 | Modelview stack | 512 × 64 | 1 | MLAB |
