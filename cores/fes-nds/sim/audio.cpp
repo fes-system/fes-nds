@@ -226,6 +226,34 @@ static void compressed(Bench& b) {
     b.sample(8128); // index clamped after the first nibble
 }
 
+static void fast_pcm16(Bench& b) {
+    // At TMR=fffc, two samples consume a word every 16 bus clocks.
+    // BUSY drops at the start of the final sample, even with HOLD.
+    constexpr unsigned count = 32;
+    for (unsigned id = 0; id < 16; ++id) {
+        b.reset();
+        b.immediate = true;
+        b.words.fill(0);
+        b.words[count - 1] = 0x30000000;
+        const auto a = channel(id);
+        b.step(a + 4, ram, 15);
+        b.step(a + 8, 0xfffc, 3);
+        b.step(a + 12, count, 15);
+        b.step(a, start | pcm16 | oneshot | hold | 127, 15);
+        const unsigned deadline = b.cycle + (2 + 2 * count) * 8;
+        while (b.cycle + 1 < deadline) {
+            if (b.cycle % 11 == 0) b.step(0, 0, 0, false);
+            b.step();
+        }
+        check(b.step(a) & start, "fast PCM16 finished early");
+        check(!(b.step(a) & start), "fast PCM16 missed sample deadline");
+        b.sample(12288);
+        check(b.reads.size() == count, "fast PCM16 word count");
+        for (unsigned i = 0; i < count; ++i)
+            check(b.reads[i] == ram + 4 * i, "fast PCM16 read order");
+    }
+}
+
 static void fast_adpcm(Bench& b) {
     // At TMR=fffc a nibble expires every eight bus clocks. Align four
     // voices to the same timer phase to exercise competing decoder requests.
@@ -496,6 +524,7 @@ int main() {
         Bench b;
         pcm(b);
         compressed(b);
+        fast_pcm16(b);
         fast_adpcm(b);
         generators(b);
         mixing(b);

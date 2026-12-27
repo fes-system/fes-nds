@@ -166,7 +166,16 @@ The FIFO bench drives 10,000 seeded transaction pairs. The arithmetic bench
 checks 4,096 divider and square root inputs. The [bus test](sim/bus.cpp)
 injects memory waits and checks independent CPU requests, remaps, priority,
 DMA reload and wake. [Probe](diagnostic/probe.md) exercises the same paths
-from guest code. The audio mixer emits a signed stereo sample every 1,024
+from guest code.
+
+The sound arbiter visits the 16 readers and two capture writers in pairs.
+It skips an idle second slot and holds a pending transfer until the bus
+accepts it. The [sound bench](sim/audio.cpp) checks each channel in
+isolation with PCM16 at timer reload 0xfffc. One word must arrive every
+16 bus enables for the final sample and busy flag to agree with the timer.
+Competing transfers can still delay a sample.
+
+The audio mixer emits a signed stereo sample every 1,024
 bus enables. The SDL runner plays the stream at 32,728 Hz. Slow host
 simulation leaves gaps between sample batches. The signed 12-bit microphone
 input uses zero for silence. Holding M in the runner injects pseudorandom
