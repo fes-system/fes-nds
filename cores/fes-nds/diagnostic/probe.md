@@ -1,6 +1,8 @@
 # Two-processor interrupt and DMA probe
 
-Build `probe9.S` and `probe7.S` like the panel programs. Link their
+Run `make build/probe.nds` in `cores/fes-nds`. Both assembly files include
+[`diagnostic/probe_shift.inc`](probe_shift.inc) relative to this directory.
+When building by hand, assemble `probe9.S` and `probe7.S` and link their
 `.text` sections at `0x02000000` and `0x03800000`, respectively, then use
 `image.py` unchanged. The ARM9 section includes 128 consecutive little-endian
 words starting at `0x91ed0000`. Its section offset `0xc000` puts that block
@@ -59,6 +61,19 @@ transformed first DMA word back. ARM9 verifies the reply, reclaims C in
 LCDC mode and checks that a byte store at `0x06840000` leaves the word
 unchanged.
 
+After the IRQ stack and return checks, ARM9 derives the physical TCM
+sizes from CP15 c0,c0,2 using 512 bytes shifted by each size field.
+It checks 16 KiB of data and 32 KiB of code, then reads back the restored
+c9 mappings for the 16 KiB DTCM at `0x03000000` and the 32 MiB ITCM
+window. Reading the CPU ID with MRC to R15 must replace NZCV with
+`0100` and continue at the next instruction.
+
+With interrupts disabled, both CPUs check results and all four NZCV flags
+after shifts of `0x80000001`. The count comes from a register. Counts
+`0x100` and `0x120` rotate by zero and 32, so both keep the value but
+only the latter copies the sign bit into carry. The final cases pass carry
+directly from a shift to ADCS, SBCS or RRX.
+
 After one frame, read these two little-endian main RAM words. Require both
 success signatures and no undefined instruction or unmapped access.
 
@@ -81,3 +96,13 @@ entry state or found no enabled pending source.
 | 6 | VBlank and return state | |
 | 7 | LCDC fetch, swap and Thumb IRQ return | |
 | 8 | Thumb stream across the ITCM mirror and code patch | |
+| 9 | Physical TCM sizes and restored c9 mappings | |
+| `0x0a` | MRC to NZCV | |
+| `0x10–12` | LSL by 31, 32, 33 | Same |
+| `0x13–15` | LSR by 31, 32, 33 | Same |
+| `0x16–17` | ASR by 255, 256 | Same |
+| `0x18–1a` | ROR by 255, 256, 288 | Same |
+| `0x1b–1e` | ADCS carry, SBCS borrow, ADCS overflow, RRX | Same |
+
+Both CPUs publish `0x10` on entry to the shared checks. A failure reports
+the exact case in the low byte. ARM7 reports `0xbad70017` for ASR by 256.

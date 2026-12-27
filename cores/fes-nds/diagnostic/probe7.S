@@ -112,6 +112,8 @@ wait_blank:
     and r0, #0xbf
     cmp r0, #0x1f
     bne fail7
+
+.include "diagnostic/probe_shift.inc"
     ldr r0, =0x37534150
     str r0, [r4]
 done7:
@@ -142,6 +144,7 @@ irq7:
     subs pc, lr, #4
 bad_irq7:
     mov r12, #0xff
+bad_shift:
 fail7:
     ldr r0, =0xbad70000
     orr r0, r0, r12

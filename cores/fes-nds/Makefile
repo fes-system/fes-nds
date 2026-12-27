@@ -132,6 +132,8 @@ build/%.bin: diagnostic/%.S Makefile | build/OWNER
 	$(CROSS)ld -Ttext=$(if $(filter %9,$*),0x02000000,0x03800000) -o build/$*.elf build/$*.o
 	$(CROSS)objcopy -O binary -j .text build/$*.elf $@
 
+build/probe9.bin build/probe7.bin: diagnostic/probe_shift.inc
+
 build/clock7.bin: diagnostic/clock9.S Makefile | build/OWNER
 	$(CROSS)as --defsym ARM7=1 -o build/clock7.o $<
 	$(CROSS)objcopy -O binary -j .text build/clock7.o $@

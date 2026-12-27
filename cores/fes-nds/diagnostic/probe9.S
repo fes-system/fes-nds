@@ -285,6 +285,42 @@ wait_blank:
     and r0, #0xbf
     cmp r0, #0x1f
     bne fail9
+
+    @ CP15 advertises physical TCM capacity separately from the mapped
+    @ region sizes. Use both ID fields as register shifts of 512 bytes.
+    mov r12, #9
+    str r12, [r4]
+    mrc p15, 0, r0, c0, c0, 2
+    mov r2, #512
+    mov r1, r0, lsr #18
+    and r1, #15
+    mov r3, r2, lsl r1
+    cmp r3, #0x4000
+    bne fail9
+    mov r1, r0, lsr #6
+    and r1, #15
+    mov r3, r2, lsl r1
+    cmp r3, #0x8000
+    bne fail9
+    mrc p15, 0, r0, c9, c1, 0
+    ldr r1, =0x0300000a
+    cmp r0, r1
+    bne fail9
+    mrc p15, 0, r0, c9, c1, 1
+    cmp r0, #0x20
+    bne fail9
+
+    @ MRC to R15 copies the top nibble to NZCV. ARM's ID starts with 4.
+    mov r12, #10
+    str r12, [r4]
+    msr cpsr_f, #0xb0000000
+    mrc p15, 0, apsr_nzcv, c0, c0, 0
+    mrs r1, cpsr
+    mov r1, r1, lsr #28
+    cmp r1, #4
+    bne fail9
+
+.include "diagnostic/probe_shift.inc"
     ldr r0, =0x39534150
     str r0, [r4]
 done9:
@@ -326,6 +362,7 @@ check_mode:
     subs pc, lr, #4
 bad_irq9:
     mov r12, #0xff
+bad_shift:
 fail9:
     ldr r0, =0xbad90000
     orr r0, r0, r12
