@@ -30,15 +30,26 @@ module nds_video_fx_order (
     wire [8:0] triangle = winner[17:9] + offset;
     wire final_pair = scan == pairs;
 
+    // At module scope Quartus can infer both simple dual-port MLABs.
+    // The back list accepts one write while the front reads a pair.
+    (* ramstyle = "MLAB, no_rw_check" *) logic [36:0] even_groups [0:511];
+    (* ramstyle = "MLAB, no_rw_check" *) logic [36:0] odd_groups [0:511];
+    logic [36:0] even_item, odd_item;
+    always_ff @(posedge clk) begin
+        if (ce) begin
+            if (store && !group_index[0]) even_groups[{!front,group_index[8:1]}] <= group_data;
+            if (store &&  group_index[0]) odd_groups[{!front,group_index[8:1]}] <= group_data;
+            if (state == PRIME || state == SEARCH) begin
+                even_item <= even_groups[{front,scan[7:0]}];
+                odd_item <= odd_groups[{front,scan[7:0]}];
+            end
+        end
+    end
+
     for (genvar n=0; n<2; n++) begin : g_half
-        (* ramstyle = "MLAB, no_rw_check" *) logic [36:0] groups [0:511];
-        logic [36:0] item;
+        wire [36:0] item = n == 0 ? even_item : odd_item;
         always_ff @(posedge clk) begin
             if (ce) begin
-                if (store && group_index[0] == n)
-                    groups[{!front,group_index[8:1]}] <= group_data;
-                if (state == PRIME || state == SEARCH)
-                    item <= groups[{front,scan[7:0]}];
                 if (state == PRIME) best[n] <= '1;
                 // The last odd entry may still hold an older list.
                 if (state == SEARCH && !(n == 1 && final_pair && unpaired) &&
