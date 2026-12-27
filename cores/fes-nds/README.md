@@ -271,8 +271,12 @@ Each engine keeps [live BG2 and BG3 origins](https://mgba-emu.github.io/gbatek/#
 At HBlank they advance by the signed PB and PD steps before DMA runs.
 A reference write updates that axis immediately. Partial writes merge with
 the programmed register. The next frame reloads both axes from those
-registers. Vertical mosaic looks back with the current step, so a change
-inside a mosaic block may affect its appearance.
+registers. For [vertical mosaic](https://mgba-emu.github.io/gbatek/#lcd-io-mosaic-function),
+the engine holds the first row's affine origin while the live position
+keeps advancing. HBlank changes to PB and PD take effect at the next
+step. A reference write replaces that axis in both positions. The video
+bench checks changing steps across four-line blocks. This interaction
+with mid-block writes still needs comparison with a physical DS.
 
 [Ribbons](diagnostic/ribbons9.S) programs two repeated, fixed-destination
 HBlank DMAs. On the upper LCD, DMA0 varies the X step over a 64-row

@@ -111,7 +111,9 @@ module nds_video_engine #(
     // GBATEK LCD I/O BG Rotation/Scaling, Internal Reference Point
     // Registers. Keep the CPU values for byte writes and frame reload.
     // Step the live origins on entry to ARM9 HBlank, before its DMA.
-    logic [1:0][27:0] row_x, row_y;
+    logic [1:0][27:0] row_x, row_y, top_x, top_y;
+    wire [1:0][27:0] sample_x, sample_y;
+    logic [1:0][3:0] mx, my, next_mx, next_my;
     wire frame_start = line == 262 && line_cycle == 2123;
     wire row_step = line < 192 && line_cycle == 1605;
     for (genvar n=0; n<2; n++) begin : g_origin
@@ -121,6 +123,8 @@ module nds_video_engine #(
             if (reset) begin
                 row_x[n] <= 0;
                 row_y[n] <= 0;
+                top_x[n] <= 0;
+                top_y[n] <= 0;
             end else if (ce) begin
                 if (load_x) row_x[n] <= merged[27:0];
                 else if (frame_start) row_x[n] <= ref_x[n];
@@ -128,14 +132,24 @@ module nds_video_engine #(
                 if (load_y) row_y[n] <= merged[27:0];
                 else if (frame_start) row_y[n] <= ref_y[n];
                 else if (row_step) row_y[n] <= row_y[n] + {{12{cd[n][31]}},cd[n][31:16]};
+
+                // Sample before stepping off the first row of a block.
+                // Later PB/PD writes affect future steps only. Reference
+                // writes replace the selected axis immediately.
+                if (load_x) top_x[n] <= merged[27:0];
+                else if (row_step && my[0] == 0) top_x[n] <= row_x[n];
+                if (load_y) top_y[n] <= merged[27:0];
+                else if (row_step && my[0] == 0) top_y[n] <= row_y[n];
             end
         end
+        wire repeat_row = cnt[n+2][6] && my[0] != 0;
+        assign sample_x[n] = repeat_row ? top_x[n] : row_x[n];
+        assign sample_y[n] = repeat_row ? top_y[n] : row_y[n];
     end
 
     // GBATEK LCD I/O Mosaic Function. Both grids start at screen (0,0).
     // The counters give the distance to the block's upper left corner.
     // Tile map preload and OBJ evaluation work ahead of the visible line.
-    logic [1:0][3:0] mx, my, next_mx, next_my;
     for (genvar n = 0; n < 2; n++) begin : g_mosaic
         assign next_mx[n] = line_cycle == 2123 || mx[n] >= mosaic[n*8+:4] ?
                             4'd0 : mx[n] + 4'd1;
@@ -161,7 +175,7 @@ module nds_video_engine #(
     logic [31:0] attrs;
     nds_video_bg #(.SUB(SUB)) backgrounds (
         .clk, .ce, .phase, .line_cycle, .line, .dot, .display,
-        .cnt, .hofs, .vofs, .ab, .cd, .ref_x(row_x), .ref_y(row_y),
+        .cnt, .hofs, .vofs, .ab, .cd, .ref_x(sample_x), .ref_y(sample_y),
         .mx(mx[0]), .my(my[0]), .next_mx(next_mx[0]), .next_my(next_my[0]),
         .bg_addr, .bg_data, .bank, .index, .slot, .direct,
         .extended, .opaque, .rgb(bg_rgb)

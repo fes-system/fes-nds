@@ -214,7 +214,7 @@ static void framebuffer(Video& v) {
     },33);
 }
 
-static void affine_lines(Video& v) {
+static void affine_lines(Video& v, bool mosaic) {
     v.reset();
     v.write(power,0x8203);
     v.write(banks,0x00840081); // A and C, one direct bitmap per engine
@@ -227,7 +227,10 @@ static void affine_lines(Video& v) {
             v.write(bg+0x200000*e+256*y+2*x,
                     0x80008000 | color(e,x,y) | (color(e,x+1,y)<<16));
         v.write(regs,0x12c05);
-        v.write(regs+0x0c,0x20842084);
+        // Only B's BG3 uses vertical mosaic. PB and PD change inside
+        // four-line blocks. BG2 on the same display still steps every row.
+        v.write(regs+0x0c,e && mosaic ? 0x20c42084 : 0x20842084);
+        if (mosaic) v.write(regs+0x4c,0x30);
         v.write(regs+0x40,128);
         v.write(regs+0x44,192);
         v.write(regs+0x48,0x00080004); // BG2 on left and BG3 on right
@@ -263,11 +266,12 @@ static void affine_lines(Video& v) {
         // The mid-line write on A reaches the next pixel. New PB/PD
         // values on B affect future steps without moving prior rows.
         unsigned ay = y<3 || (y==3 && x<64) ? y+4 : y+20;
-        unsigned by = y<=5 ? y+8 : 18-y;
+        unsigned top = mosaic ? y-y%4 : y;
+        unsigned by = top<=5 ? top+8 : 18-top;
         unsigned a = x<128 ? color(0,x+ax[y],ay) : color(0,x+(20-y)/2,y+8);
-        unsigned b = x<128 ? color(1,x+2+3*y/2,y+4) : color(1,x+bx[y],by);
+        unsigned b = x<128 ? color(1,x+2+3*y/2,y+4) : color(1,x+bx[top],by);
         check(v.dut.top_rgb==a,"A affine reference update");
-        check(v.dut.bottom_rgb==b,"B affine step update");
+        check(v.dut.bottom_rgb==b,mosaic ? "B affine mosaic step update" : "B affine step update");
         ++count;
     }
     check(count==8*256,"affine scan length");
@@ -276,7 +280,8 @@ static void affine_lines(Video& v) {
     },4);
     v.write(power,0x0203);
     v.frame("B affine reload",[&](unsigned x,unsigned y) {
-        return x<128 ? color(1,x+2+3*y/2,y+4) : color(1,x+10+y/2,8-y);
+        unsigned top = mosaic ? y-y%4 : y;
+        return x<128 ? color(1,x+2+3*y/2,y+4) : color(1,x+10+top/2,8-top);
     },4);
 }
 
@@ -2127,7 +2132,8 @@ int main() try {
     strip_count(v);
     memory(v);
     framebuffer(v);
-    affine_lines(v);
+    affine_lines(v,false);
+    affine_lines(v,true);
     capture(v);
     for (bool armed : {false,true})
         for (bool high_byte : {false,true}) capture_boundary(v,armed,high_byte);
