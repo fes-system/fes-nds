@@ -841,7 +841,7 @@ static void obj_budget(Video& v) {
                    unsigned extra=0,unsigned edge=0) {
         for (unsigned p : {0,1}) {
             unsigned entries=oam+0x400*p;
-            for (unsigned i=0; i<32; ++i) {
+            for (unsigned i=0; i<36; ++i) {
                 unsigned marker=count+extra;
                 v.write(entries+8*i,i<count ? mode : i<marker ? edge :
                         i==marker ? 0x00c00000 : 0x200);
@@ -860,6 +860,17 @@ static void obj_budget(Video& v) {
     for (unsigned edge : {255u,385u}) row(14,0xc0000300|(edge<<16),true,true);
     row(23,normal,true,true);
     row(24,normal,true,false);  // 24*64 > 1530
+    row(33,normal,true,false);  // 33*64+8 fits with OAM prefetch
+    // Spend 33*64+8+2, then issue the last two marker pixels at
+    // x=0,1 during the prefetch for the next row.
+    v.write(oam+33*8,64u<<16);
+    v.write(oam+33*8+4,0);
+    v.write(oam+35*8,0);
+    v.write(oam+35*8+4,64);
+    v.frame("A OBJ final pixels",[](unsigned x,unsigned) {
+        return x<2 ? red : 0;
+    },1);
+    row(34,normal,false,false);
     row(12,affine,true,false);  // 12*(10+2*64)
     row(15,affine,true,false);
     row(16,affine,false,false); // 16*138 > 2124
@@ -874,6 +885,32 @@ static void obj_budget(Video& v) {
     row(11,affine,true,false,2,0xc0fc0000);
     row(23,normal,true,true,2,0xc1c400ff); // Y=-1, wraps onto this row.
     row(11,affine,true,false,6,0xc1c00000); // X=-64, entirely hidden.
+
+    // A write in HBlank of line 1 must not change the prepared line 2
+    // with OH=1. The next evaluation picks up the hidden marker.
+    row(22,normal,true,true);
+    while (v.clock < 2130+1620) v.step();
+    v.write(oam+0x400+8*22,0x200);
+    unsigned count=0;
+    while (v.clock < 4*2130) {
+        v.step();
+        if (!v.dut.pixel_valid || v.dut.pixel_y < 2) continue;
+        unsigned x=v.dut.pixel_x, color=x>=192 && x<200 ? red : 0;
+        check(v.dut.top_rgb==color,"unchanged OH=0 marker");
+        check(v.dut.bottom_rgb==(v.dut.pixel_y==2 ? color : 0),"OH=1 HBlank write");
+        ++count;
+    }
+    check(count==512,"OH=1 marker lines");
+
+    // Consecutive draws target x=127. The previous black pixel wins
+    // the equal-priority tie even though its RAM write is still pending.
+    row(1,normal,true,true);
+    for (unsigned p : {0,1}) v.write(oam+0x400*p+8,127u<<16);
+    v.frame("A OBJ adjacent edge",[&](unsigned x,unsigned) {
+        unsigned color=x>=128 && x<135 ? red : 0;
+        check(v.dut.bottom_rgb==color,"B OBJ adjacent edge");
+        return color;
+    },1);
 }
 
 static void strip_count(Video& v) {

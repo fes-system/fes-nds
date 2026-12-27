@@ -378,10 +378,18 @@ including double-size fields. Overlap and transparency do not refund time.
 The model charges two cycles for a skipped entry or a horizontally clipped
 field, plus the cost of its on-screen pixels. Negative X wraps at 512.
 Exact clipping costs and mid-row control changes need hardware tests.
-This models the row budget only. Fetches can still fall in HBlank and
-observe a late OAM write, even with bit 23 set. The physical line buffer
-still has a separate deadline and can end a dense row of normal sprites
-early.
+The engine prefetches the next OAM entry while drawing the current
+object. After startup, setting bit 23 keeps the row's effective OAM and
+tile reads inside the visible period. HBlank writes then affect the
+following evaluation. The model does not restrict CPU access to OAM
+or reproduce the exact tick of each access within a scanline.
+
+The line buffer erases each pixel after scanout and forwards writes
+when adjacent sprites overlap at the same destination. A register holds
+the first pixel so prefetch can overlap the last two draws. Immediately
+after reset the first display row has no sprites. Its evaluation of
+row 1 still starts late to clear uninitialized RAM and can end early
+under load. Normal scheduling includes the line 262 preload for row 0.
 
 OAM fetches concurrent with a CPU write
 consume the original entry. The rasterizer uses free edges for horizontal

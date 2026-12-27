@@ -21,14 +21,22 @@ module nds_video_obj #(
     input  logic [31:0] obj_data,
     output logic [25:0] pixel
 );
-    localparam logic [2:0] IDLE=0, LOOKUP=1, ATTR=2, MATRIX=3, DRAW=4;
+    localparam logic [2:0] IDLE=0, SKIP=1, ATTR=2, MATRIX=3, DRAW=4, CROP=5;
     logic [2:0] state;
     logic [63:0] fetched;
-    logic [6:0] number;
+    logic [7:0] number;
+    // On the first line after reset, clear the unprimed building bank
+    // before evaluation. Later lines erase the opposite bank as it scans.
+    logic cold;
+    wire deadline = line_cycle >= (cold ? 12'd2122 : 12'd2126);
+    wire start_row = line_cycle == (cold ? 12'd255 : 12'd0) && (line < 191 || line == 262);
     logic [47:0] attr;
     logic [2:0] matrix_step;
     logic [3:0][15:0] matrix;
-    wire [6:0] fetch_number = state == MATRIX ? {attr[29:25], matrix_step[1:0]} : number;
+    // Prefetch the next entry during DRAW, including the final MATRIX
+    // return or CROP tick when only one destination column is visible.
+    wire [6:0] fetch_number = start_row ? 7'd0 : state == MATRIX && !matrix_step[2] ?
+                              {attr[29:25], matrix_step[1:0]} : number[6:0];
     wire [7:0] next_y = line == 262 ? 8'd0 : line[7:0] + 8'd1;
     wire [7:0] sample_y = fetched[12] ? next_y - {4'd0,next_my} : next_y;
     wire [7:0] row = sample_y - fetched[7:0];
@@ -99,7 +107,6 @@ module nds_video_obj #(
     wire [7:0] rise = height_px << (affine && attr[9]);
     wire [8:0] dest = attr[24:16] + {1'b0,u};
     wire last = u + 8'd1 == span || dest == 9'd255;
-    wire start_row = line_cycle == 255 && (line < 191 || line == 262);
     wire [2:0] double_field = {2'd0, &fetched[9:8]};
     // A field spans at most 128 pixels. Crossing either 256-pixel
     // boundary clips the right edge or wraps a negative X onto the left.
@@ -111,11 +118,10 @@ module nds_video_obj #(
     // steps account for ten setup cycles. Charge the destination field,
     // including transparent and overlapping texels, before priority.
     logic [11:0] budget;
-    wire charge = (state == ATTR && (absent || clipped)) || state == MATRIX ||
-                  (state == DRAW && !dest[8]);
+    wire charge = state == SKIP || state == CROP || state == MATRIX || state == DRAW;
     wire two_left = |budget[11:1];
     wire active = state == DRAW && !dest[8] && display[12] && powered &&
-                  line_cycle < 2122 && (two_left || (!affine && budget[0]));
+                  !deadline && (two_left || (!affine && budget[0]));
     always_ff @(posedge clk) begin
         if (reset) budget <= 0;
         else if (ce) begin
@@ -127,43 +133,39 @@ module nds_video_obj #(
 
     always_ff @(posedge clk) begin
         if (reset) begin
+            cold <= 1;
             state <= IDLE;
             number <= 0;
         end else if (ce) begin
+            if (line_cycle == 2129) cold <= 0;
             if (start_row) begin
-                state <= LOOKUP;
+                state <= ATTR;
                 number <= 0;
-            end else if (line_cycle >= 2122) state <= IDLE;
-            else case (state)
-                LOOKUP: state <= ATTR;
-                ATTR: begin
-                    if (absent) begin
-                        state <= number == 127 ? IDLE : LOOKUP;
-                        number <= number + 1'b1;
-                    end else begin
-                        attr <= fetched[47:0];
-                        width_log <= w;
-                        height_log <= h;
-                        // Start at the first visible destination column.
-                        // Preserve the full-field origin for flips and rotation.
-                        u <= fetched[24] ? -fetched[23:16] : 8'd0;
-                        v <= row;
-                        state <= fetched[8] ? MATRIX : DRAW;
-                        matrix_step <= 0;
-                    end
+            end else if (deadline || budget == 0) state <= IDLE;
+            else if (state == ATTR || (state == DRAW && last)) begin
+                // The old sprite still issues its final pixel on this
+                // edge. Charge a skipped or clipped entry separately.
+                if (number[7]) state <= IDLE;
+                else begin
+                    number <= number + 1'b1;
+                    state <= absent ? SKIP : clipped ? CROP : fetched[8] ? MATRIX : DRAW;
+                    attr <= fetched[47:0];
+                    width_log <= w;
+                    height_log <= h;
+                    // Preserve the full-field origin for flips and rotation.
+                    u <= fetched[24] ? -fetched[23:16] : 8'd0;
+                    v <= row;
+                    matrix_step <= 0;
                 end
+            end else case (state)
+                SKIP: state <= ATTR;
+                CROP: state <= affine ? MATRIX : DRAW;
                 MATRIX: begin
                     if (matrix_step != 0) matrix[matrix_step[1:0]-2'd1] <= fetched[63:48];
                     if (matrix_step == 4) state <= DRAW;
                     matrix_step <= matrix_step + 1'b1;
                 end
-                DRAW: begin
-                    u <= u + 1'b1;
-                    if (last) begin
-                        state <= number == 127 ? IDLE : LOOKUP;
-                        number <= number + 1'b1;
-                    end
-                end
+                DRAW: u <= u + 1'b1;
                 default: ;
             endcase
         end
@@ -258,27 +260,44 @@ module nds_video_obj #(
     (* ramstyle = "M20K, no_rw_check" *) logic [27:0] pixels [0:511];
     logic [8:0] scan_addr, write_addr;
     logic [27:0] line_q, write_data;
-    logic write_pixel;
-    wire clear_line = line_cycle < 256;
-    wire [8:0] read_addr = ce ? {build,line_cycle < 2124 ? dest[7:0] : scan_x} : scan_addr;
+    logic write_pixel, forward_pixel;
+    wire clear_line = line_cycle < 256 && (cold || (line >= 191 && line < 262));
+    // Phase 1 consumes dot+1. Dot has already been used, so retire
+    // its word on ce. Line 262 has no visible scan. Clear bank 1
+    // explicitly there while preparing bank 0 for the next frame.
+    wire erase = ce && (line == 262 ? line_cycle < 256 :
+                        line < 192 && line_cycle < 1536 && latch_dot);
+    wire [8:0] erase_addr = {!build,line == 262 ? line_cycle[7:0] : dot};
+    wire [8:0] read_addr = ce ? {build,dest[7:0]} : scan_addr;
+    logic [27:0] first_pixel;
+    wire first_write = draw_q && dest_q == 0;
     always_ff @(posedge clk) begin
         if (ce) begin
             scan_addr <= {!build,scan_x};
+            if (line_cycle == 0) first_pixel <= 0;
+            else if (first_write) first_pixel <= updated;
             write_addr <= {build,clear_line ? line_cycle[7:0] : dest_q};
             write_data <= clear_line ? 28'd0 : updated;
             write_pixel <= clear_line || draw_q;
+            // Two adjacent sprites may end and start on the same pixel.
+            forward_pixel <= draw_q && dest[7:0] == dest_q;
         end
-        if (pending) prior <= line_q;
+        if (pending) prior <= forward_pixel ? write_data : line_q;
     end
     always_ff @(posedge clk) begin
-        if (pending && write_pixel) pixels[write_addr] <= write_data;
+        if (erase || (pending && write_pixel))
+            pixels[erase ? erase_addr : write_addr] <= erase ? 28'd0 : write_data;
         line_q <= pixels[read_addr];
     end
     // Horizontal mosaic acts on the resolved OBJ scanline. A non-mosaic
     // pixel or higher-priority sprite breaks the current horizontal run.
-    // The final six enables prefetch dot zero of the new line.
-    wire scan_bank = line_cycle >= 2124 ? build : !build;
-    wire [27:0] current = scan_bank == scan_addr[8] ? line_q : prior;
+    // The last two draws can overlap prefetch of dot zero. Mirror that
+    // word, including its final update for the phase-1 window lookup.
+    // X=0 can first issue at most at 2124. Issuing it at 2125 would
+    // need 2123 preceding charges and no saved tick. Unclipped normal
+    // widths and misses are even, and clips and affine save ticks.
+    wire [27:0] current = line_cycle >= 2124 ? (first_write ? updated : first_pixel) :
+                          cold ? 28'd0 : line_q;
     logic [27:0] held;
     wire replace_color = block_start || !current[26] || !held[26] ||
                          current[23:22] < held[23:22];
