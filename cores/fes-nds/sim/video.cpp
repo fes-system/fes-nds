@@ -2314,6 +2314,35 @@ static void effects(Video& v) {
         return 15u | (15u<<5) | (15u<<10);
     },26);
 
+    // The first mask covers the left half. The second volume is in
+    // front of the left receiver, enclosing only the right receiver.
+    // Reject the first render by alpha, then skip the first render or
+    // the second mask on the bottom rows. Each must still split groups.
+    enum Skip { filtered, short_render, short_mask };
+    for (Skip skip : {filtered,short_render,short_mask}) {
+        scene();
+        draw(0,1); // manual order for the following translucent list
+        while (v.clock) v.step();
+        v.write(io+0x60,0x0c);
+        v.write(io+0x340,skip==filtered ? 10 : 0);
+        rect(0x091f0000,0x7fff,0,16,0,24,0x4000);
+        rect(0x091f0000,0x7fff,16,32,0,24,0x2800);
+        int height = skip==short_render ? 12 : 24;
+        rect(0x00080030,0,16,0,0,24,0x5000,0x40);
+        rect(0x07080030,0,16,0,0,height,0x5000);
+        rect(0x07080030,0,0,16,0,height,0x2000);
+        rect(0x000f0030,0,32,0,0,skip==short_mask ? 12 : 24,0x3000,0x40);
+        rect(0x080f0030,0,32,0,0,24,0x3000);
+        rect(0x080f0030,0,0,32,0,24,0x1000);
+        draw(8);
+        v.frame("shadow group boundary",[=](unsigned x,unsigned y) {
+            if (x>=32 || y>=24) return blue;
+            if (x<16) return skip==filtered || (skip==short_render && y>=12) ? 0x7fffu : 22u*0x421;
+            return skip==short_mask && y>=12 ? 0x7fffu : 15u*0x421;
+        },26);
+        v.expect(io+0x60,0x0c);
+    }
+
     // Nonzero shadow IDs need stencil coverage even with a passing Z.
     // The mask has no visible color, and a nearer receiver is required.
     scene();

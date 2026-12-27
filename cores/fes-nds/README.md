@@ -481,6 +481,13 @@ phase 1 for BG0 and phase 5 for capture. Toon and highlight modes
 use the programmable color table. Pixel tests drive the registers and
 check raw colors, ordering, fog interpolation, silhouettes and shadows.
 
+For manually ordered shadow volumes, consecutive mask faces accumulate
+coverage. Switching from rendering back to a mask starts a fresh group.
+This boundary follows the polygon list even when the alpha test rejects
+a render face or a face misses the current row. The video bench checks
+two overlapping volumes on receivers at different depths in all three
+cases. Exact DS stencil behavior on open volumes remains unverified.
+
 [DISP3DCNT bit 4](https://mgba-emu.github.io/gbatek/#anti-aliasing)
 smooths covered edges of opaque filled faces. Four shift/subtract stages
 estimate coverage from the edge equation along the minor axis. The tightest

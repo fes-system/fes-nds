@@ -360,18 +360,19 @@ module nds_video_raster (
     // A closed shadow volume contains the target where the back face
     // fails depth and the front face passes. Each mask group accumulates
     // stencil coverage without writing color, depth, polygon IDs or fog.
-    // Only the row being built uses the stencil. Clear it even when
-    // this row intersects a shadow but none of its mask polygons.
+    // Every render-to-mask transition starts a new group, including
+    // faces skipped by the row or alpha test. Leading misses in SCAN
+    // can be ignored because the stencil starts empty on each row.
     logic [255:0] stencil;
-    logic shadow_drawn;
+    logic shadow_render;
     always_ff @(posedge clk) begin
         if (reset || (ce && line_cycle == 0)) begin
             stencil <= 0;
-            shadow_drawn <= 0;
+            shadow_render <= 0;
         end else if (ce) begin
-            if (state == SETUP && intersects && face_shadow) begin
-                if (face_mask && shadow_drawn) stencil <= 0;
-                shadow_drawn <= !face_mask;
+            if (state == SETUP && face_shadow) begin
+                if (face_mask && shadow_render) stencil <= 0;
+                shadow_render <= !face_mask;
             end else if (mask && pipe_valid[LATENCY-1] && !depth_pass)
                 stencil[address] <= 1;
         end
