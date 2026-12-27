@@ -514,7 +514,7 @@ static void flash_reads(Bench& b) {
         b.cpu = 1;
         const unsigned size = kind ? 1u << (15+kind) : 65536;
         auto read_block = [&](unsigned base) {
-            unsigned before = b.save_reads;
+            unsigned before = b.save_reads, old_writes = b.writes;
             b.spi(3,true);
             b.spi(base>>16,true);
             b.spi(base>>8,true);
@@ -525,10 +525,32 @@ static void flash_reads(Bench& b) {
                 check(b.spi(0,i<255,i==127) == b.save[(start+i) % size],
                       "ARM7 READ address, chip wrap or byte order");
             check(b.status() == 0,"READ did not release chip select");
-            check(b.save_reads-before == (kind ? 256 : 257) && !b.writes,
+            check(b.save_reads-before == (kind ? 256 : 257) && b.writes == old_writes,
                   "READ address width or repeated storage request");
         };
+        // Erased media hide a wrong chip selection. Two pages appear
+        // blank on both parts, but only flash accepts a 24-bit PAGE WRITE.
+        constexpr unsigned page = 0x30100;
         read_block(0);
+        read_block(page);
+        check(b.save_reads == (kind ? 512u : 514u),"erased page read count");
+        b.spi(6,false);
+        b.spi(0x0a,true);
+        b.spi(page>>16,true);
+        b.spi(uint8_t(page>>8),true);
+        b.spi(uint8_t(page),true);
+        for (unsigned i=0; i<256; ++i)
+            b.spi(uint8_t(i ^ 0x5a),i<255);
+        if (kind) {
+            b.finish();
+            check(b.writes == 256,"flash page write count");
+            for (unsigned i=0; i<256; ++i)
+                check(b.save[page+i] == (i ^ 0x5a),"flash page write contents");
+        } else {
+            check(!b.writes,"16-bit EEPROM accepted flash PAGE WRITE");
+            b.spi(4,false); // clear the write-enable latch
+        }
+        read_block(page);
         for (unsigned a=0; a<size; ++a)
             b.save[a] = (a ^ (a >> 8) ^ (a >> 16)) & 255;
         for (unsigned base : {0xff80u,0x10700u,size-128,0u}) read_block(base);

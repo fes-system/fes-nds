@@ -171,7 +171,13 @@ An accepted layout says nothing about the program's ability to run.
 The runner takes a local image as its first argument. The default headless
 run lasts two frames. Use `--frames N` to change it, `--stalls` for deterministic
 memory waits and `--trace` to count I/O reads and writes by address. The
-trace also reports ROM words, save bytes, nonzero audio samples and the
+first trace line identifies the selected backup chip, its size in bytes
+and whether writes go to a file or volatile memory. Verify this selection
+before investigating a stalled boot. A blank EEPROM and a blank flash
+chip can both return erased bytes while interpreting different address
+widths and write commands.
+
+The trace also reports ROM words, save bytes, nonzero audio samples and the
 number of distinct colours on each raw panel for every frame. To distinguish
 a long startup copy from a guest waiting for an interrupt, it counts accepted
 main RAM writes and distinct 4 KiB pages written during that frame. A zero

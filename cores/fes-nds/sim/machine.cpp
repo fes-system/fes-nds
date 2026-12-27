@@ -313,6 +313,11 @@ int main(int argc, char** argv) try {
     auto machine = std::make_unique<Machine>(argv[1], system, backup, capacity);
     auto& m = *machine;
     m.trace = trace;
+    if (trace) {
+        std::cout << "backup chip=" << (m.dut.save_kind >= 3 ? "flash" : "EEPROM")
+                  << " bytes=" << m.save.size()
+                  << " storage=" << (backup.empty() ? "volatile" : "file") << "\n";
+    }
     std::optional<checkpoint::Identity> identity;
     if (!resume.empty() || !snapshot.empty()) identity.emplace(m);
     if (!resume.empty()) {

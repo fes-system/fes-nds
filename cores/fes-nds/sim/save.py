@@ -8,12 +8,16 @@ import tempfile
 
 def boot(simulator, rom, save, name, rgb, *args):
     capture = save.with_name(name + ".ppm")
-    command = [simulator, rom, "--frames", "2", "--stalls", "--save", save,
+    command = [simulator, rom, "--frames", "2", "--stalls", "--trace", "--save", save,
                "--capture", capture, *args]
     print(f"Save diagnostic {name}", flush=True)
     run = subprocess.run(command, stdout=subprocess.PIPE, text=True, timeout=90)
     print(run.stdout, end="")
     run.check_returncode()
+    capacity = save.stat().st_size
+    chip = "flash" if capacity >= 262144 else "EEPROM"
+    if f"backup chip={chip} bytes={capacity} storage=file" not in run.stdout.splitlines():
+        raise RuntimeError(f"{name} reported the wrong backup device")
     if "unmapped " in run.stdout:
         raise RuntimeError(f"{name} accessed an unmapped address")
     # Both raw panels are stable by the second frame. Red signals a guest error.
