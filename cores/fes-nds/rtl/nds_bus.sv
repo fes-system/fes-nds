@@ -6,7 +6,7 @@ module nds_bus (
     output logic [31:0] rom_addr,
     input  logic rom_ready,
     input  logic [31:0] rom_rdata,
-    output logic save_valid, save_write, save_erasing,
+    output logic save_valid, save_write, save_incomplete,
     input logic [2:0] save_kind,
     output logic [19:0] save_addr,
     output logic [7:0] save_wdata,
@@ -91,7 +91,7 @@ module nds_bus (
     nds_card card (
         .wifi_power, .speaker_power,
         .rom_valid, .rom_addr, .rom_ready, .rom_rdata,
-        .save_kind, .save_valid, .save_write, .save_erasing, .save_addr, .save_wdata, .save_ready, .save_rdata, .rtc_bcd,
+        .save_kind, .save_valid, .save_write, .save_incomplete, .save_addr, .save_wdata, .save_ready, .save_rdata, .rtc_bcd,
         .clk, .reset, .ce(bus_ce), .sleep_tick, .valid(io_sel), .addr(a), .wdata(d), .wstrb(lanes),
         .hit(card_hit), .dma_req(card_dma), .rdata(card_data), .events(card_events)
     );

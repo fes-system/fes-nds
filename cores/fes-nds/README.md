@@ -157,8 +157,8 @@ Setting power bit 6 stops guest execution until reset, even if an enabled
 lid interrupt arrives. The host retains the last complete frame and can
 still issue STOP. The [loader test](sim/loader.cpp) holds the data of an
 ARM9 write across shutdown, releases the write during STOP, checks
-readback and boots Probe. The usual incomplete flash erase check still
-applies.
+readback and boots Probe. The incomplete page write and flash erase
+checks still apply.
 
 ## Devices and limits
 
@@ -232,9 +232,10 @@ calendar on each cold boot.
 The [save test](diagnostic/save.md) checks two 128-byte page writes, readback
 and a second boot on an unchanged file. The [flash guest](diagnostic/save.md#flash-detection-and-recovery)
 uses a 24-bit address and checks both matching and damaged records on later
-boots. The serial model streams writes to
-the backing store and uses 8,192 bus cycles for the page or status write
-busy interval. Erase waits for the last accepted byte.
+boots. The model buffers one page until chip deselection. The busy
+interval for a page or status write is at least 8,192 bus cycles.
+Page writes and erases remain busy until the backing store accepts
+the last byte.
 
 ## Video
 

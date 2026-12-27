@@ -13,8 +13,8 @@ TABLE = 'boards/de25nano/nds/signoff_bases.py'
 TOGGLE_ASSIGNMENT = ()
 SOURCES = {
     'boards/de25nano/nds/nds_host_port.sv': '12d71a1868a25b89a87e5bcad2ebc4cdd4938cbada15c01acb47a998f8a93dae',
-    'cores/fes-nds/rtl/nds_loader.sv': '89dc4f863f304a85a99381125a0590a642ab0e32691299d1b0bd2fd1d1a8bf98',
-    'cores/fes-nds/rtl/nds_machine.sv': '595ed57a062a907e09bceabf58e848884713b30ffa2efda84e0954979d9e390e',
+    'cores/fes-nds/rtl/nds_loader.sv': '21c707bee3a0a35757af10ab585d2b096a204b79c7c9db0a4dbce1330fd53079',
+    'cores/fes-nds/rtl/nds_machine.sv': 'c1fa14075088983978954c2a946f14fc1d382a5d214c884a2d97c65c09759eb5',
     'boards/de25nano/nds/nds_session.sv': '722a07a3eb64f064f109af760182120110a77d6ebbc609afac6920e0bcbeee3b',
     'boards/de25nano/nds/nds_emif.sv': '0d2c8f8247717b0905730f8e57a86cfc7579883797e9ebf7c8d3b6ea60a1de95',
     'boards/de25nano/nds/fes_de25_nds.sv': '2825c6947108d5ff479ad144aa28225d7542bd72169f436b9d41bf7a367d7a1f',

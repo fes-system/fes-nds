@@ -52,3 +52,18 @@ take effect at chip deselection. The model enters sleep immediately and
 ignores ordinary commands until 1,006 enabled bus ticks after release
 (about 30 µs). The [card bench](../sim/card.cpp) checks all six save
 sizes, command interruption, disabled clocks, busy rejection and reset.
+
+## Page writes and STOP
+
+The serial chip buffers bytes until chip select rises. The destination
+wraps inside the selected page, and the final byte for each location
+wins. See [M95512 §6.6](https://www.st.com/resource/en/datasheet/m95512-w.pdf#page=18)
+and [M45PE80 §§6.7–6.8](https://tvsat.com.pl/PDF/M/m45pe80_st.pdf#page=22).
+Flash page program (`02h`) can only clear stored bits. It masks each incoming
+byte against the original data, so a superseded byte cannot clear bits in
+its replacement. Flash page write (`0Ah`) can also set bits.
+
+The [card bench](../sim/card.cpp) sends one extra byte for every page
+size and checks reset with chip select held. It also stalls the backing
+store beyond the write timer while polling status. The [loader](../loader.md)
+guards save export if STOP interrupts a released page.

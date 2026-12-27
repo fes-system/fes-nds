@@ -8,7 +8,7 @@ module nds_card_backup (
     input  logic [7:0] tx,
     output logic busy,
     output logic [7:0] rx,
-    output logic save_valid, save_write, save_erasing,
+    output logic save_valid, save_write, save_incomplete,
     output logic [19:0] save_addr,
     output logic [7:0] save_wdata,
     input  logic save_ready,
@@ -28,13 +28,13 @@ module nds_card_backup (
     // The M45PE flash stays deselected during the 30 us wake interval.
     // Reuse the program timer. There can be no writes while asleep.
     localparam logic [13:0] WAKE_TICKS = 14'd1006;
-    // Keep byte writes on the streaming backend. At deselection, model the
-    // internal page-program / status-write interval as 8192 system cycles
-    // (~244 us) for all chips. Erase stays busy until its last byte commits.
-    // This approximates the polling interval across chip variants.
+    // Approximate the internal page/status write interval as 8192 bus
+    // cycles (~244 us). A stalled write stays busy beyond that minimum.
     localparam logic [13:0] WRITE_TICKS = 14'd8192;
     logic [13:0] write_left;
-    wire wip = erasing || write_left != 0;
+    logic flushing, byte_ready;
+    logic [7:0] first, bytes_left, buffered;
+    wire wip = erasing || flushing || write_left != 0;
     wire flash = save_kind >= 3;
     wire tiny = save_kind == 1;
     always_comb begin
@@ -52,17 +52,32 @@ module nds_card_backup (
     wire erase_command = flash && (opcode == 8'hdb || opcode == 8'hd8 || opcode == 8'h20);
     wire program_read = flash && opcode == 2 && !programmed;
     assign busy = ticks != 0;
-    // Include the deselection pending after the final address byte. STOP
-    // samples this before reset clears the erase cursor and backend valid.
+    // Include pending deselection after the last non-held byte. STOP
+    // samples this before reset clears the cursor and backend valid.
+    // An open page has issued no stores and is safe to abandon.
     wire deselect = !busy && (release_cs || !enabled);
     // A data write can start the next command on the B9 deselect edge.
     wire enter_sleep = deselect && phase == COMMIT && opcode == 8'hb9;
-    assign save_erasing = erasing || (deselect && phase == COMMIT && erase_command && wel && !blocked);
+    wire page_write = phase == TRANSFER && writing && has_payload;
+    assign save_incomplete = erasing || flushing || (deselect && wel && !blocked &&
+                              ((phase == COMMIT && erase_command) || page_write));
     assign save_addr = address & mask;
-    assign save_write = erasing || (writing && wel && !blocked && !program_read);
-    assign save_valid = !reset && (erasing || (ticks == 1 && phase == TRANSFER &&
-                                      (!writing || (wel && !blocked))));
-    assign save_wdata = erasing ? 8'hff : data;
+    assign save_write = erasing || (flushing && byte_ready);
+    assign save_valid = !reset && (save_write || (ticks == 1 && phase == TRANSFER &&
+                                      (!writing || (wel && !blocked && program_read))));
+    assign save_wdata = erasing ? 8'hff : buffered;
+
+    // One contiguous run in a circular page. Later data replaces earlier
+    // data on wrap. NOR masks each byte against the unchanged backing
+    // store, so a discarded byte cannot clear bits in its replacement.
+    wire [7:0] next_byte = (address[7:0] & ~page) | ((address[7:0] + 1'b1) & page);
+    (* ramstyle = "MLAB, no_rw_check" *) logic [7:0] buffer [0:255];
+    always_ff @(posedge clk) begin
+        if (!reset && ce && ticks == 1 && phase == TRANSFER &&
+            writing && wel && !blocked && !program_read)
+            buffer[address[7:0]] <= data;
+        buffered <= buffer[address[7:0]];
+    end
 
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -78,6 +93,10 @@ module nds_card_backup (
             rx <= 0;
             programmed <= 0;
             erasing <= 0;
+            flushing <= 0;
+            byte_ready <= 0;
+            first <= 0;
+            bytes_left <= 0;
             asleep <= 0;
             sleep_reject <= 0;
             erase_left <= 0;
@@ -90,6 +109,17 @@ module nds_card_backup (
             if (write_left != 0) begin
                 write_left <= write_left - 1'b1;
                 if (write_left == 1) asleep <= 0;
+            end
+            // Prefetch each buffered byte, then hold the store until
+            // accepted. Status polling cannot advance or replace this data.
+            if (flushing) begin
+                if (!byte_ready) byte_ready <= 1;
+                else if (save_ready) begin
+                    byte_ready <= 0;
+                    bytes_left <= bytes_left - 1'b1;
+                    address[7:0] <= next_byte;
+                    if (bytes_left == 0) flushing <= 0;
+                end
             end
             // Erase advances independently of the serial status poll.
             if (erasing && save_ready) begin
@@ -123,9 +153,13 @@ module nds_card_backup (
                                 end
                             end
                         endcase
-                    end else if (phase == TRANSFER && writing && has_payload && wel) begin
+                    end else if (page_write && wel) begin
                         wel <= 0;
-                        if (!blocked) write_left <= WRITE_TICKS;
+                        if (!blocked) begin
+                            write_left <= WRITE_TICKS;
+                            address[7:0] <= first;
+                            flushing <= 1;
+                        end
                     end
                     phase <= COMMAND;
                     release_cs <= 0;
@@ -140,7 +174,7 @@ module nds_card_backup (
                     sleep_reject <= (asleep || enter_sleep) && tx != 8'hab;
                 end
             end else if (ticks > 1) ticks <= ticks - 1'b1;
-            else if (erasing || !save_valid || save_ready) begin
+            else if (erasing || flushing || !save_valid || save_ready) begin
                 ticks <= 0;
                 release_cs <= !hold || !enabled;
                 rx <= 8'hff;
@@ -193,6 +227,8 @@ module nds_card_backup (
                             phase <= COMMIT;
                         end else begin
                             address[7:0] <= data;
+                            first <= data;
+                            bytes_left <= 0;
                             phase <= flash && opcode == 11 ? DUMMY : TRANSFER;
                         end
                     end
@@ -205,8 +241,10 @@ module nds_card_backup (
                             ticks <= 1;
                             release_cs <= 0;
                         end else begin
+                            // Count minus one saturates at the page mask.
+                            if (has_payload && bytes_left != page) bytes_left <= bytes_left + 1'b1;
                             has_payload <= 1;
-                            address[7:0] <= (address[7:0] & ~page) | ((address[7:0] + 1'b1) & page);
+                            address[7:0] <= next_byte;
                         end
                     end else begin
                         rx <= save_rdata;

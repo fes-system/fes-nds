@@ -37,7 +37,7 @@ module nds_loader (
 );
     localparam logic [2:0] IDLE=0, READ_ADDR=1, READ_DATA=2, WRITE=3, WRITE_RESP=4;
     logic [2:0] state;
-    logic loading, firmware_present, guest_drained, guest_fault, save_erasing;
+    logic loading, firmware_present, guest_drained, guest_fault, save_incomplete;
     logic [2:0] save_kind;
     logic [29:0] rom_bytes, progress;
     logic [3:0] covered;
@@ -76,7 +76,7 @@ module nds_loader (
         .rom_bytes, .save_kind, .firmware_present, .rtc_bcd,
         .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
         .sample_valid, .left, .right, .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,
-        .fault, .unmapped, .pc(guest_pc), .guest_ce, .drained(guest_drained), .memory_fault(guest_fault), .save_erasing,
+        .fault, .unmapped, .pc(guest_pc), .guest_ce, .drained(guest_drained), .memory_fault(guest_fault), .save_incomplete,
         .axi_araddr(g_araddr), .axi_awaddr(g_awaddr), .axi_arlen(g_arlen), .axi_awlen(g_awlen),
         .axi_arvalid(g_arvalid), .axi_awvalid(g_awvalid), .axi_wvalid(g_wvalid), .axi_wlast(g_wlast),
         .axi_arready(axi_arready && !active), .axi_awready(axi_awready && !active),
@@ -253,10 +253,9 @@ module nds_loader (
         end else begin
             if (stop || guest_fault || !memory_ready) running <= 0;
             if (launch) running <= 1;
-            // A flash erase is a sequence of byte stores. AXI drain alone
-            // cannot prove the whole sector reached the save window. Loss
-            // of calibration must not erase a fault while STOP drains.
-            if (guest_fault || response_fault || (stop && running && save_erasing) ||
+            // AXI drain covers the issued beat, not the rest of a pending
+            // page write or erase. Preserve faults through calibration loss.
+            if (guest_fault || response_fault || (stop && running && save_incomplete) ||
                 (!memory_ready && (running || !guest_drained || active))) memory_fault <= 1;
         end
         if (hold || begin_load || config_write || stop || guest_fault || launch ||

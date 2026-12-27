@@ -4,6 +4,7 @@
 #include "Vnds_loader.h"
 #include "image.h"
 #include <array>
+#include <initializer_list>
 #include <iostream>
 #include <memory>
 #include <random>
@@ -310,28 +311,68 @@ struct Test {
         check(d.running && !d.loaded,"launch rejected");
     }
 
-    void flash_stop(bool interrupt, bool lose_calibration=false) {
-        // A tiny ARM9 guest writes WREN, then page erase at address zero.
-        // Poll AUXSPIBUSY between transfers. ARM7 stays in a self-branch.
+    void spi_guest(unsigned kind, unsigned op, std::initializer_list<uint32_t> payload) {
+        // ARM9 streams AUXSPI words until the zero terminator, then spins
+        // at 027ff928. ARM7 stays in a self-branch.
         constexpr uint32_t program[] = {
-            0xe3a00301, 0xe28f101c, // mov r0,#0x04000000; adr r1,commands
-            0xe4912004, 0xe3520000, 0x0afffffe, // next: ldr r2,[r1],#4; cmp r2,#0; beq .
+            0xe3a00301, 0xe28f1020, // mov r0,#0x04000000; adr r1,commands
+            0xe4912004, 0xe3520000, 0x0a000004, // next: ldr r2,[r1],#4; cmp r2,#0; beq done
             0xe58021a0,             // str r2,[r0,#0x1a0]
             0xe59021a0, 0xe3120080, // wait: ldr r2,[r0,#0x1a0]; tst r2,#128
             0x1afffffc, 0xeafffff7, // bne wait; b next
-            0x0006a000, 0x00dba040, 0x0000a040, 0x0000a040, 0x0000a000, 0
+            0xeafffffe              // done: b .
         };
         write(12,512);
-        write(16,3);
+        write(16,kind);
         write(8,load);
         for (unsigned i=0; i<512; i+=4) write(card+i,0);
-        for (unsigned i=0; i<256; i+=4) write(save+i,0);
+        for (unsigned i=0; i<256; i+=4) write(save+i,op==0xdb ? 0 : ~0u);
         unsigned at=mem+0x3ff900;
-        for (auto op : program) { write(at,op); at+=4; }
+        auto emit=[&](uint32_t word) { write(at,word); at+=4; };
+        for (auto word : program) emit(word);
+        emit(0x6a000); // WREN followed by the command and address zero
+        emit((op<<16)|0xa040);
+        if (kind>=3) emit(0xa040);
+        emit(0xa040);
+        emit(payload.size() ? 0xa040 : 0xa000);
+        for (auto word : payload) emit(word);
+        emit(0);
         write(mem+0x3ffa00,0xeafffffe);
         write(mem+0x3ffe24,0x027ff900);
         write(mem+0x3ffe34,0x027ffa00);
         write(8,run);
+    }
+
+    void page_stop(unsigned kind) {
+        for (bool held : {true,false}) {
+            // Held CS leaves two payload bytes in the open page. The next
+            // launch releases just one byte and must not flush the old tail.
+            if (held) spi_guest(kind,2,{0x11a040,0x22a040});
+            else spi_guest(kind,2,{0x33a000});
+            auto before=writes;
+            for (int n=0; n<30000 && uint32_t(d.pc)!=0x027ff928; ++n) step(rng()&all);
+            check(uint32_t(d.pc)==0x027ff928,"SPI guest timed out");
+            for (int n=0; n<60; ++n) step(); // still well inside the WIP timer
+            write(8,stop);
+            check(d.drained && !d.memory_fault && writes==before+!held,"premature or missing page write");
+            check(read(save)==(held ? ~0u : 0xffffff33u),"uncommitted page data leaked into save");
+        }
+
+        // Interrupt a released page after AW of the second store.
+        spi_guest(kind,2,{0x11a040,0x22a040,0x33a000});
+        auto before=writes;
+        for (int n=0; n<30000 && writes==before; ++n) step();
+        for (int n=0; n<100 && !aw; ++n) step(AR|R|AW);
+        check(aw && !w && addr==0x800000 && writes==before+1,"missing interrupted page store");
+        request(8,true,stop);
+        check(!step(0) && !step(W) && !d.drained,"early page STOP");
+        finish(true);
+        check(d.memory_fault && d.drained && (read(4)&4),"incomplete page not reported");
+        check(read(save)==0xffff2211,"interrupted page failed to drain exactly one byte");
+    }
+
+    void flash_stop(bool interrupt, bool lose_calibration=false) {
+        spi_guest(3,0xdb,{});
         unsigned target=writes+(interrupt ? 64 : 256);
         for (int n=0; n<30000 && writes<target; ++n) step(rng()&all);
         check(writes==target,"flash guest timeout");
@@ -492,6 +533,8 @@ int main(int argc, char** argv) try {
     auto test=std::make_unique<Test>();
     test->edges();
     test->tails();
+    test->page_stop(0);
+    test->page_stop(3);
     test->flash_stop(true,true);
     test->flash_stop(true);
     test->flash_stop(false);

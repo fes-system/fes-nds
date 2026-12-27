@@ -19,7 +19,7 @@ module nds_system (
     output logic [14:0] top_rgb, bottom_rgb,
     output logic [1:0] fault, unmapped,
     output logic [1:0][31:0] pc,
-    output logic guest_ce, drained, memory_fault, save_erasing,
+    output logic guest_ce, drained, memory_fault, save_incomplete,
 
     output logic [29:0] axi_araddr, axi_awaddr,
     output logic [7:0] axi_arlen, axi_awlen,
@@ -51,7 +51,7 @@ module nds_system (
     nds_machine machine (
         .clk, .reset(!running), .ce(guest_ce), .entry, .sleeping(unused_sleeping),
         .rom_valid, .rom_addr, .rom_ready, .rom_rdata,
-        .save_valid, .save_write, .save_erasing, .save_kind, .save_addr, .save_wdata, .save_ready, .save_rdata,
+        .save_valid, .save_write, .save_incomplete, .save_kind, .save_addr, .save_wdata, .save_ready, .save_rdata,
         .firmware_present, .firmware_addr, .firmware_data, .rtc_bcd,
         .bus_ce, .mem_valid, .mem_ready, .mem_addr, .mem_wstrb, .mem_wdata, .mem_rdata,
         .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,

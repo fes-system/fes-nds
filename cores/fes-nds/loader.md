@@ -116,11 +116,15 @@ response requires a new LOAD. Memory faults remain visible until LOAD
 or reset. If a malformed read lacks its final beat, the controller must
 supply that beat or both endpoints must reset.
 
-A failed response during STOP, an unfinished flash erase or loss of
-calibration during execution or outstanding traffic sets the sticky memory
-fault. STOP returns a host error if the fault is set or memory is unavailable.
+STOP discards any page still held under chip select. After deselection,
+a page write or erase is incomplete until the last byte is acknowledged.
+STOP during that interval sets the sticky memory fault. A remaining write
+timer alone is safe. A failed response during STOP or loss of calibration
+during execution or outstanding traffic also sets the fault.
+
+STOP returns a host error if the fault is set or memory is unavailable.
 Restoring calibration leaves the fault set. Discard that session's save
-export. A prefix of the erase may have reached RAM. Retain the last
+export. A prefix of the operation may have reached RAM. Retain the last
 successful host save and stage it again with the next LOAD.
 
 ## Standalone check
@@ -132,8 +136,9 @@ and AXI strobes for each final word length, early launch rejection,
 canceled reads, split writes, response errors and
 reset during the first guest instruction fetch. It interrupts later
 instruction reads with calibration loss, a joint AXI reset and a response
-error, checking both CPU addresses through reset. It exercises completed and
-interrupted flash erases, calibration loss during a split erase write and
+error, checking both CPU addresses through reset. An ARM9 guest tests STOP
+with a held, completed or interrupted page on EEPROM and flash. The bench
+also checks flash erases, calibration loss during a split erase write and
 failed writes during STOP. It stops during a guest
 store, relaunches the [Probe](diagnostic/probe.md) after upload and
 reads both success words through the host port. Its sparse AXI model

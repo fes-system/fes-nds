@@ -12,7 +12,7 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
     output logic [31:0] rom_addr,
     input  logic rom_ready,
     input  logic [31:0] rom_rdata,
-    output logic save_valid, save_write, save_erasing,
+    output logic save_valid, save_write, save_incomplete,
     input logic [2:0] save_kind,
     output logic [19:0] save_addr,
     output logic [7:0] save_wdata,
@@ -75,8 +75,8 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
 
     logic [15:0] aux;
     logic [31:0] control, command_lo, command_hi;
-    // The erase-status output is sampled even while STOP inhibits the
-    // bus. An unaccepted AUX write cannot deselect the flash chip.
+    // STOP samples save_incomplete even while inhibiting the bus.
+    // An unaccepted AUX write cannot deselect the backup chip.
     wire [15:0] aux_next = ce && wr && a == AUX ?
         ((aux & ~mask[15:0]) | (data[15:0] & mask[15:0])) & 16'he043 : aux;
     wire [31:0] next_control = ((control & ~mask) | (data & mask)) & 32'h7f7f7fff
@@ -88,7 +88,7 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
         .hold_cs(aux_next[6]), .rate(aux_next[1:0]),
         .start(wr && a == AUX && be[2]), .tx(data[23:16]),
         .busy(spi_busy), .rx(spi_data),
-        .save_kind, .save_valid, .save_write, .save_erasing, .save_addr, .save_wdata, .save_ready, .save_rdata
+        .save_kind, .save_valid, .save_write, .save_incomplete, .save_addr, .save_wdata, .save_ready, .save_rdata
     );
 
     logic active, drq, slow;

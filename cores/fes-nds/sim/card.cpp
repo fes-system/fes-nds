@@ -72,7 +72,7 @@ struct Bench {
         if (pause) {
             auto a = d.save_addr;
             for (int i=0; i<5; ++i) {
-                check(d.save_valid && d.save_addr == a && d.save_wdata == tx,"EEPROM hold");
+                check(d.save_valid && !d.save_write && d.save_addr == a,"backup read hold");
                 check(step(AUX)&128,"missing SPI wait");
             }
             d.save_ready = 1;
@@ -80,7 +80,7 @@ struct Bench {
             check(d.save_valid,"EEPROM accepted without CE");
         }
         check(step(AUX)&128,"last SPI tick");
-        // NOR programming may need a second storage beat.
+        // NOR programming latches a masked byte after the storage read.
         if (d.save_kind >= 3 && (step(AUX,0,0,false)&128)) step(AUX);
         uint32_t result = step(AUX);
         check(!(result&128),"SPI did not complete");
@@ -288,11 +288,13 @@ static void eeprom(Bench &b) {
     b.spi(5,true);
     check(b.spi(0,false) == 2,"WEL");
     start(2,0xab7f);
-    b.spi(0x56,true,true);
+    b.spi(0x56,true);
+    check(!b.writes && !b.d.save_incomplete,"EEPROM changed with CS held");
     b.spi(0x78,false);
+    check(!b.writes && b.d.save_incomplete,"pending EEPROM write");
+    b.finish();
     check(b.writes == 2 && b.save[0xab7f] == 0x56 && b.save[0xab00] == 0x78,
           "128-byte page wrap");
-    b.finish();
     check(b.status() == 0,"WEL after write");
     start(3,0xab7f);
     check(b.spi(0,true,true) == 0x56 && b.spi(0,false) == 0xff,"sequential read");
@@ -304,7 +306,7 @@ static void eeprom(Bench &b) {
     check(b.status() == 10,"WEL with protection");
     start(2,0xab7f);
     b.spi(0x91,false);
-    check(b.writes == 2 && b.events == 0,"protection or SPI IRQ");
+    check(b.writes == 2 && !b.d.save_incomplete && b.events == 0,"protection or SPI IRQ");
     check(b.status() == 8,"protected write left WIP or WEL set");
 }
 
@@ -334,9 +336,10 @@ static void eeprom_pages(Bench& b) {
         b.spi(base,true);
         bool held = page == 1;
         for (unsigned n=0; n<128; ++n)
-            b.spi(n+page,held || n!=127,n==127);
+            b.spi(n+page,held || n!=127);
         if (held) {
             for (int i=0; i<9000; ++i) b.step();
+            check(!b.d.save_incomplete && b.writes==page*128,"held page drained early");
             b.step(AUX,0,3);
         }
         for (int i=0; i<9000; ++i) b.step(0,0,0,false);
@@ -347,6 +350,47 @@ static void eeprom_pages(Bench& b) {
         b.spi(base,true);
         for (unsigned n=0; n<128; ++n)
             check(b.spi(0,n!=127) == n+page,"page readback");
+    }
+}
+
+static void page_latch(Bench& b) {
+    constexpr unsigned size[] = {128,16,32,256,256,256};
+    for (unsigned kind=0; kind<6; ++kind) for (unsigned op : {2,10}) {
+        if (op==10 && kind<3) continue;
+        b.reset();
+        b.d.save_kind=kind;
+        unsigned n=size[kind];
+        auto start=[&](unsigned command) {
+            b.spi(command,true);
+            if (kind>=3) b.spi(0,true);
+            if (kind!=1) b.spi(0,true);
+            b.spi(n-1,true);
+        };
+        b.spi(6,false);
+        start(op);
+        b.spi(0,true);
+        b.step(AUX,0,3,false); // unaccepted disable on the STOP edge
+        check(!b.writes && !b.d.save_incomplete,"open page changed backing store");
+        b.d.reset=1;
+        b.step(0,0,0,false); // preserve the external save across guest reset
+        b.d.reset=0;
+        start(3);
+        check(b.spi(0,false)==255,"abandoned page survived reset");
+
+        // One byte more than fits. Discard the first zero even for NOR
+        // program, which masks only the final value against stored data.
+        for (unsigned i=0; i<n; ++i) b.save[i]=0xf7;
+        b.spi(6,false);
+        start(op);
+        b.spi(0,true);
+        for (unsigned i=1; i<n; ++i) b.spi(37*i,true);
+        b.spi(0xf0,false);
+        b.finish(kind==1 ? 0xf0 : 0);
+        check(!b.d.save_incomplete && b.save[n-1]==0xf0 && b.save[n]==255 && b.writes==n,
+              "last page latch did not replace the first byte");
+        unsigned mask=kind>=3 && op==2 ? 0xf7 : 0xff;
+        for (unsigned i=1; i<n; ++i)
+            check(b.save[i-1]==((37*i)&mask),"wrapped page data");
     }
 }
 
@@ -361,27 +405,32 @@ static void stalled_finish(Bench& b) {
         b.spi(0x12,true);
         b.spi(0x34,true);
         b.step(AUX,0xa50000,4);
-        for (int i=0; i<63; ++i) b.step();
+        b.advance(63);
+        b.d.save_ready = 0;
+        b.step(AUX,0,3); // disconnect on the last serial tick
         if (kind) {
-            check(b.d.save_valid && !b.d.save_write,"NOR read before program");
+            check(b.d.save_valid && !b.d.save_write && (b.step(AUX)&128),"stalled NOR read");
+            b.d.save_ready = 1;
+            b.step();
             b.step();
         }
-        b.d.save_ready = 0;
-        b.step(AUX,0,3); // disconnect while the last storage beat is stalled
+        check(b.d.save_incomplete && !b.writes,"missed pending page on STOP");
+        b.stall_save = true;
+        check(b.status()==1,"stalled page status");
         uint8_t expected = kind ? 0x05 : 0xa5;
         for (int i=0; i<9000; ++i) {
             check(b.d.save_valid && b.d.save_write && b.d.save_addr == 0x1234 &&
                   b.d.save_wdata == expected,"stalled final write changed");
-            check(b.step(AUX)&128,"SPI released before final write");
+            check(!(b.step(AUX)&128),"page flush blocked SPI");
         }
+        check(b.status()==1 && b.d.save_incomplete,"WIP lost while stalled past timer");
+        b.stall_save = false;
         b.d.save_ready = 1;
         b.step(0,0,0,false);
         check(b.writes == 0 && b.d.save_valid,"stalled write accepted without CE");
         b.step();
-        check(!(b.step(AUX)&128) && b.writes == 1 && b.save[0x1234] == expected,
+        check(!b.d.save_incomplete && b.status()==0 && b.writes==1 && b.save[0x1234]==expected,
               "final byte completion after disconnect");
-        b.finish();
-        check(b.writes == 1,"duplicate final write");
     }
 }
 
@@ -494,8 +543,8 @@ static void backup_types(Bench& b) {
     b.spi(0x0f,true);
     b.spi(0x99,true);
     b.spi(0x55,false);
-    check(b.save[0x10f] == 0x99 && b.save[0x100] == 0x55, "small EEPROM page wrap");
     b.finish(0xf0);
+    check(b.save[0x10f] == 0x99 && b.save[0x100] == 0x55, "small EEPROM page wrap");
     b.spi(11,true);
     b.spi(0x0f,true);
     check(b.spi(0,false) == 0x99, "small EEPROM upper half");
@@ -509,8 +558,8 @@ static void backup_types(Bench& b) {
     b.spi(0xff,true);
     b.spi(0x42,true);
     b.spi(0x56,false);
-    check(b.save[8191] == 0x42 && b.save[8160] == 0x56, "8 KiB page wrap");
     b.finish();
+    check(b.save[8191] == 0x42 && b.save[8160] == 0x56, "8 KiB page wrap");
     for (unsigned kind : {3,4,5}) {
         b.reset();
         b.d.save_kind = kind;
@@ -525,40 +574,40 @@ static void backup_types(Bench& b) {
         at(10,true);
         b.spi(0xf0,true);
         b.spi(0x50,false);
-        check(b.save[top] == 0xf0 && b.save[top-255] == 0x50, "flash write and page wrap");
         b.finish();
+        check(b.save[top] == 0xf0 && b.save[top-255] == 0x50, "flash write and page wrap");
         b.spi(6,false);
         at(2,true);
         b.spi(0x5a,false);
-        check(b.save[top] == 0x50, "NOR program only clears bits");
         b.finish();
+        check(b.save[top] == 0x50, "NOR program only clears bits");
         at(11,true);
         b.spi(0,true);
         check(b.spi(0,false) == 0x50, "fast read");
         b.spi(6,false);
         at(0xdb,true);
         for (int i=0; i<300; ++i) b.step();
-        check(b.writes == 3 && !b.d.save_valid && !b.d.save_erasing,"page erase before deselection");
+        check(b.writes == 3 && !b.d.save_valid && !b.d.save_incomplete,"page erase before deselection");
         b.step(AUX,0,3,false);
-        check(!b.d.save_erasing,"unaccepted SPI disable started an erase");
+        check(!b.d.save_incomplete,"unaccepted SPI disable started an erase");
         b.step(AUX,0,3);
         b.stall_save = true;
         check(b.status() == 1 && b.status() == 1,"WIP lost during stalled erase");
-        check(b.d.save_valid && b.d.save_erasing && b.d.save_addr == top-255 && b.writes == 3,
+        check(b.d.save_valid && b.d.save_incomplete && b.d.save_addr == top-255 && b.writes == 3,
               "stalled erase advanced");
         b.stall_save = false;
         b.spi(5,true);
         check(b.spi(0,false) == 1, "WIP during page erase");
         for (int i=0; i<256; ++i) b.step();
         check(b.save[top] == 255 && b.save[top-255] == 255, "flash erase");
-        check(b.status() == 0 && b.writes == 259 && !b.d.save_erasing,"erase completion");
+        check(b.status() == 0 && b.writes == 259 && !b.d.save_incomplete,"erase completion");
         b.spi(6,false);
         b.spi(1,true);
         b.spi(4,false);
         b.finish(4);
         b.spi(6,false);
         at(0xdb,false);
-        check(b.status() == 4 && b.writes == 259 && !b.d.save_erasing,"protected flash erase");
+        check(b.status() == 4 && b.writes == 259 && !b.d.save_incomplete,"protected flash erase");
     }
 }
 
@@ -759,6 +808,7 @@ int main() {
     plain_blocks(bench);
     eeprom(bench);
     eeprom_pages(bench);
+    page_latch(bench);
     stalled_finish(bench);
     flash_identity(bench);
     flash_reads(bench);
@@ -768,5 +818,5 @@ int main() {
     alarms(bench);
     clock_output(bench);
     system_sleep(bench);
-    std::puts("nds_card PASS: EXMEM, ROM stalls, DRQ, IRQ, EEPROM, flash reads and ID, sleep, WIP and CS, RTC calendar, alarms and IRQ");
+    std::puts("nds_card PASS: EXMEM, ROM stalls, DRQ, IRQ, page latches, EEPROM, flash reads and ID, sleep, WIP and CS, RTC calendar, alarms and IRQ");
 }

@@ -376,7 +376,7 @@ int main(int argc, char** argv) try {
     // An optional snapshot or screen capture may point to a full or
     // unavailable volume. Persist guest progress before either export.
     if (!backup.empty() && !m.first_fault) {
-        check(!m.dut.save_erasing, "incomplete flash erase, previous save left intact");
+        check(!m.dut.save_incomplete, "incomplete backup write or erase, previous save left intact");
         if (m.dirty) commit_save(backup, m.save);
     }
     if (!snapshot.empty() && !m.first_fault) checkpoint::write(snapshot, m, *identity);
