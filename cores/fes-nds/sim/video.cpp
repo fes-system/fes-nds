@@ -928,6 +928,35 @@ static void effects(Video& v) {
         while (v.clock<192*2130) v.step();
     };
 
+    // Leave opaque geometry and an opaque rear in the first two slots.
+    scene();
+    v.write(io+0x350,0x1f0000|green);
+    rect(0x091f0000,red,8,24,0,6,0x4000);
+    draw(1);
+    v.frame("before GX reset",[](unsigned x,unsigned) {
+        return x>=8 && x<24 ? red : green;
+    },2);
+
+    // Restart at line zero without the two prefill lines in frame().
+    // Ignore the columns being configured. The new rear starts on row 2.
+    scene();
+    v.write(io+0x350,0x1f0000|red|green);
+    v.write(io+0x330,red<<16,12);
+    v.write(io+0x60,0x20);
+    unsigned count=0;
+    while (v.clock<4*2130) {
+        if (v.clock%43==5) { v.step(false); v.step(false); }
+        v.step();
+        if (!v.dut.pixel_valid || v.dut.pixel_x<8) continue;
+        unsigned want = v.dut.pixel_y<2 ? blue : red|green;
+        if (v.dut.top_rgb!=want)
+            throw std::runtime_error("GX reset ("+std::to_string(v.dut.pixel_x)+","+
+                std::to_string(v.dut.pixel_y)+") got "+std::to_string(v.dut.top_rgb)+
+                " expected "+std::to_string(want));
+        ++count;
+    }
+    check(count==4*(256-8),"GX reset pixel count");
+
     // Vertex red interpolates from 0 to 31, one toon index per column.
     // Re-render this list with the texture enabled, then add highlights.
     scene();

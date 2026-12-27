@@ -239,7 +239,10 @@ and checks the colors on both sides of the change.
 draws opaque groups first and supports automatic or manual translucent
 ordering. The rasterizer applies depth and polygon-ID tests, translucent
 blending, wireframe and shadow masks. Four rolling rows supply neighbors
-for [edge marking and fog](rtl/nds_video_fx.sv). On the first free edge
+for [edge marking and fog](rtl/nds_video_fx.sv). Reset invalidates all four
+slots. On the first frame GX is transparent on lines 0 and 1 because
+rendering starts with line 2. Unbuilt neighbors use the current rear-plane
+ID and depth for edge comparisons. On the first free edge
 after a center read, the depth selects both fog densities and the
 interpolation fraction. A pause holds these values while the row port
 reads the right neighbor. Edge marking and fog blending still finish on

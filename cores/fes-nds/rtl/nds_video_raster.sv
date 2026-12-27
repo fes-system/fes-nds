@@ -317,6 +317,15 @@ module nds_video_raster (
         assign write_data[n+:5] = mix_q ? amount[10:6] : source_q[n+:5];
         wire unused = &{1'b0,amount[5:0]};
     end
+    // LCD reset starts on line zero, so rows zero and one have not
+    // been built yet. Until a row is ready, show transparent GX and
+    // use rear-plane ID and Z when it serves as an edge neighbor.
+    logic [3:0] ready_rows;
+    always_ff @(posedge clk) begin
+        if (reset) ready_rows <= 0;
+        else if (ce && line_cycle == 2124 && target < 192)
+            ready_rows[build] <= 1;
+    end
     logic [3:0][20:0] left;
     for (genvar n=0; n<4; n++) begin : g_line
         wire render = build == n && line_cycle < 2124;
@@ -329,7 +338,8 @@ module nds_video_raster (
             .write_x, .data(write_data)
         );
         always_ff @(posedge clk) begin
-            if (enabled_q) samples[n] <= taps[n];
+            if (enabled_q) samples[n] <= ready_rows[n] ? taps[n] :
+                {8'd0,rear[41:36],1'b0,rear[34:20],20'd0};
             if (ce) left[n] <= metadata(taps[n]);
         end
     end
