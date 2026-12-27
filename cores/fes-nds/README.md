@@ -334,7 +334,13 @@ at 0x7fff. In Z mode and for flat W, those same registers delay the linear
 depth. The first stage uses the free edge after
 an enabled cycle. The remaining stages advance on enabled cycles.
 
-The prototype holds 256 triangles per list and has a bounded scanline budget.
+Each of the two lists holds 512 triangles. A clipped fan still takes one
+entry per triangle. The sorter compares even and odd groups in parallel.
+Sorting 512 separate polygons takes 132,608 enables, within the 146,970
+enables between the start of VBlank and building the first row. The
+[order bench](sim/video_fx_order.cpp) compares 274 lists with a stable
+software sort, including ties, odd counts, stalls and writes to the
+other list during sorting. The scanline budget still limits overdraw.
 For projected triangles with a doubled area of at least 256, setup scales
 the reciprocal numerator by 256. The list stores the scale bit alongside
 the 25-bit reciprocal. The rasterizer shifts the product by eight more
@@ -348,14 +354,17 @@ The [rasterizer](rtl/nds_video_raster.sv) evaluates the three edge functions
 at the center of each sample. It advances eight columns when an increasing
 edge is still negative eight columns ahead. It ends the span when a failed
 edge cannot recover. All three interpolation weights use the same new X.
-The last allowed sample enters the pipeline on line cycle 2104. Its row
+The next sorted index is ready during setup. Skipping a triangle that
+misses the current row costs one enable. Drawing a triangle holds its
+attributes through the pixel pipeline drain. The last allowed sample enters the pipeline on line cycle 2104. Its row
 write commits on the free edge following cycle 2121, before the row can
 return to scanout at 2124.
 
 The [video bench](sim/video.cpp) places 20 full-width wedges ahead of a
 final triangle. It checks every pixel on the first 24 rows, distinguishes
-an exact deadline from a miss by one column and verifies that triangle 257
-cannot corrupt the stored list. [Overload](diagnostic/overload9.S) exercises
+an exact deadline from a miss by one column and verifies that triangle 513
+cannot corrupt the stored list. It repeats the deadline test after 507
+misses and four full-width spans. Only the next 240 columns fit. [Overload](diagnostic/overload9.S) exercises
 both limits from ARM9. Run it with `--trace` to see which frame incurred the
 loss. Since rendering leads scanout by two lines, the first two deadlines
 of a new list fall in the preceding frame's vertical blank.

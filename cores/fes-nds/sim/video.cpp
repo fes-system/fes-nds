@@ -655,6 +655,39 @@ static void raster_budget(Video& v) {
         },1);
         v.expect(io+0x60,width==197 ? 0 : 0x1000);
     }
+
+    // With only row 0 visible, a run of 507 missed triangles must cost
+    // 507 enables. Four complete spans cost 1100 more. That leaves room
+    // for the next SETUP and precisely 240 columns before cycle 2105.
+    for (unsigned width : {240u,241u}) {
+        v.reset();
+        v.write(power,0x820f);
+        v.write(io,0x10108);
+        v.write(pal,blue);
+        v.write(io+0x354,0x7fff);
+        v.write(io+0x4a4,0x1f00c0);
+        v.write(io+0x500,0);
+        for (unsigned i=0; i<512; ++i) {
+            // The smaller Y maximum puts the missed triangles first.
+            v.write(io+0x580,i<507 ? 0x02070100 : 0xbf000000 | ((i==511 ? width-1 : 255)<<16));
+            v.write(io+0x480,i==511 ? green : red);
+            for (auto xy : {0x1000f000u,0x10001000u,0xf0000000u}) {
+                v.write(io+0x48c,xy);
+                v.write(io+0x48c,i==511 ? 0 : 0x800);
+            }
+        }
+        v.write(io+0x504,0);
+        for (int i=0; i<6000; ++i) v.step();
+        v.expect(io+0x604,0x06000200);
+        v.write(io+0x540,0);
+        while (v.clock%2130) v.step();
+        v.clock=191*2130;
+        while (v.clock<261*2130) v.step();
+        v.frame("full-list raster deadline",[](unsigned x,unsigned) {
+            return x<240 ? green : red;
+        },1);
+        v.expect(io+0x60,width==240 ? 0 : 0x1000);
+    }
 }
 
 static void depth_order(Video& v) {
@@ -1554,11 +1587,11 @@ static void effects(Video& v) {
     },26);
 
     // Fill every list entry in descending LCD row order. Allow a real
-    // VBlank to sort all 256 polygons, then verify every index by color.
+    // VBlank to sort all 512 polygons, then verify every index by color.
     scene();
     v.write(io+0x4a4,0x1f00c0);
-    for (unsigned i=0; i<256; i++) {
-        unsigned x=(i%2)*8, y=64+i/2;
+    for (unsigned i=0; i<512; i++) {
+        unsigned x=(i%4)*8, y=64+i/4;
         v.write(io+0x580,(y<<24)|((x+7)<<16)|(y<<8)|x);
         v.write(io+0x500,0);
         v.write(io+0x480,0x400|i);
@@ -1567,8 +1600,8 @@ static void effects(Video& v) {
     }
     for (unsigned i=0; i<6000; i++) v.step();
     v.expect(io+0x600,0x06000000);
-    v.expect(io+0x604,0x03000100);
-    // Rejection of the 257th visible triangle must not overwrite
+    v.expect(io+0x604,0x06000200);
+    // Rejection of the 513th visible triangle must not overwrite
     // the front of the list or set the scanline deadline flag.
     v.expect(io+0x60,0);
     v.write(io+0x500,0);
@@ -1576,7 +1609,7 @@ static void effects(Video& v) {
     vertex(0,0,0x2000); vertex(0,24,0x2000); vertex(32,0,0x2000);
     v.write(io+0x504,0);
     for (unsigned i=0; i<500; ++i) v.step();
-    v.expect(io+0x604,0x03000100);
+    v.expect(io+0x604,0x06000200);
     v.expect(io+0x60,0x2000);
     v.write(io+0x60,0x2000,2);
     v.expect(io+0x60,0);
@@ -1585,8 +1618,8 @@ static void effects(Video& v) {
     v.clock=191*2130;
     while (v.clock<261*2130) v.step();
     v.frame("full triangle list",[](unsigned x,unsigned y) {
-        if (x>=16 || y>=128 || x%8>=4) return blue;
-        return 0x400u | (2*(127-y)+x/8);
+        if (x>=32 || y>=128 || x%8>=4) return blue;
+        return 0x400u | (4*(127-y)+x/8);
     },130);
 }
 

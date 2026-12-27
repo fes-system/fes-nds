@@ -30,7 +30,7 @@ SESSION := $(RTL) $(ARM) $(DISPLAY) $(HOST_PORT) ../../boards/de25nano/nds/nds_s
 LINT_CONFIG := $(shell $(VERILATOR) -Wno-PROCASSINIT --version >/dev/null 2>&1 && echo sim/verilator-5054.vlt)
 VFLAGS := -Wall $(LINT_CONFIG)
 COMMON := --cc --exe --build -j $(JOBS)
-BLOCKS := aux audio video video_matrix video_palette card wifi bus backing tcm
+BLOCKS := aux audio video video_matrix video_palette video_fx_order card wifi bus backing tcm
 IO := rtl/nds_io.sv rtl/nds_ipc.sv rtl/nds_lcd.sv $(wildcard rtl/nds_aux*.sv rtl/nds_video*.sv)
 SIM := build/machine/Vnds_machine
 SDL_FLAGS := $(shell sdl2-config --cflags 2>/dev/null)
@@ -122,6 +122,7 @@ $(eval $(call block,tcm))
 $(eval $(call block,video))
 $(eval $(call block,video_matrix))
 $(eval $(call block,video_palette))
+$(eval $(call block,video_fx_order))
 build/bus/Vnds_bus: $(filter-out rtl/nds_machine.sv rtl/nds_loader.sv rtl/nds_system.sv rtl/nds_backing.sv,$(RTL))
 $(eval $(call block,bus))
 $(eval $(call block,card,-GRTC_HZ=65536 -CFLAGS -DTEST_RTC_HZ=65536))
@@ -221,16 +222,16 @@ RAM_CHECK = select -assert-count $(2) $(1)/t:$$mem_v2 $(1)/a:ramstyle=$(3)*no_rw
 # rows share one module and the 36 VRAM lanes share eight parameter sets.
 MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
 	$(call RAM_CHECK,nds_backing,1,M20K,145,512) \
-	$(call RAM_CHECK,nds_video_gx,1,M20K,390,512) \
+	$(call RAM_CHECK,nds_video_gx,1,M20K,390,1024) \
 	$(call RAM_CHECK,nds_video_matrix,1,MLAB,64,512) \
-	$(call RAM_CHECK,nds_video_fx_order,1,MLAB,35,512) \
+	$(call RAM_CHECK,nds_video_fx_order,2,MLAB,37,512) \
+	$(call RAM_CHECK,nds_video_fx_order,1,MLAB,9,512) \
 	$(call RAM_CHECK,nds_video_palette,1,MLAB,32,256) \
 	select -assert-count 36 *nds_video_bank*/t:*nds_video_bank_ram*; \
 	select -assert-count 8 *nds_video_bank_ram*/t:$$mem_v2; \
 	select -assert-count 4 nds_video_raster/t:nds_video_raster_row; \
-	select -assert-count 2 nds_video_raster_row/t:$$mem_v2; \
-	$(call RAM_CHECK,nds_video_raster_row,1,M20K,40,256) \
-	$(call RAM_CHECK,nds_video_raster_row,1,MLAB,10,256) \
+	select -assert-count 1 nds_video_raster_row/t:$$mem_v2; \
+	$(call RAM_CHECK,nds_video_raster_row,1,MLAB,50,256) \
 	select -assert-none nds_video_texture/t:$$div nds_video_texture/t:$$mod nds_video_texture/t:$$mem_v2; \
 	select -assert-count 1 nds_video_palette/t:$$mem_v2; \
 	select -assert-count 2 *nds_video_engine*/t:nds_video_palette; \

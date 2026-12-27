@@ -389,11 +389,14 @@ With those nine arrays moved, placement at `90073465fd` used 44,081 ALMs
 and 345 M20Ks. That measurement predates the register port. Two engine
 palettes occupied eight blocks, four rolling raster rows used eight more,
 and sprite attributes occupied four. The revised engines share each
-palette read port across CPU and pixel reads, store the upper ten bits
-of each raster row in MLABs and request MLABs for the four sprite
-attribute arrays. The lower 40 bits of each raster row still use M20Ks.
-Retest placement and timing with the complete board before budgeting
-the remaining space for scanout and the host bridges.
+palette read port across CPU and pixel reads and request MLABs for the
+four sprite attribute arrays. Earlier fits split each raster row between
+a 40-bit M20K and ten bits of MLAB storage.
+
+With 512 triangles per list the rasterizer moves all four shallow
+rows into MLABs. This saves four blocks against the ten additional
+M20Ks expected for the deeper list. That leaves very little margin.
+Validate both memory placement and timing on a fresh board fit.
 
 The full board also needs the Bank B, scanout and host bridge memories.
 On the first board trial Quartus implemented the Wi-Fi banks and GX
@@ -404,11 +407,13 @@ polygon groups into registers instead. Keep these assignments explicit.
 | Storage | Depth × width | Instances | Requested memory |
 | --- | ---: | ---: | --- |
 | Backing cache | 512 × 145 | 1 | M20K |
-| GX triangle lists | 512 × 390 | 1 | M20K |
+| GX triangle lists | 1024 × 390 | 1 | M20K |
 | Wi-Fi RAM | 2048 × 16 | 2 | M20K |
 | GX command queue | 256 × 40 | 1 | MLAB |
 | Modelview stack | 512 × 64 | 1 | MLAB |
-| Polygon groups | 512 × 35 | 1 | MLAB |
+| Even and odd polygon groups | 512 × 37 | 2 | MLAB |
+| Sorted triangle indices | 512 × 9 | 1 | MLAB |
+| Raster rows | 256 × 50 | 4 | MLAB |
 | Palette | 256 × 32 | 2 | MLAB |
 
 The cache has no lookups during a response or the second write of a

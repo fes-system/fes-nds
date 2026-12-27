@@ -9,8 +9,9 @@ module nds_video_raster (
     input  logic [11:0] line_cycle,
     input  logic [2:0] phase,
     input  logic [8:0] read_x,
-    input  logic [8:0] list_length,
-    output logic [7:0] list_index,
+    input  logic [9:0] list_length,
+    output logic [8:0] list_index,
+    output logic list_read,
     input  logic [389:0] polygon,
     input  logic w_buffer,
     input  logic texturing, highlight,
@@ -139,12 +140,16 @@ module nds_video_raster (
     wire in_row = !x_min[8] && target >= y_min && (target < y_max || target == y_min);
     wire intersects = in_row && (mask || face_alpha > threshold);
     logic dot_q;
-    // Present the next sorted index one cycle before FETCH so the
-    // synchronous indirection RAM adds no bubbles between polygons.
-    logic [7:0] position;
-    wire advance = (state == SETUP && !intersects) || (state == DRAIN && drain == 0);
-    assign list_index = line_cycle <= 255 ? 8'd0 : position + {7'd0,advance};
-    wire last = {1'b0,position}+9'd1 == list_length;
+    // Look up the next sorted index in parallel with FETCH. A triangle
+    // missing this row can load its successor directly on SETUP, and
+    // look up the index after that. A hit holds all attributes until
+    // the last DRAIN cycle has retired.
+    logic [8:0] position;
+    wire skip = state == SETUP && !intersects;
+    assign list_read = state == FETCH || skip;
+    assign list_index = line_cycle <= 255 ? 9'd0 :
+                        skip ? position + 9'd2 : position + 9'd1;
+    wire last = {1'b0,position}+10'd1 == list_length;
     wire span_end = next_x >= {1'b0,x_max} || |past_edge;
     // The sample at 2104 can still reach the row at 2121, before the
     // read ports switch back to scanout at 2124. No further FETCH,
@@ -177,7 +182,7 @@ module nds_video_raster (
                         write_z <= polygon[174];
                     end else begin
                         position <= position + 1'b1;
-                        state <= last ? IDLE : FETCH;
+                        state <= last ? IDLE : SETUP;
                     end
                 end
                 DRAW: begin
