@@ -95,7 +95,7 @@ a byte-addressed reference.
 | [Timers and arithmetic](rtl/nds_aux.sv) | Four timers per CPU, prescalers, cascade, keypad IRQ, signed division and integer square root | Hardware timing comparisons, including reload races. |
 | [SPI](rtl/nds_aux_spi.sv) | Touch ADC, TSC2046 PENIRQ at SPI byte boundaries, signed microphone input, gain, power registers and reads from a supplied flash or built-in synthetic profile | Analog behaviour, variable pressure, firmware writes. |
 | [DMA](rtl/nds_dma.sv) | Four channels per CPU, priority, fill, halfword and word transfers, repeat, reload, immediate, blanking, visible line start, display FIFO, card, Wi-Fi IRQ and geometry triggers | Hardware burst scheduling. Geometry requests are checked between words. |
-| [Card](rtl/nds_card.sv) | Plain block reads, busy, DRQ, transfer IRQ, EXMEM controls, serial EEPROM and flash with busy polling, BCD calendar, alarms and periodic interrupts | Fixed ID, approximate command and erase timing, no protected card protocol, infrared or clock drift correction. |
+| [Card](rtl/nds_card.sv) | Plain block reads, busy, DRQ, transfer IRQ, EXMEM controls, serial EEPROM and flash with identification, sleep and busy polling, BCD calendar, alarms and periodic interrupts | Fixed card ID, approximate command and erase timing, no protected card protocol, infrared or clock drift correction. |
 | [Sound](rtl/nds_audio.sv) | Sixteen streaming PCM8/16, IMA ADPCM, square and noise voices, pan, looping, volume, bias, output routing and two 8/16-bit capture channels | Analog path and exact capture timing. Two buffered words per voice. Underflow holds the last sample. |
 | [Wi-Fi](rtl/nds_wifi.sv) | Local register access, BB/RF control, 8 KiB memory, power, clock and compare IRQ | Offline idle state only. No radio or host network. |
 
@@ -117,7 +117,9 @@ latches and frequency modes. The adjustment register retains its value.
 The model seeds a new calendar on each cold boot.
 
 The [save test](diagnostic/save.md) checks two 128-byte page writes, readback
-and a second boot on an unchanged file. The serial model streams writes to
+and a second boot on an unchanged file. The [flash guest](diagnostic/save.md#flash-detection-and-recovery)
+uses a 24-bit address and checks both matching and damaged records on later
+boots. The serial model streams writes to
 the backing store and uses 8,192 bus cycles for the page or status write
 busy interval. Erase waits for the last accepted byte.
 

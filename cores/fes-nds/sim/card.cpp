@@ -334,6 +334,75 @@ static void stalled_finish(Bench& b) {
     }
 }
 
+static void flash_identity(Bench& b) {
+    for (unsigned kind=0; kind<6; ++kind) {
+        b.reset();
+        b.d.save_kind = kind;
+        const bool flash = kind >= 3;
+        const uint8_t idle = kind == 1 ? 0xf0 : 0;
+        auto id = [&](bool visible) {
+            b.spi(0x9f,true);
+            check(b.spi(0,true) == (visible ? 0x20 : 255), "backup manufacturer");
+            check(b.spi(0,true) == (visible ? 0x40 : 255), "backup memory type");
+            check(b.spi(0,false) == (visible ? kind+15 : 255), "backup density");
+        };
+        id(flash);
+        b.spi(0x9f,true);
+        check(b.spi(0,false) == (flash ? 0x20 : 255), "short identification");
+        id(flash);
+        b.spi(0xb9,true);
+        b.spi(0,false);
+        b.advance(120);
+        check(b.status() == idle,"overlong sleep ignored");
+        b.spi(0xb9,false);
+        b.advance(120);
+        id(false);
+        check(b.status() == (flash ? 255 : idle),"sleep status");
+        if (!flash) continue;
+        b.spi(6,false); // WREN must not enable anything while asleep
+        b.spi(0xab,true);
+        b.spi(0,false);
+        b.advance(1200);
+        check(b.status() == 255,"overlong wake ignored");
+        b.spi(0xab,false);
+        for (int i=0; i<1200; ++i) b.step(0,0,0,false);
+        id(false);
+        check(b.status() == 255,"wake delay ignored");
+        b.advance(1200);
+        check(b.status() == 0 && b.writes == 0,"write enabled while asleep");
+        // spi() spends one enabled tick writing AUX before starting the byte.
+        b.spi(0xb9,false);
+        b.spi(0xab,false);
+        b.advance(1004);
+        check(b.status() == 255,"wake completed mid-command");
+        check(b.status() == 0,"still asleep after rejected status");
+        b.spi(0xb9,false);
+        b.spi(0xab,false);
+        b.advance(1005);
+        check(b.status() == 0,"first command after wake rejected");
+        // A new command can issue on the same tick as CS release.
+        b.step(AUX,0xb9a000,7);
+        b.advance(64);
+        b.step(AUX,0x05a040,7);
+        b.advance(64);
+        check(b.spi(0,false) == 255,"status accepted on sleep edge");
+        b.spi(0xab,false);
+        b.advance(1006);
+        id(true);
+        b.spi(6,false);
+        b.spi(1,true);
+        b.spi(0,false);
+        id(false); // program busy
+        b.spi(0xb9,false);
+        b.advance(8192);
+        id(true);
+        b.spi(0xb9,false);
+        b.reset();
+        b.d.save_kind = kind;
+        id(true);
+    }
+}
+
 static void backup_types(Bench& b) {
     b.reset();
     b.d.save_kind = 1;
@@ -554,9 +623,10 @@ int main() {
     eeprom(bench);
     eeprom_pages(bench);
     stalled_finish(bench);
+    flash_identity(bench);
     backup_types(bench);
     calendar(bench);
     alarms(bench);
     clock_output(bench);
-    std::puts("nds_card PASS: EXMEM, ROM stalls, DRQ, IRQ, EEPROM, flash, WIP and CS, RTC calendar, alarms and IRQ");
+    std::puts("nds_card PASS: EXMEM, ROM stalls, DRQ, IRQ, EEPROM, flash ID, sleep, WIP and CS, RTC calendar, alarms and IRQ");
 }

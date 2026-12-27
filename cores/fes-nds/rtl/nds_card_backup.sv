@@ -15,7 +15,7 @@ module nds_card_backup (
     input  logic [7:0] save_rdata
 );
     typedef enum logic [3:0] {COMMAND, UPPER, HIGH, LOW, DUMMY, TRANSFER, STATUS,
-                              SET_STATUS, COMMIT, IGNORE} phase_t;
+                              SET_STATUS, COMMIT, IGNORE, ID_MAKER, ID_TYPE, ID_SIZE} phase_t;
     phase_t phase;
     logic [9:0] ticks;
     logic [7:0] data, opcode;
@@ -24,7 +24,10 @@ module nds_card_backup (
     logic [19:0] address, mask;
     logic [7:0] page;
     logic [15:0] erase_left;
-    logic erasing;
+    logic erasing, asleep, sleep_reject;
+    // The M45PE flash stays deselected during the 30 us wake interval.
+    // Reuse the program timer. There can be no writes while asleep.
+    localparam logic [13:0] WAKE_TICKS = 14'd1006;
     // Keep byte writes on the streaming backend. At deselection, model the
     // internal page-program / status-write interval as 8192 system cycles
     // (~244 us) for all chips. Erase stays busy until its last byte commits.
@@ -52,6 +55,8 @@ module nds_card_backup (
     // Include the deselection pending after the final address byte. STOP
     // samples this before reset clears the erase cursor and backend valid.
     wire deselect = !busy && (release_cs || !enabled);
+    // A data write can start the next command on the B9 deselect edge.
+    wire enter_sleep = deselect && phase == COMMIT && opcode == 8'hb9;
     assign save_erasing = erasing || (deselect && phase == COMMIT && erase_command && wel && !blocked);
     assign save_addr = address & mask;
     assign save_write = erasing || (writing && wel && !blocked && !program_read);
@@ -73,6 +78,8 @@ module nds_card_backup (
             rx <= 0;
             programmed <= 0;
             erasing <= 0;
+            asleep <= 0;
+            sleep_reject <= 0;
             erase_left <= 0;
             write_left <= 0;
             has_payload <= 0;
@@ -80,7 +87,10 @@ module nds_card_backup (
             inhibit <= 0;
             srwd <= 0;
         end else if (ce) begin
-            if (write_left != 0) write_left <= write_left - 1'b1;
+            if (write_left != 0) begin
+                write_left <= write_left - 1'b1;
+                if (write_left == 1) asleep <= 0;
+            end
             // Erase advances independently of the serial status poll.
             if (erasing && save_ready) begin
                 erase_left <= erase_left - 1'b1;
@@ -95,6 +105,8 @@ module nds_card_backup (
                 if (deselect) begin
                     if (phase == COMMIT) begin
                         case (opcode)
+                            8'hb9: asleep <= 1;
+                            8'hab: if (asleep) write_left <= WAKE_TICKS;
                             8'h06,8'h04: wel <= opcode == 8'h06;
                             8'h01: if (wel) begin
                                 protect <= data[3:2];
@@ -124,6 +136,8 @@ module nds_card_backup (
                     hold <= hold_cs;
                     programmed <= 0;
                     inhibit <= wip;
+                    // Decide at the first bit, even if wake completes mid-byte.
+                    sleep_reject <= (asleep || enter_sleep) && tx != 8'hab;
                 end
             end else if (ticks > 1) ticks <= ticks - 1'b1;
             else if (erasing || !save_valid || save_ready) begin
@@ -135,8 +149,11 @@ module nds_card_backup (
                         opcode <= data;
                         has_payload <= 0;
                         phase <= IGNORE;
-                        if (data == 5) phase <= STATUS;
+                        if (sleep_reject) phase <= IGNORE;
+                        else if (data == 5) phase <= STATUS;
                         else if (!inhibit && !wip) case (data)
+                            8'hb9,8'hab: if (flash) phase <= COMMIT;
+                            8'h9f: if (flash) phase <= ID_MAKER;
                             8'h06,8'h04: phase <= COMMIT;
                             8'h01: phase <= SET_STATUS;
                             8'h03,8'h02,8'h0b,8'h0a,8'hdb,8'hd8,8'h20: begin
@@ -149,6 +166,13 @@ module nds_card_backup (
                             end
                             default: ;
                         endcase
+                    end
+                    // Three JEDEC bytes for M45PE20, M45PE40 or M45PE80.
+                    ID_MAKER: begin rx <= 8'h20; phase <= ID_TYPE; end
+                    ID_TYPE: begin rx <= 8'h40; phase <= ID_SIZE; end
+                    ID_SIZE: begin
+                        rx <= save_kind == 3 ? 8'h12 : save_kind == 4 ? 8'h13 : 8'h14;
+                        phase <= IGNORE;
                     end
                     STATUS: rx <= {tiny || srwd, {3{tiny}}, protect, wel, wip};
                     SET_STATUS: phase <= COMMIT;

@@ -10,7 +10,7 @@ def boot(simulator, rom, save, name, rgb, *args):
     capture = save.with_name(name + ".ppm")
     command = [simulator, rom, "--frames", "2", "--stalls", "--save", save,
                "--capture", capture, *args]
-    print(f"EEPROM {name}", flush=True)
+    print(f"Save diagnostic {name}", flush=True)
     run = subprocess.run(command, stdout=subprocess.PIPE, text=True, timeout=90)
     print(run.stdout, end="")
     run.check_returncode()
