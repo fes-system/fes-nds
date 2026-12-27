@@ -689,6 +689,25 @@ textured depth boundary, saturation and a flat W = 3584 plane with a
 two-unit depth margin. Accurate memory contention and textured shadows
 need further comparison.
 
+## Regatta
+
+![Native panels with the two sprite budgets](../../.github/regatta.png)
+
+[Regatta](diagnostic/regatta9.S) draws the same four lanes of seven
+sailboats on both panels. Hold **A** to reverse the wind. The pennants
+flutter every eight VBlanks. Each lane uses 21 normal 64 × 32 objects
+for hulls and sails, then seven more for pennants. The upper LCD
+shows all 28 flags. With HBlank reserved on the lower LCD, the first
+lane has 186 cycles left for flags. Each prior lane costs 56 more
+cycles in skipped objects. The visible flag counts from top to bottom
+are 3, 2, 1 and 0. The [pixel test](sim/regatta.py) reverses the wind
+and checks both native panels against the finished boat silhouettes.
+
+```sh
+make build/machine/Vnds_machine build/regatta.nds
+python3 sim/regatta.py build/machine/Vnds_machine build/regatta.nds
+```
+
 ## Kites
 
 ![Native upper strips and lower magnifier](../../.github/kites.png)

@@ -35,6 +35,9 @@ capture to compare Z and W buffering in both draw orders.
 outlined faces, then magnifies the second kite on the lower display.
 [Ribbons](cores/fes-nds/diagnostic/ribbons9.S) drives two scrolling
 backgrounds with different DMA operations on every visible scanline.
+[Regatta](cores/fes-nds/README.md#regatta) sets different sprite budgets
+on the two LCDs. Hold **A** to reverse the wind and watch which boats
+still have pennants.
 [Sync](cores/fes-nds/diagnostic/sync9.S) shortens and lengthens
 consecutive frames. It verifies skipped and repeated scanline interrupts
 on both processors.
