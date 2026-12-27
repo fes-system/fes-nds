@@ -104,6 +104,13 @@ BASES = (
              re.escape('i1562~0_BLOCK_INPUT_MUX_PASSTHROUGH_X94_Y26_N0_I56_dff')),
     _tension('nds-loader-fault-1', _LOADER +
              re.escape('i1562~1_BLOCK_INPUT_MUX_PASSTHROUGH_X94_Y26_N0_I60_dff')),
+    # The second placement reaches the same memory_fault pair via
+    # a C4 route and two block inputs at X84 Y25.
+    _tension('nds-loader-fault-c4', _LOADER + re.escape('i1561~4_C4_X80_Y21_N0_I34_dff')),
+    _tension('nds-loader-fault-0-84', _LOADER +
+             re.escape('i1562~0_BLOCK_INPUT_MUX_PASSTHROUGH_X84_Y25_N0_I79_dff')),
+    _tension('nds-loader-fault-1-84', _LOADER +
+             re.escape('i1562~1_BLOCK_INPUT_MUX_PASSTHROUGH_X84_Y25_N0_I76_dff')),
     _tension('nds-stop-c4', _SESSION + re.escape('port|stopping~C4_') + _SITE),
     # The C8 copy is clocked by the system PLL. Its four loads
     # feed the host write control, STOP and backing reset logic.
