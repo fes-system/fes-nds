@@ -1,0 +1,42 @@
+`verilator_config
+// The 5.054 release checks declaration initializers against procedural
+// writes. These registers require an FPGA power-on value before any enable.
+// The CPU and video ports issue their first read with no pending writes.
+lint_off -rule PROCASSINIT -file "*nds_tcm.sv" -match "*'commit'"
+lint_off -rule PROCASSINIT -file "*nds_video_bank.sv" -match "*'pending'"
+lint_off -rule PROCASSINIT -file "*nds_video_obj.sv" -match "*'pending'"
+lint_off -rule PROCASSINIT -file "*nds_video_palette.sv" -match "*'pending'"
+lint_off -rule PROCASSINIT -file "*nds_video_raster.sv" -match "*'pending'"
+lint_off -rule PROCASSINIT -file "*nds_video_matrix.sv" -match "*'saved_projection'"
+lint_off -rule PROCASSINIT -file "*nds_video_matrix.sv" -match "*'saved_texture'"
+lint_off -rule PROCASSINIT -file "*nds_video_matrix.sv" -match "*'saved_proj_short'"
+lint_off -rule PROCASSINIT -file "*nds_video_matrix.sv" -match "*'saved_tex_short'"
+
+// Bank B calibration and the scanout handshake start inactive.
+lint_off -rule PROCASSINIT -file "*nds_emif.sv" -match "*'calibrated_sync'"
+lint_off -rule PROCASSINIT -file "*nds_emif.sv" -match "*'memory_ready'"
+lint_off -rule PROCASSINIT -file "*fes_de25_nds.sv" -match "*'video_initialized'"
+lint_off -rule PROCASSINIT -file "*fes_de25_nds.sv" -match "*'video_ready_source'"
+lint_off -rule PROCASSINIT -file "*fes_de25_nds.sv" -match "*'hdmi_vsync_sync'"
+lint_off -rule PROCASSINIT -file "*fes_de25_nds.sv" -match "*'hdmi_line16_sync'"
+
+// The reset chain asynchronously clears the pair and clocks the first
+// stage into the second. Only the second stage feeds the bank release.
+lint_off -rule SYNCASYNCNET -file "*fes_de25_top_reset.v" -match "*sync_regs'"
+
+// Shared board RTL and the derived mailbox and memory window preserve
+// their power-on state in the full board and EMIF benches.
+lint_off -rule PROCASSINIT -file "*fes_audio_i2s.v"
+lint_off -rule PROCASSINIT -file "*fes_audio_output.v"
+lint_off -rule PROCASSINIT -file "*fes_computer_mailbox.v"
+lint_off -rule PROCASSINIT -file "*fes_de25_computer_transport.v"
+lint_off -rule PROCASSINIT -file "*fes_de25_hps_window_capture.v"
+lint_off -rule PROCASSINIT -file "*fes_de25_hps_window_control.v"
+lint_off -rule PROCASSINIT -file "*fes_de25_machine_audio.v"
+lint_off -rule PROCASSINIT -file "*fes_de25_min_scanout.v"
+lint_off -rule PROCASSINIT -file "*fes_de25_min_session_display.v"
+lint_off -rule PROCASSINIT -file "*fes_de25_pcm_capture.v"
+lint_off -rule PROCASSINIT -file "*fes_de25_raw_capture_dyn.v"
+lint_off -rule PROCASSINIT -file "*fes_display_cdc.v"
+lint_off -rule PROCASSINIT -file "*fes_hps_ddr_guard.v"
+lint_off -rule PROCASSINIT -file "*fes_menu_control.v"
