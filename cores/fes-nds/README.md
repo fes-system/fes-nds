@@ -1,6 +1,6 @@
 # Original DS machine
 
-[nds_machine](rtl/nds_machine.sv) instantiates two [shared FES processors](https://github.com/fes-system/fes/blob/6b230b34f871e87c4c74864e9bf64e08fbbe3065/sources/misteross/cores/fes-common/rtl/arm/README.md).
+[nds_machine](rtl/nds_machine.sv) instantiates two [shared FES processors](https://github.com/fes-system/fes/blob/62731327b6f8ec1aed089cee2ba40c68c15af276/sources/misteross/cores/fes-common/rtl/arm/README.md).
 Port 0 runs the ARMv5TE subset for ARM9. Port 1 runs ARMv4T for ARM7. All
 RAM mapping, clock enables, arbitration, device state and rendering belong to
 this family. Register definitions follow the published [GBATEK hardware descriptions](https://mgba-emu.github.io/gbatek/#ds-technical-data).
@@ -11,7 +11,7 @@ The models still need comparison with a physical DS.
 The [loader](sim/image.h) checks file extents, instruction alignment, destination
 bounds, RAM mirrors, overlaps and entry points before running a program. It
 copies both segments and the header, initializes shared boot records, and
-starts the processors in separate [original stubs](https://github.com/fes-system/fes/blob/6b230b34f871e87c4c74864e9bf64e08fbbe3065/sources/libmister-runtime/src/native/de25_nds_bootstrap.S).
+starts the processors in separate [original stubs](https://github.com/fes-system/fes/blob/62731327b6f8ec1aed089cee2ba40c68c15af276/sources/libmister-runtime/src/native/de25_nds_bootstrap.S).
 The stubs set up banked stacks, power the display engines and configure ARM9
 TCM, then branch to the two entries.
 Images must contain directly executable ARM or Thumb code. Software using BIOS
@@ -623,7 +623,7 @@ model's coverage estimate. A physical DS may round edge pixels differently.
 
 ## DE25 integration
 
-The [DE25 memory budget](https://github.com/fes-system/fes/blob/6b230b34f871e87c4c74864e9bf64e08fbbe3065/sources/misteross/boards/de25nano/dreamcast/README.md#L435)
+The [DE25 memory budget](https://github.com/fes-system/fes/blob/62731327b6f8ec1aed089cee2ba40c68c15af276/sources/misteross/boards/de25nano/dreamcast/README.md#L435)
 is 358 M20Ks before shell use. The DS has 656 KiB of VRAM alone. Main RAM,
 WRAM, BIOS, card, save and firmware are external interfaces here.
 The [Bank B bridge](backing.md) and [host loader](loader.md) connect
@@ -634,7 +634,9 @@ uses the FES window controller to grant and reclaim capture memory.
 The session publishes paired panel frames and stereo samples there.
 The [native producer](../../boards/de25nano/producers/build_nds_package.py)
 uses the standard computer mailbox with a separate loader interface.
-Physical memory bandwidth, pen mapping, runtime launch and migration to
+The [first hardware run](../../boards/de25nano/nds/README.md#first-hardware-run)
+covered launch, pen input and EEPROM persistence. Sustained memory
+bandwidth and migration to
 [fes.core 2.0 and format 6](https://github.com/fes-system/fes/blob/main/docs/adr/0016-unified-core-abi-and-declarative-slots.md)
 remain open. The distribution pin needs a timed, sealed package and
 hardware acceptance.
