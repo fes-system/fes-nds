@@ -2,7 +2,6 @@
 // Boot original dual-CPU guests through the single Bank B user port.
 // Upload through the stopped host port, model both memories independently,
 // and check the published HPS capture and host readback after STOP.
-#include "Vnds_session.h"
 #include "image.h"
 #include "panels.h"
 #include <array>
@@ -11,10 +10,34 @@
 #include <optional>
 #include <random>
 
-struct Session {
+#ifdef NDS_BOARD_GUEST
+#include "board_guest.h"
+#else
+#include "Vnds_session.h"
+
+struct SessionPort {
+    Vnds_session dut;
+
+    SessionPort() {
+        dut.execution_hold = dut.computer_keys = 0;
+        dut.avs_burstcount = 1;
+        dut.beacon_valid = 0;
+    }
+    void falling(bool pause, uint32_t) {
+        dut.clk = 0;
+        dut.pause = pause;
+        dut.eval();
+    }
+    void rising() {
+        dut.clk = 1;
+        dut.eval();
+    }
+};
+#endif
+
+struct Session : SessionPort {
     enum class Guest { Probe, Save, Cube, Panels, Beacon };
     const Guest guest;
-    Vnds_session dut;
     Bytes ram = Bytes(0x435000), rom;
     static constexpr uint32_t grant = 0x30000000, slot = 0x200000;
     Bytes hps = Bytes(0x1100000);
@@ -36,11 +59,10 @@ struct Session {
         if (guest == Guest::Probe) store(image.ram, 0x430018, word(image.ram, 0x400004));
         check(!(image.rom.size() & 3), "diagnostic alignment");
         rom.resize(image.rom.size());
-        dut.avs_burstcount = 1;
         dut.axi_rresp = dut.axi_bresp = 0;
         dut.axi_rlast = 1;
         dut.window_reset_n = dut.window_read = dut.window_write = 0;
-        dut.avs_read = dut.avs_write = dut.beacon_valid = 0;
+        dut.avs_read = dut.avs_write = 0;
         dut.memory_ready = 1;
         dut.reset = dut.axi_reset = 1;
         step();
@@ -94,6 +116,9 @@ struct Session {
         // The abandoned request must disappear before the next grant.
         for (int i = 0; i < 100 && !dut.win_write; ++i) step();
         check(dut.win_write && !dut.window_idle, "missing stalled capture write");
+#ifdef NDS_BOARD_GUEST
+        interrupt_video([this] { step(); });
+#endif
         reject_changes(1); // paused is still running
         dut.window_reset_n = 0;
         for (int i = 0; i < 4; ++i) step();
@@ -201,6 +226,13 @@ struct Session {
 
     void launch(uint32_t generation) {
         publish(generation);
+#ifdef NDS_BOARD_GUEST
+        if (generation == 1) {
+            access(8,0x52554e21,true,true); // GP hold blocks RUN even after grant
+            check(!dut.running && dut.loaded && !cycles, "GP hold lost staging");
+            release_computer([this] { step(); });
+        }
+#endif
         host(8,0x52554e21);
     }
 
@@ -322,8 +354,6 @@ struct Session {
     void step() {
         ++clocks;
         const auto random = rng();
-        dut.clk = 0;
-        dut.pause = restarting || clocks % 271 == 0;
         dut.win_waitrequest = restarting || (random & 3) == 0;
         dut.win_writeresponsevalid = responses && (random & 0x100);
         dut.axi_arready = (random & 0x18) != 0;
@@ -333,7 +363,7 @@ struct Session {
         dut.axi_bvalid = aw && w && clocks >= response;
         if (dut.axi_rvalid)
             for (int i = 0; i < 8; ++i) dut.axi_rdata[i] = read(address+4*i);
-        dut.eval();
+        falling(restarting || clocks % 271 == 0, random);
         accepted = (dut.avs_write || dut.avs_read) && !dut.avs_waitrequest;
         capture();
         if (dut.guest_ce) ++cycles;
@@ -364,8 +394,7 @@ struct Session {
             write();
             aw = w = false;
         }
-        dut.clk = 1;
-        dut.eval();
+        rising();
         check(!dut.memory_fault && !dut.fault && !dut.unmapped, "machine or memory fault");
         samples += dut.sample_valid;
         if (dut.pixel_valid) {
@@ -420,6 +449,9 @@ struct Session {
             }
             if (guest == Guest::Beacon && !switched && cycles >= frame) {
                 access(0x24,0x85800480,true); // first target, hold for two frames
+#ifdef NDS_BOARD_GUEST
+                present(hps, [this] { step(); });
+#endif
                 switched = true;
             }
             if (guest == Guest::Panels && !switched && cycles >= frame) {
@@ -447,6 +479,14 @@ struct Session {
               "bad frame commit, geometry or FV56 signature");
         check(word(hps,0x1015000) >= 6*frames && word(hps,0x1015004) == 0x324d4350,
               "missing stereo PCM2 blocks");
+#ifdef NDS_BOARD_GUEST
+        verify_board(hps);
+        access(0x20,0x2000,true);
+        for (int i = 0; i < 32; ++i) {
+            step();
+            check(!dut.left && !dut.right, "audio while paused");
+        }
+#endif
         host(8, 0x53544f50);
         wait_window(stopped | granted | faulted);
         check(dut.window_idle && dut.drained && !beats && !responses, "stop did not drain");
@@ -497,6 +537,11 @@ struct Session {
 };
 
 int main(int argc, char** argv) try {
+#ifdef NDS_BOARD_GUEST
+    check(argc == 2, "usage: Vnds_board_guest touch.nds");
+    std::make_unique<Session>(argv[1], Session::Guest::Beacon)->run();
+    std::cout << "PASS GP hold/release, board loader, AXI boot, grant recovery, FV56, scanout, PCM2 and I2S\n";
+#else
     check(argc == 7, "usage: Vnds_session probe.nds save.nds cube.nds cube.ppm panels.nds touch.nds");
     std::make_unique<Session>(argv[1], Session::Guest::Probe)->run();
     std::make_unique<Session>(argv[6], Session::Guest::Beacon)->run();
@@ -507,6 +552,7 @@ int main(int argc, char** argv) try {
     cube->check_cube(argv[4]);
     std::cout << "PASS Avalon upload, A/X/pen, AXI guest boot, IRQ, card DMA, EEPROM readback, "
                  "98304 Cube pixels via FV56, Beacon PCM2 audio, HPS grant recovery and drain\n";
+#endif
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << "\n";
     return 1;

@@ -23,6 +23,7 @@ struct Test {
     unsigned writes=0, reads=0, guest_cycles=0, card_reads=0;
 
     Test() {
+        d.execution_hold=0;
         d.host_read=d.host_write=d.host_stop=d.memory_ready=0;
         d.keys=d.pen_down=d.lid_closed=d.mic_sample=0;
         d.touch_x=d.touch_y=256;

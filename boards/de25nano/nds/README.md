@@ -18,12 +18,20 @@ reset withdraws the capture grant without resetting the DRAM PHY.
 | Lightweight offset | Span in bytes | Consumer |
 | --- | ---: | --- |
 | 0x10200 | 256 | FES scanout guard |
+| 0x10300 | 32 | FES computer mailbox transport |
 | 0x10400 | 64 | FES HPS window control |
 | 0x10800 | 64 | DS loader and input |
 
-The loader is experimental. It does not implement a computer mailbox.
+The standard FES computer mailbox owns execution hold, keyboard,
+two controller snapshots and session display. The loader owns image
+upload, guest launch, local inputs and stopped readback. The standalone
+test uses a simulated HPS bridge. The DS-specific interface still needs
+runtime registration, media handling and persistent storage.
+
 The host must initialize the guest storage before RUN, grant capture
-memory, read complete FV56 frames and prepare scanout buffers.
+memory, read complete FV56 frames and prepare scanout buffers. The
+existing CPU HDMI viewport is 960×720. Preserving both panel aspect
+ratios requires a DS presentation layout in the host.
 
 From the family root, exercise project staging against the locked
 Terasic archive without running Quartus. Use a new output directory
@@ -65,13 +73,14 @@ This stage stops before placement, timing, packaging and kit admission.
    validates and stages RAM, card, boot records and any private files
    before issuing RUN. The memory layout is in [backing.md](../../../cores/fes-nds/backing.md).
 3. Use the [window registers](#capture-memory) to publish the FES HPS memory
-   grant while the guest is stopped. Wait for the synchronized grant before
-   issuing RUN. The guest waits for capture reset release. The clock accumulator
+   grant while the guest is stopped. Wait for the synchronized grant and
+   release the mailbox execution hold before issuing RUN. The guest waits for capture reset release. The clock accumulator
    schedules 67,027,964 master enables per 100 million user clocks.
    The external `pause` input and the host pause bit each freeze guest time
    while the two memory ports keep draining.
    A firmware buffer miss can delay guest execution.
-4. STOP resets the processors. Wait for both `drained` and `window_idle`
+4. STOP resets the processors. A mailbox hold during execution also
+   stops the machine. Releasing it alone cannot resume a stopped guest. Wait for both `drained` and `window_idle`
    before releasing the grant, changing its base or starting another
    session. Read the save region while stopped. The host owns persistence.
    Keep the grant stable up to and including the last write response.
@@ -165,6 +174,33 @@ The shared PCM2 writer samples the latest native stereo pair at 48 kHz.
 Pause supplies silence. Both streams use the shared HPS window guard,
 including response accounting during shutdown. The host and shell still
 need to implement the window grant and recovery protocol.
+
+## Board guest simulation
+
+Run `make -C cores/fes-nds FES_ROOT="$FES_ROOT" board-guest` from the family
+root to boot Beacon through the GP transport and loader. The harness
+models both memories and a host blit. It compares the paired raw capture
+with guest output, checks active scanout pixels and decodes I²S samples
+on the audio pins. The separate `emif` test exercises calibration and
+error handling with a simulated memory controller.
+
+## Native driver simulation
+
+Use a full FES checkout for this optional test, including libmister-runtime.
+From the family root, set `OUTPUT` to a new directory and run
+
+```sh
+python3 -B boards/de25nano/nds/test_native.py "$FES_ROOT" cores/fes-nds "$OUTPUT"
+```
+
+The test drives the RTL through the FES GP, display and DE25 MMIO drivers.
+The [original dual-CPU guest](sim/keys.S) reports inputs through shared
+memory. The session starts with stale backing data and uses the
+[streaming loader](../../../cores/fes-nds/host/loader.h) to initialize and
+read back both images, including an unaligned card tail. A second boot
+supplies a saved cartridge image. The test checks rejected identities,
+pause, stop, release, regrant and loss of the transport reset epoch.
+It uses synthetic storage, a test descriptor and software memory models.
 
 ## Validation
 

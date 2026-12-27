@@ -3,7 +3,8 @@
 // come from the surrounding shell. The Bank B and HPS memory ports are
 // independent. Addresses on both external ports here are byte addresses.
 module nds_session (
-    input  logic clk, reset, axi_reset, memory_ready, pause,
+    input  logic clk, reset, axi_reset, memory_ready, pause, execution_hold,
+    input  logic [11:0] computer_keys,
     input  logic avs_read, avs_write, avs_burstcount,
     input  logic [5:0] avs_address,
     input  logic [31:0] avs_writedata,
@@ -106,7 +107,7 @@ module nds_session (
         if (reset || axi_reset || !running || !grant_valid) started <= 0;
         else started <= {started[4:0],1'b1};
     end
-    wire hold = reset || axi_reset || !running || !memory_ready ||
+    wire hold = reset || axi_reset || execution_hold || !running || !memory_ready ||
                 !grant_valid || !armed || !started[5] || memory_fault;
     wire active = !hold && !p0_reset && !pause && !user_pause;
     wire tick = fraction >= 27'd32972036;
@@ -126,9 +127,13 @@ module nds_session (
 
     nds_loader loader (
         .clk, .reset, .axi_reset, .ce, .memory_ready,
+        // A late CLEAR after RUN still uses the grant-epoch interlock
+        // above. Before RUN, reject an absent or unsynchronized grant.
+        .execution_hold(execution_hold || (!running && !grant_valid)),
         .host_read, .host_write, .host_stop, .host_address, .host_writedata, .host_byteenable,
         .host_waitrequest, .host_readdatavalid, .host_error, .host_readdata,
-        .running, .loaded, .rtc_bcd, .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
+        .running, .loaded, .rtc_bcd, .mic_sample, .keys(keys | computer_keys),
+        .touch_x, .touch_y, .pen_down, .lid_closed,
         .sample_valid, .left(native_left), .right(native_right),
         .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,
         .fault, .unmapped, .pc, .guest_ce, .drained, .memory_fault,

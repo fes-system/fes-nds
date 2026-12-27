@@ -2,7 +2,7 @@
 // Single-clock stopped-machine loader. Host controls and memory windows
 // are documented in loader.md. The host supplies a validated direct image.
 module nds_loader (
-    input  logic clk, reset, axi_reset, ce, memory_ready,
+    input  logic clk, reset, axi_reset, ce, memory_ready, execution_hold,
     input  logic host_read, host_write, host_stop,
     input  logic [31:0] host_address, host_writedata,
     input  logic [3:0] host_byteenable,
@@ -48,7 +48,9 @@ module nds_loader (
     wire command = control && host_address == 8;
     // The host port presents exactly one request type. A running guest
     // must lose its first enable on STOP, even if the reply needs to wait.
-    wire stop = !active && host_stop;
+    // FES Execution Hold can arrive independently of the loader. Stop
+    // through the normal drain path without cancelling a staged image.
+    wire stop = !active && (host_stop || (execution_hold && running));
     wire hold = reset || axi_reset || !memory_ready;
     // Revoke new transfers and enables immediately. The registered run
     // bit resets the guest on the following edge, before STOP replies.
@@ -126,7 +128,7 @@ module nds_loader (
     wire configure_media = control && host_address == 16 &&
                            host_writedata[31:4] == 0 && host_writedata[2:0] <= 5;
     wire begin_load = stopped && command && host_writedata == LOAD && rom_bytes != 0;
-    wire launch = loaded && command && host_writedata == RUN;
+    wire launch = loaded && !execution_hold && command && host_writedata == RUN;
 
     // The host can withdraw a request on reset. Never let a later transfer
     // consume its reply, or release AW/W early if only one channel fired.

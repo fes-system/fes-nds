@@ -116,17 +116,16 @@ def _section(sdc, first, end):
 
 def constraints(pc386_sdc: str) -> str:
     """Retain the shared scanner and I2S constraints on their actual hierarchy."""
-    # The scanner is instantiated directly. Only the two raster toggles
-    # leave the pixel domain for the session, with the PC386 synchronizers.
+    # The scanner now sits under the standard session display. Only
+    # readiness and the two raster toggles cross from the pixel domain.
     header = _section(pc386_sdc, "set fes_de25_min_scanout_base {", "# Explicit launch registers")
     beacon = _section(pc386_sdc, "foreach {label source expected head second}", "# These bundles")
-    first = _section(beacon, "    readiness ", "    hdmi_vsync ")
+    first = _section(beacon, "    execution ", "    hdmi_vsync ")
     last = _section(beacon, "    cpu_hdmi_owns ", "} {\n    set launches")
     beacon = beacon.replace(first, "").replace(last, "")
     prefix = header + beacon
     if prefix.count("|display|memory") != 1 or prefix.count("display|memory|hdmi_") != 2:
         raise ValueError("unexpected minimal scanout hierarchy")
-    prefix = prefix.replace("display|memory", "display")
     # Keep launch, both synchronizer stages and all AXI paths timed.
     calibration = """# The calibration bit is stable after a successful status read.
 set nds_cal_src [get_registers {fpga_ddr|bank|calibration|calibrated}]

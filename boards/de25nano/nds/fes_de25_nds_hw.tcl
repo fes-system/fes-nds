@@ -16,7 +16,7 @@ set_fileset_property QUARTUS_SYNTH TOP_LEVEL fes_de25_nds
 add_fileset_file fes_de25_nds.sv SYSTEM_VERILOG PATH fes_de25_nds.sv TOP_LEVEL_FILE
 # The board producer stages just the session sources and minimal scanout
 # here. No simulation models or memory-controller IP belong in the system.
-source [file join [file dirname [info script]] nds_files.tcl]
+# @NDS_FILESET@
 
 foreach {clock port reset reset_port} {clk_sys clk_sys system_reset reset_n pixel_clk pixel_clk pixel_reset pixel_reset_n} {
     add_interface $clock clock sink
@@ -35,6 +35,7 @@ set_interface_property reset associatedClock clk_sys
 set_interface_property reset synchronousEdges DEASSERT
 add_interface_port reset scanout_reset_n reset_n Input 1
 foreach {name prefix clock reset bits span} {
+    computer computer_ clk_sys system_reset 5 32
     loader loader_ clk_sys system_reset 6 64
     window window_ clk_sys machine_reset 6 64
     avs scanout_ clk_sys reset 7 128

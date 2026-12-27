@@ -1,5 +1,15 @@
 # Stopped-machine loader
 
+[LaunchImage](host/loader.h) shares the [boot layout](host/image.h) with
+the simulator. The caller supplies an immutable card file, save capacity
+and optional system files. It reads the card in blocks up to 16 KiB and
+writes every mapped range, including unused RAM and erased backup bytes.
+It then reads the same ranges back, checks the loader cursor and confirms
+that the image is complete. A failed stage must not be followed by RUN.
+The caller owns the deadline, window grant, start, stop and persistent
+save file. The [native driver test](../../boards/de25nano/nds/README.md#native-driver-simulation)
+exercises this path using software models for both external memories.
+
 [nds_loader](rtl/nds_loader.sv) wraps [nds_system](rtl/nds_system.sv). A
 single 32-bit host port stages and verifies an image in FPGA-side LPDDR4
 Bank B while both CPUs are held in reset. After launch the guest owns AXI.

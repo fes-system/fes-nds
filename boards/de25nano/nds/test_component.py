@@ -11,6 +11,8 @@ import component as c
 
 def check_ports(stage):
     descriptor = c.COMPONENT + "_hw.tcl"
+    text = (stage / descriptor).read_text()
+    assert "source " not in text and "@NDS_FILESET@" not in text
     trace = subprocess.check_output(["tclsh", c.HERE / "contract.tcl", descriptor],
                                     text=True, cwd=stage)
     ports, interfaces, selected, properties = {}, {}, set(), {}
@@ -41,11 +43,11 @@ def check_ports(stage):
     rtl = {name: (p["direction"], len(p["bits"])) for name, p in raw.items()}
     if rtl != ports:
         raise ValueError(f"mismatched ports {rtl.items() ^ ports.items()}")
-    for port, span, domain in (("loader", 64, "system_reset"), ("window", 64, "machine_reset"), ("avs", 128, "reset")):
+    for port, span, domain in (("computer", 32, "system_reset"), ("loader", 64, "system_reset"), ("window", 64, "machine_reset"), ("avs", 128, "reset")):
         assert properties[port, "explicitAddressSpan"] == str(span)
         assert properties[port, "addressUnits"] == "SYMBOLS"
         assert properties[port, "associatedReset"] == domain
-    for port in ("window", "win", "loader", "avs", "avm", "audio", "fpga_ddr"):
+    for port in ("window", "win", "computer", "loader", "avs", "avm", "audio", "fpga_ddr"):
         assert properties[port, "associatedClock"] == "clk_sys"
     assert properties["win", "associatedReset"] == "machine_reset"
     assert ports["win_writeresponsevalid"] == ("input", 1)
@@ -80,6 +82,7 @@ def check_graph(fes, stage):
         assert script.count("add_connection " + connection + "\n") == 1
     assert "fes_machine_clk" not in script
     assert "fes_scanout.window baseAddress 0x10400" in script
+    assert "fes_scanout.computer baseAddress 0x10300" in script
     assert "fes_scanout.loader baseAddress 0x10800" in script
     assert "ENABLE_RESPONSE 1" in script
     for invalid in (text + child, child, text.replace("fes_de25_min_scanout", "missing")):

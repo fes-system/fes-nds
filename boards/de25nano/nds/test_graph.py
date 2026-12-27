@@ -52,7 +52,6 @@ def fixture(project, board, machine, component_xml):
                 ET.SubElement(entry, "value").text = args[1]
         param(m, "componentDefinition", ET.tostring(doc, encoding="unicode"))
 
-    (project / "nds_files.tcl").touch()
     for path, kind, directory in (("subsys_periph.fes_scanout", "fes_de25_nds", HERE),
                                   ("subsys_periph.fes_scanout_guard", "fes_de25_scanout_guard", board / "scanout")):
         script = kind + "_hw.tcl"
@@ -90,8 +89,8 @@ def fixture(project, board, machine, component_xml):
             param(edge, key, value)
 
     lw = ET.Element("address-map")
-    for name, offset, span in (("fes_scanout_guard.avs", 0x10200, 256), ("fes_scanout.window", 0x10400, 64),
-                               ("fes_scanout.loader", 0x10800, 64)):
+    for name, offset, span in (("fes_scanout_guard.avs", 0x10200, 256), ("fes_scanout.computer", 0x10300, 32),
+                               ("fes_scanout.window", 0x10400, 64), ("fes_scanout.loader", 0x10800, 64)):
         route("avalon", P + "pb_cpu_0.m0", P + name, baseAddress=hex(offset))
         ET.SubElement(lw, "slave", name="subsys_periph." + name, start=hex(offset), end=hex(offset + span))
     route("avalon", H + "lwhps2fpga", P + "pb_cpu_0.s0", baseAddress=0, addressMapSysInfo=ET.tostring(lw, encoding="unicode"))
@@ -152,6 +151,7 @@ def run(fes, project):
 
     receipt = verify(source)
     assert json.loads(json.dumps(receipt)) == receipt
+    assert receipt["computer_offset"] == machine.OFFSET == 0x10300
     assert receipt["loader_offset"] == 0x10800 and receipt["memory"]["master_count"] == 2
 
     def reject(text):
@@ -176,7 +176,20 @@ def run(fes, project):
             tree.append(ET.fromstring(source).findall("connection")[i])
             reject(ET.tostring(tree, encoding="unicode"))
             count += 1
+    # Damage just the mailbox while leaving the adjacent loader and window intact.
+    for field, wrong in (("ports/port[role='address']/width", "6"),
+                         ("parameters/parameterValueMap/entry[key='associatedReset']/value", "machine_reset"),
+                         ("parameters/parameterValueMap/entry[key='associatedClock']/value", "pixel_clk")):
+        tree = ET.fromstring(source)
+        xml = tree.find("module[@kind='fes_de25_nds']/parameter[@name='componentDefinition']/value")
+        doc = ET.fromstring(xml.text)
+        doc.find("boundary/interfaces/interface[name='computer']/" + field).text = wrong
+        xml.text = ET.tostring(doc, encoding="unicode")
+        reject(ET.tostring(tree, encoding="unicode"))
+        count += 1
     for old, new in (("fes_de25_nds", "fes_de25_min_scanout"), (BUILD_ID, "deadbeef"),
+                     ("subsys_periph.fes_scanout.computer", "subsys_periph.unrelated.avs"),
+                     (">0x10300<", ">0x10320<"), ("0x10320", "0x10340"),
                      ("0x10840", "0x10820"), ("0x10440", "0x10801"),
                      ("0x10200", "0x10204"), ("74250000", "75000000"),
                      ("100000000", "50000000"), ("axi_rresp", "axi_missing"),

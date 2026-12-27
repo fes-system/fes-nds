@@ -33,7 +33,7 @@ module nds_emif_link_tb;
     wire [31:0] avs_readdata;
     wire [1:0] avs_response;
     nds_session session (
-        .pause(1'b0), .avs_burstcount(1'b1), .avs_byteenable(4'hf),
+        .execution_hold(1'b0), .computer_keys('0), .pause(1'b0), .avs_burstcount(1'b1), .avs_byteenable(4'hf),
         .window_reset_n(!reset), .window_address('0), .window_read(1'b0), .window_write(1'b0),
         .window_byteenable('0), .window_writedata('0), .window_readdata(), .window_readdatavalid(),
         .window_writeresponsevalid(), .window_waitrequest(), .window_response(), .grant_valid(),

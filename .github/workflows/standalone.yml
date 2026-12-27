@@ -29,7 +29,8 @@ jobs:
           path: fes
           sparse-checkout: |
             sources/misteross/cores/fes-common/rtl/arm
+            sources/misteross/cores/fes-common/generated
             sources/misteross/boards/de25nano
           persist-credentials: false
       - name: Exercise standalone blocks, boot both processors and check generic synthesis
-        run: make -C cores/fes-nds FES_ROOT="$GITHUB_WORKSPACE/fes" test diagnostic synth
+        run: make -C cores/fes-nds FES_ROOT="$GITHUB_WORKSPACE/fes" test diagnostic synth board-guest

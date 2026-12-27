@@ -81,7 +81,12 @@ def check_qsf(source, audio):
 def check_constraints(source):
     sdc = physical.constraints(source)
     assert sdc.count("source [file join [file dirname [info script]] clocks.sdc]") == 1
-    assert "display|memory" not in sdc and "fes_machine_pll" not in sdc
+    assert "fes_machine_pll" not in sdc
+    assert "readiness {video_ready_source} 1" in sdc
+    assert "{transport|video_ready_sync[0]} {transport|video_ready_sync[1]}" in sdc
+    for toggle in ("hdmi_line16", "hdmi_vsync"):
+        assert sdc.count("{display|memory|" + toggle + "_toggle}") == 1
+        assert "{" + toggle + "_sync[0]} {" + toggle + "_sync[1]}" in sdc
     assert "scanout_fault" not in sdc and "set_clock_groups" not in sdc
     assert "set_data_delay 10.000 -from $nds_cal_src -to $nds_cal_in" in sdc
     assert "set_max_skew 10.000 -from $audio_sample -to $audio_pcm" in sdc

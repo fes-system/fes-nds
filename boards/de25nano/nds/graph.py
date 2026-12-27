@@ -8,8 +8,8 @@ GUARD = ENDPOINT + "_guard"
 DEVICE = "subsys_periph_fes_scanout."
 BRIDGE = "subsys_periph_fes_win_cdc."
 # HPS lightweight byte offsets and spans. Only the guard exposes scanout.
-REGIONS = {GUARD + ".avs": (0x10200, 256), ENDPOINT + ".window": (0x10400, 64),
-           ENDPOINT + ".loader": (0x10800, 64)}
+REGIONS = {GUARD + ".avs": (0x10200, 256), ENDPOINT + ".computer": (0x10300, 32),
+           ENDPOINT + ".window": (0x10400, 64), ENDPOINT + ".loader": (0x10800, 64)}
 
 
 def _ports(inputs, outputs):
@@ -25,7 +25,7 @@ def _csr(bits, master=False):
 
 def _check_ports(hps, endpoint, guard):
     expected = {
-        "loader": _csr(6), "window": _csr(6), "avs": _csr(7),
+        "computer": _csr(5), "loader": _csr(6), "window": _csr(6), "avs": _csr(7),
         "avm": _ports(dict(waitrequest=1, readdata=128, readdatavalid=1, response=2),
                       dict(address=32, burstcount=7, read=1, byteenable=16)),
         "ready": _ports(dict(export=1, stream_ready=1), {}),
@@ -50,8 +50,8 @@ def _check_ports(hps, endpoint, guard):
     # machine.verify_window checks the full win master separately.
     if sorted(p.findtext("name") or "" for p in interfaces) != sorted([*expected, "win"]):
         raise ValueError("DS endpoint interface inventory differs")
-    domains = {"loader": "system_reset", "window": "machine_reset", "win": "machine_reset",
-               "avs": "reset", "avm": "reset"}
+    domains = {"computer": "system_reset", "loader": "system_reset", "window": "machine_reset",
+               "win": "machine_reset", "avs": "reset", "avm": "reset"}
     for point in interfaces:
         name = point.findtext("name")
         ports = hps.component_ports(endpoint, name)
@@ -164,4 +164,5 @@ def verify_graph(project: Path, hps, scanout, machine, build_id: str) -> dict:
     window = machine.verify_window(project, modules, endpoint, connections, hps, scanout)
     return {"instance": ENDPOINT, "build_identity": identity, "sopcinfo_sha256": hps.digest(sopc),
             "system_hz": 100000000, "pixel_hz": 74250000, "reset_bridges": resets,
-            "memory": memory, "window": window, "loader_offset": REGIONS[ENDPOINT + ".loader"][0]}
+            "memory": memory, "window": window, "computer_offset": REGIONS[ENDPOINT + ".computer"][0],
+            "loader_offset": REGIONS[ENDPOINT + ".loader"][0]}

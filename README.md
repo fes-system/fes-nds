@@ -47,7 +47,7 @@ export FES_ROOT="$PWD/build/fes"
 mkdir -p build
 printf 'owner: fes-nds local build\npurpose: shared CPU dependency\nwhen: after simulation\n' > build/OWNER
 git init "$FES_ROOT"
-git -C "$FES_ROOT" sparse-checkout set sources/misteross/cores/fes-common/rtl/arm sources/misteross/boards/de25nano
+git -C "$FES_ROOT" sparse-checkout set sources/misteross/cores/fes-common/rtl/arm sources/misteross/cores/fes-common/generated sources/misteross/boards/de25nano
 git -C "$FES_ROOT" fetch --filter=blob:none --depth=1 https://github.com/fes-system/fes 915868c4125dc00390d7b8dc4ab6faa2459ce199
 git -C "$FES_ROOT" checkout --detach FETCH_HEAD
 cd cores/fes-nds

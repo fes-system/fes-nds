@@ -84,7 +84,7 @@ build/display/Vnds_display: $(DISPLAY) sim/display.cpp Makefile | build/OWNER
 build/controls: sim/controls.cpp sim/controls.h Makefile | build/OWNER
 	$(CXX) -std=c++17 -Wall -Wextra -Werror $(SDL_FLAGS) $< $(SDL_LIBS) -o $@
 
-build/image_test build/inspect: build/%: sim/%.cpp sim/image.h sim/storage.h sim/input.h build/bootstrap.h Makefile | build/OWNER
+build/image_test build/inspect: build/%: sim/%.cpp sim/image.h host/image.h sim/storage.h sim/input.h build/bootstrap.h Makefile | build/OWNER
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ibuild $< -o $@
 
 # Reuse the pinned DE25 derivation so the window and its guard discard
@@ -145,18 +145,46 @@ build/cube.nds build/overload.nds: build/%.nds: build/%9.bin build/arm7.bin diag
 build/%.nds: build/%9.bin build/%7.bin diagnostic/image.py
 	python3 diagnostic/image.py $(filter %.bin,$^) $@
 
-$(SIM): $(RTL) $(ARM) sim/machine.cpp sim/panels.h sim/beacon.h sim/cube.h sim/image.h sim/storage.h sim/input.h sim/checkpoint.h sim/controls.h sim/clock.h build/bootstrap.h Makefile | build/OWNER
+$(SIM): $(RTL) $(ARM) sim/machine.cpp sim/panels.h sim/beacon.h sim/cube.h sim/image.h host/image.h sim/storage.h sim/input.h sim/checkpoint.h sim/controls.h sim/clock.h build/bootstrap.h Makefile | build/OWNER
 	$(VERILATOR) $(VFLAGS) --top-module nds_machine $(COMMON) --savable --Mdir $(@D) \
 		-CFLAGS "-std=c++17 -I$(abspath build) $(SDL_FLAGS)" -LDFLAGS "$(SDL_LIBS)" \
 		$(RTL) $(ARM) $(abspath sim/machine.cpp)
 
 machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/clock.nds build/overload.nds
 
-build/session/Vnds_session: $(SESSION) $(WINDOW_HEADER) sim/session.vlt sim/session.cpp sim/image.h sim/panels.h build/bootstrap.h Makefile | build/OWNER
+# Boot through the actual computer transport and loader, with simulated
+# Bank B, HPS capture and scanout memories. The emif target models calibration.
+BOARD_COMMON := $(FES_ROOT)/sources/misteross/cores/fes-common
+BOARD_GUEST := $(BOARD)/sim/nds_board_guest.sv $(BOARD)/fes_de25_nds.sv \
+	build/fes_de25_computer_transport.v $(DE25)/shared-rtl/fes_computer_mailbox.v \
+	$(DE25)/shared-rtl/fes_menu_control.v $(DE25)/scanout/fes_de25_min_session_display.v \
+	$(DE25)/scanout/fes_de25_min_scanout.v $(DE25)/shared-rtl/fes_de25_machine_audio.v \
+	$(BOARD_COMMON)/rtl/fes_display_cdc.v $(BOARD_COMMON)/rtl/fes_audio_output.v \
+	$(BOARD_COMMON)/rtl/fes_audio_i2s.v
+BOARD_HEADERS := $(DE25)/scanout/generated/fes_de25_scanout.vh \
+	$(DE25)/zx81-hps/generated/fes_de25_computer.vh $(BOARD_COMMON)/generated/fes_computer.vh \
+	$(BOARD_COMMON)/generated/fes_application.vh $(BOARD_COMMON)/generated/fes_display_plane.vh
+
+.PHONY: board-guest
+board-guest: build/board_guest/Vnds_board_guest build/touch.nds
+	$< build/touch.nds
+
+build/fes_de25_computer_transport.v: $(DE25)/zx81-hps/fes_de25_computer.v $(DE25)/machine/transport.py Makefile | build/OWNER
+	python3 -B -c 'from pathlib import Path; import runpy,sys; Path(sys.argv[3]).write_bytes(runpy.run_path(sys.argv[1])["transport"](Path(sys.argv[2]).read_bytes())[0])' "$(DE25)/machine/transport.py" "$<" "$@"
+
+build/board_guest/Vnds_board_guest: $(SESSION) $(WINDOW_HEADER) $(BOARD_GUEST) $(BOARD_HEADERS) \
+	sim/session.vlt sim/session.cpp sim/board_guest.h sim/image.h host/image.h sim/panels.h build/bootstrap.h Makefile | build/OWNER
+	$(VERILATOR) $(VFLAGS) -Wno-PINCONNECTEMPTY --assert $(WINDOW_INCLUDE) -I$(DE25)/scanout \
+		-I$(DE25)/zx81-hps -I$(BOARD_COMMON)/generated $(GUARD_RESET) \
+		--top-module nds_board_guest $(COMMON) --Mdir $(@D) \
+		-CFLAGS "-std=c++17 -I$(abspath build) -DNDS_BOARD_GUEST" \
+		sim/session.vlt $(SESSION) $(BOARD_GUEST) $(abspath sim/session.cpp)
+
+build/session/Vnds_session: $(SESSION) $(WINDOW_HEADER) sim/session.vlt sim/session.cpp sim/image.h host/image.h sim/panels.h build/bootstrap.h Makefile | build/OWNER
 	$(VERILATOR) $(VFLAGS) $(WINDOW_INCLUDE) $(GUARD_RESET) --top-module nds_session $(COMMON) --Mdir $(@D) \
 		-CFLAGS "-std=c++17 -I$(abspath build)" sim/session.vlt $(SESSION) $(abspath sim/session.cpp)
 
-build/loader/Vnds_loader: $(RTL) $(ARM) sim/loader.cpp sim/image.h build/bootstrap.h Makefile | build/OWNER
+build/loader/Vnds_loader: $(RTL) $(ARM) sim/loader.cpp sim/image.h host/image.h build/bootstrap.h Makefile | build/OWNER
 	$(VERILATOR) $(VFLAGS) --top-module nds_loader $(COMMON) --Mdir $(@D) \
 		-CFLAGS "-std=c++17 -I$(abspath build)" $(RTL) $(ARM) $(abspath sim/loader.cpp)
 
