@@ -4,7 +4,7 @@
 // independent. Addresses on both external ports here are byte addresses.
 module nds_session (
     input  logic clk, reset, axi_reset, memory_ready, pause, execution_hold,
-    input  logic [12:0] computer_keys,
+    input  logic [13:0] computer_keys,
     input  logic avs_read, avs_write, avs_burstcount,
     input  logic [5:0] avs_address,
     input  logic [31:0] avs_writedata,
@@ -125,6 +125,24 @@ module nds_session (
     assign left = active || sample_valid ? native_left : 16'sd0;
     assign right = active || sample_valid ? native_right : 16'sd0;
 
+    // Match sim/machine.cpp. Advance even with M up, once per guest
+    // audio sample. Pause and sleep stop samples, STOP restarts the seed.
+    // Leave the loader's signed mic register independent and readable.
+    logic [15:0] noise;
+    logic blowing;
+    always_ff @(posedge clk) begin
+        if (hold) begin
+            noise <= 16'hace1;
+            blowing <= 0;
+        end else begin
+            if (sample_valid)
+                noise <= (noise >> 1) ^ (noise[0] ? 16'hb400 : 16'd0);
+            if (!computer_keys[13]) blowing <= 0;
+            else if (sample_valid) blowing <= 1;
+        end
+    end
+    wire signed [11:0] mic_input = blowing ? $signed(noise[11:0]) : mic_sample;
+
     nds_loader loader (
         .clk, .reset, .axi_reset, .ce, .memory_ready,
         // A late CLEAR after RUN still uses the grant-epoch interlock
@@ -132,7 +150,7 @@ module nds_session (
         .execution_hold(execution_hold || (!running && !grant_valid)),
         .host_read, .host_write, .host_stop, .host_address, .host_writedata, .host_byteenable,
         .host_waitrequest, .host_readdatavalid, .host_error, .host_readdata,
-        .running, .loaded, .rtc_bcd, .mic_sample, .keys(keys | computer_keys[11:0]),
+        .running, .loaded, .rtc_bcd, .mic_sample(mic_input), .keys(keys | computer_keys[11:0]),
         .touch_x, .touch_y, .pen_down, .lid_closed(lid_closed || computer_keys[12]),
         .sample_valid, .left(native_left), .right(native_right),
         .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,

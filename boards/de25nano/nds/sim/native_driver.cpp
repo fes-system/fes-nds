@@ -228,6 +228,20 @@ struct Board final : Mmio, Clock {
         std::puts("PASS complete memory upload, FF tail, readback and guest held");
         std::fflush(stdout);
     }
+    // ARM7 publishes unsigned ADC samples. Allow repeat conversions of
+    // the previous level, but never a skipped or torn sample.
+    void mic(unsigned expected) {
+        const auto previous=word(ram,0x10008);
+        for(unsigned i=0;i<8000;i++) {
+            const auto v=word(ram,0x10008);
+            if(v==(0x80000000u|expected)) return;
+            if(v!=previous) break;
+            step();
+        }
+        std::fprintf(stderr,"mic expected %03x received %08x at %u\n",
+                     expected,word(ram,0x10008),ticks);
+        throw std::runtime_error("guest microphone mismatch");
+    }
     void keys(uint32_t expected) {
         for(int i=0;i<4000;i++) {
             if(word(ram,0x10000)==(0x80000000u|(expected&1023)) &&
@@ -323,7 +337,24 @@ int main(int argc,char** argv) try {
     check(!display.Submit(0,1,deadline).ok(),"GP bypassed kernel scanout");
     pass(display.SetPresenterSuppressed(false,deadline),"CPU HDMI release");
     std::puts("PASS CPU HDMI presenter claim, crop, release, invalid state and kernel-only submission");
+    KeyboardHidRows blow{};
+    blow[1]=1; // HID M
+    b.reg(FesDe25NdsLoaderMicOffset,0x95a);
+    pass(driver.SetKeyboardHid(blow,deadline),"mic held");
     b.reg(FesDe25NdsLoaderKeysOffset,0); b.keys(0);
+    b.mic(0x15a); // loader sample until the first guest audio strobe
+    b.mic(0xa70); b.mic(0x938); b.mic(0x09c);
+    b.reg(FesDe25NdsLoaderKeysOffset,FesDe25NdsLoaderPause);
+    b.reg(FesDe25NdsLoaderMicOffset,0x3b0);
+    b.step(10000);
+    check(b.reg(FesDe25NdsLoaderMicOffset)==0x3b0 &&
+          word(b.ram,0x10008)==0x8000009c,"pause disturbed mic");
+    b.reg(FesDe25NdsLoaderKeysOffset,0);
+    b.mic(0x44e); b.mic(0x627); b.mic(0xb13);
+    pass(driver.SetKeyboardHid({},deadline),"mic released");
+    b.mic(0xbb0);
+    b.keys(0);
+    std::puts("PASS HID M, ARM7 PMIC/SPI samples, pause, independent loader mic and release");
     std::puts("PASS staged dual CPU program, RUN blocked until grant and release, pause, display enable");
     const unsigned hid[]={29,27,42,40,79,80,82,81,26,20,4,22};
     for(unsigned i=0;i<12;i++){
@@ -388,6 +419,7 @@ int main(int argc,char** argv) try {
     deadline=b.NowMs()+30000;
     b.reg(FesDe25NdsLoaderCmdOffset,FesDe25NdsLoaderCmdStop);
     check((b.reg(FesDe25NdsLoaderStatusOffset)&stop_mask)==held && b.d.exec_reset,"STOP failed");
+    check(b.reg(FesDe25NdsLoaderMicOffset)==0x3b0,"STOP disturbed loader mic");
     b.reg(FesDe25NdsLoaderCursorOffset,FesDe25NdsLoaderRamBase+0x10000);
     check(b.reg(FesDe25NdsLoaderDataOffset)==0x80000000 &&
           b.reg(FesDe25NdsLoaderDataOffset)==0x80001000,"sleeping guest output readback");
@@ -400,7 +432,12 @@ int main(int argc,char** argv) try {
     deadline=b.NowMs()+30000;
     b.grant(2);
     pass(driver.Start(ctx,deadline).error,"second release");
+    b.reg(FesDe25NdsLoaderMicOffset,0x95a);
+    pass(driver.SetKeyboardHid(blow,deadline),"mic after STOP");
     b.reg(FesDe25NdsLoaderCmdOffset,FesDe25NdsLoaderCmdRun); b.keys(0);
+    b.mic(0x15a); b.mic(0xa70); b.mic(0x938);
+    pass(driver.SetKeyboardHid({},deadline),"second mic release");
+    std::puts("PASS HID M reseeded on re-grant");
     b.raster(1,0);
     b.check_audio(0);
     check(!word(b.hps,Board::raw+2*Board::slot-64) && !word(b.hps,Board::raw+3*Board::slot-64),
@@ -418,6 +455,7 @@ int main(int argc,char** argv) try {
     pass(driver.Quiesce(ctx,deadline).error,"third quiesce");
     b.drain();
     b.d.reset_n=0; b.step(3); b.d.reset_n=1; b.step(3);
+    check(!b.reg(FesDe25NdsLoaderMicOffset),"reset left a stale loader mic");
     driver.BeginSession();
     check(!driver.Identify(ctx,deadline).error.ok() && b.d.exec_reset,"transport epoch loss ignored");
     std::printf("PASS STOP and readback, regrant, live Hold, no resume, reset fault commands=%u ticks=%u writes=%u capture=%u\n",

@@ -185,6 +185,13 @@ nonempty byte masks. The key order matches the [runner](../../../README.md#scrip
 The controls reset to zero. Write a valid local clock seed while stopped.
 The low word reads the staging register, not the live serial RTC.
 
+Holding M (USB HID usage 16) simulates blowing into the microphone without
+recording host audio. The guest sees the [runner's](../../../cores/fes-nds/sim/machine.cpp)
+noise sequence from the next guest audio sample. It advances even with M
+released, freezes on pause or sleep and restarts on STOP or reset. Releasing
+M restores the latest sample written at `28`. The register remains readable
+and writable throughout. Bit 13 at `20` still means pause.
+
 Set the cursor to a loader memory address in `40000000–7ffffffc`. Each
 successful data transfer advances it by four bytes, including masked
 stores. A host that issues only 32-bit writes fills unused bytes in
@@ -239,9 +246,13 @@ python3 -B boards/de25nano/nds/test_native.py "$FES_ROOT" cores/fes-nds "$OUTPUT
 
 The test drives the RTL through the FES GP, display and DE25 MMIO drivers.
 The [original dual-CPU guest](sim/keys.S) reports inputs through shared
-memory. HID L closes the lid while held. The keyboard and host port can
-each hold it closed, and both must release it to open it. The session
-starts with stale backing data and uses the
+memory. ARM7 enables the microphone and reads SPI conversions while the
+test holds M, pauses, updates the loader sample and releases M. It checks
+the sequence again on the second boot.
+
+HID L closes the lid while held. The keyboard and host port can each hold
+it closed, and both must release it to open it. The session starts with
+stale backing data and uses the
 [streaming loader](https://github.com/fes-system/fes/blob/8da71eb326f3d1dbfa7705d10cca4b487b430a29/sources/libmister-runtime/src/native/de25_nds_stream.hpp) to initialize and
 read back both images, including an unaligned card tail. The first boot
 sleeps twice under HID L. The test checks a partial FV56 frame and silent

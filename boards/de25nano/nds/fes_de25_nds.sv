@@ -129,12 +129,13 @@ module fes_de25_nds #(
     );
 
     // Both independent host pads may drive the same handheld. USB HID
-    // uses Z X Backspace Enter, arrows, W Q A S and L for lid closed.
+    // uses Z X Backspace Enter, arrows, W Q A S, L for lid closed
+    // and M for simulated microphone input.
     wire [7:0] pad = ports[7:0] | ports[15:8];
-    wire [12:0] computer_keys =
-        {hid[15], hid[22], hid[4], hid[20], hid[26], hid[81], hid[82],
+    wire [13:0] computer_keys =
+        {hid[16], hid[15], hid[22], hid[4], hid[20], hid[26], hid[81], hid[82],
          hid[80], hid[79], hid[40], hid[42], hid[27], hid[29]} |
-        {5'b0, pad[1], pad[0], pad[2], pad[3], pad[7], pad[6], pad[5], pad[4]};
+        {6'b0, pad[1], pad[0], pad[2], pad[3], pad[7], pad[6], pad[5], pad[4]};
 
     wire hdmi_vsync_toggle, hdmi_line16_toggle;
     // Each XRGB8888 lane contributes only its low 24 bits. Clear the
