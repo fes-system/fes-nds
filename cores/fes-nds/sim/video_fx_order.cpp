@@ -16,6 +16,7 @@ struct Fan {
 int main() {
     Vnds_video_fx_order d;
     std::mt19937 rng{0x4e4453};
+    std::mt19937 requests{0x46524e54};
     auto step = [&](bool enable=true) {
         d.ce = enable;
         d.clk = 0;
@@ -28,6 +29,17 @@ int main() {
     d.store = d.swap = 0;
     step();
     d.reset = 0;
+    auto swap = [&](unsigned groups, unsigned size) {
+        d.polygons = groups;
+        d.length = size;
+        d.store = 0;
+        d.swap = 1;
+        step(false);
+        if (d.busy) throw std::runtime_error("paused swap accepted");
+        step();
+        d.swap = 0;
+        d.front ^= 1;
+    };
     unsigned lists=0, indices=0, worst=0;
     auto run = [&](unsigned size, unsigned maxFan, bool manual) {
         std::vector<Fan> fans;
@@ -47,13 +59,7 @@ int main() {
                 step();
             }
         }
-        d.length = size;
-        d.polygons = fans.size();
-        d.store = 0;
-        d.swap = 1;
-        step();
-        d.swap = 0;
-        d.front ^= 1;
+        swap(fans.size(),size);
         auto key = [&](const Fan& f) {
             if (manual && f.translucent) return std::make_tuple(true,0u,0u);
             return std::make_tuple(f.translucent,f.bottom,f.top);
@@ -69,7 +75,7 @@ int main() {
             d.polygons = cycles;
             d.first_index = d.length = cycles-1;
             d.translucent = 0;
-            d.top_y = d.bottom_y = 0;
+            d.top_y = d.bottom_y = 127-((cycles-1)&127);
             if (!(rng()%19)) step(false);
             step();
         }
@@ -87,10 +93,45 @@ int main() {
             }
         }
         ++lists;
+        if (maxFan!=1 || size<511) return;
+
+        // Consume the bank filled during the first 512 sort cycles,
+        // without rewriting it. Alternate which bank finishes and which
+        // is interrupted by reset in SEARCH (CE low) or EMIT (CE high).
+        swap(512,512);
+        if (size==(manual ? 512u : 511u)) {
+            for (unsigned i=0; i<(manual ? 258u : 17u); ++i) step();
+            if (!d.busy) throw std::runtime_error("sort stopped before reset");
+            d.reset = 1;
+            step(manual);
+            d.reset = d.front = 0;
+            if (d.busy) throw std::runtime_error("reset failed to cancel sort");
+            return;
+        }
+        for (unsigned i=0; i<132608; ++i) {
+            if (!d.busy) throw std::runtime_error("short concurrent sort");
+            d.request = requests()&511;
+            if (!(requests()%13)) step(false);
+            step();
+        }
+        if (d.busy) throw std::runtime_error("long concurrent sort");
+        // Four descending runs of 128 Y coordinates. An odd stride
+        // permutes all 512 requests, including both ends of each bank.
+        unsigned start=requests(), stride=requests()|1;
+        for (unsigned i=0; i<512; ++i) {
+            unsigned q=(start+stride*i)&511;
+            d.request = q;
+            step();
+            d.request = q^511;
+            for (unsigned j=requests()%4; j>0; --j) step(false);
+            if (d.index!=127-q/4+(q%4)*128)
+                throw std::runtime_error("concurrent bank order or paused read");
+        }
     };
     for (bool manual : {false,true}) {
         for (unsigned size : {0,1,2,3,255,256,257,511,512}) run(size,1,manual);
         for (unsigned i=0; i<128; ++i) run(rng()%513,8,manual);
     }
-    std::printf("PASS GX fan sort, %u lists, %u indices, longest %u enables\n",lists,indices,worst);
+    std::printf("PASS GX fan sort, %u lists, %u indices, longest %u enables, both concurrent banks and reset\n",
+                lists,indices,worst);
 }

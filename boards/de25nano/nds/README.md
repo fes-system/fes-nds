@@ -406,6 +406,22 @@ command queue in registers. After placing those in M20Ks and MLABs
 respectively, the automatic allocator moved the cache, matrix stack and
 polygon groups into registers instead. Keep these assignments explicit.
 
+The first 512-entry sorter put the two group arrays in a generate
+loop. The board synthesis at `3c1f6dc` reported 38,163 dedicated
+registers in the sorter despite the MLAB attributes. Moving the arrays
+and their read ports to module scope at `7b497fd` restored inference.
+For these two revisions, isolated Quartus Pro 26.3 synthesis on
+A5EB013BB23BE4SCS at 100 MHz gave the following estimates.
+
+| Sorter | ALMs | Registers | Inferred simple dual-port MLAB arrays |
+| --- | ---: | ---: | --- |
+| Generated arrays | 16,858 | 38,163 | 512 × 9 |
+| Module-level arrays | 1,825 | 275 | 512 × 9 and two 512 × 37 |
+
+Check the synthesis RAM summary when changing this module. The Yosys
+memory checks passed on both versions. The complete board still needs
+its own fit and timing checks.
+
 | Storage | Depth × width | Instances | Requested memory |
 | --- | ---: | ---: | --- |
 | Backing cache | 512 × 145 | 1 | M20K |
