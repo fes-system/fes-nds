@@ -85,12 +85,15 @@ BASES = (
     # Bank B checks setup and hold on each synchronous reset load.
     _tension('nds-stop-c4', _SESSION + re.escape('port|stopping~C4_') + _SITE),
     _tension('nds-stop', _SESSION + re.escape('port|stopping~') + _BLOCK_INPUT),
-    _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-5]|2[1246])\]~|LessThan_0~(?:[1-6]|3xsyn)_)' +
+    _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-5]|2[124-6])\]~|LessThan_0~(?:[1-6]|3xsyn)_)' +
              _BLOCK_INPUT),
     _tension('nds-enable-copy', _SESSION + r'fraction\[1[25]\]~DUPLICATE_' + _BLOCK_INPUT),
     # C4 copies of these two bits feed both adders and the tick comparator.
     # The independent Bank B review times their reset release in every model.
     _tension('nds-fraction-c4', _SESSION + r'fraction\[(?:14|21)\]~C4_' + _SITE),
+    # The comparator partial result and the block inputs for stage 2
+    # and bit 25 all feed LessThan_0~3xsyn on the same PLL.
+    _tension('nds-enable-c8', _SESSION + re.escape('LessThan_0~3_C8_') + _SITE),
     # Retiming moves bits 13 and 14 to R6 and bit 15 to R4. Only
     # these three copies of the 27-bit accumulator were observed.
     _tension('nds-fraction', _SESSION + r'fraction\[(?:1[34]\]~R6|15\]~R4)_' + _SITE),
