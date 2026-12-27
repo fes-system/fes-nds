@@ -85,23 +85,25 @@ class Characterization(unittest.TestCase):
             self.assertEqual((path / "trial.sta.summary").read_text(), "failure")
             self.assertEqual(gzip.decompress((path / "trial.fit.rpt.gz").read_bytes()), b"report")
 
-    def test_window_header(self):
+    def test_register_headers(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)
             (path / "OWNER").write_text(
                 "owner: fes-nds / test_resources.py\npurpose: header staging\nwhen: after test\n")
-            source = path / "shared-rtl/generated/fes_de25_hps_window.vh"
-            source.parent.mkdir(parents=True)
-            source.write_bytes(b"// window constants\n")
-            qsf, manifest = io.StringIO(), io.StringIO()
-            stage_source(source, path, qsf, manifest)
-            relative = "generated/fes_de25_hps_window.vh"
-            self.assertEqual((path / relative).read_bytes(), source.read_bytes())
-            self.assertEqual(qsf.getvalue(), "")
-            digest = hashlib.sha256(source.read_bytes()).hexdigest()
-            self.assertEqual(manifest.getvalue(), f"{digest} {relative}\n")
-            with self.assertRaises(ValueError):
+            folder = path / "shared-rtl/generated"
+            folder.mkdir(parents=True)
+            for name in ("fes_de25_hps_window.vh", "fes_de25_nds_loader.vh"):
+                source = folder / name
+                source.write_text(f"// {name} constants\n")
+                qsf, manifest = io.StringIO(), io.StringIO()
                 stage_source(source, path, qsf, manifest)
+                relative = "generated/" + name
+                self.assertEqual((path / relative).read_bytes(), source.read_bytes())
+                self.assertEqual(qsf.getvalue(), "")
+                digest = hashlib.sha256(source.read_bytes()).hexdigest()
+                self.assertEqual(manifest.getvalue(), f"{digest} {relative}\n")
+                with self.assertRaises(ValueError):
+                    stage_source(source, path, qsf, manifest)
             with self.assertRaises(ValueError):
                 stage_source(source.with_name("unexpected.vh"), path, qsf, manifest)
 

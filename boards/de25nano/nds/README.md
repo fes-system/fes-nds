@@ -20,7 +20,7 @@ reset withdraws the capture grant without resetting the DRAM PHY.
 | 0x10200 | 256 | FES scanout guard |
 | 0x10300 | 32 | FES computer mailbox transport |
 | 0x10400 | 64 | FES HPS window control |
-| 0x10800 | 64 | DS loader and input |
+| 0x10800 | 64 | DS loader and input (`fes.fabric.de25-nds-loader` 1.0) |
 
 The standard FES computer mailbox owns execution hold, keyboard,
 two controller snapshots and session display. The loader owns image
@@ -137,7 +137,7 @@ relative to the slave. No physical HPS address has been allocated.
 
 | Offset | Access | Data |
 | --- | --- | --- |
-| `00–14` | Loader | ID, status, command, card length, media type and upload progress, at the same offsets as the loader |
+| `00–14` | Loader | ID, status, version (read) or command (write), card length, media type and upload progress, at the same offsets as the loader |
 | `18` | RW | Aligned loader memory cursor, initially `40000000` |
 | `1c` | RW | One loader memory word at the cursor |
 | `20` | RW | Active-high keys in bits 0–11, lid closed in bit 12, pause in bit 13 |
@@ -211,7 +211,7 @@ python3 -B boards/de25nano/nds/test_native.py "$FES_ROOT" cores/fes-nds "$OUTPUT
 The test drives the RTL through the FES GP, display and DE25 MMIO drivers.
 The [original dual-CPU guest](sim/keys.S) reports inputs through shared
 memory. The session starts with stale backing data and uses the
-[streaming loader](../../../cores/fes-nds/host/loader.h) to initialize and
+[streaming loader](https://github.com/fes-system/fes/blob/fb0d06b0661a5a72e571e75f02d215a9479ffa41/sources/libmister-runtime/src/native/de25_nds_stream.hpp) to initialize and
 read back both images, including an unaligned card tail. A second boot
 supplies a saved cartridge image. The test checks rejected identities,
 pause, stop, release, regrant and loss of the transport reset epoch.

@@ -49,8 +49,9 @@ def check_slacks(summary):
 
 
 def stage_source(source, output, qsf, manifest):
-    """Keep the generated window constants at the RTL's relative include path."""
-    header = source.name == "fes_de25_hps_window.vh" and source.parent.name == "generated"
+    """Keep the generated register constants at the RTL's relative include path."""
+    header = source.parent.name == "generated" and source.name in (
+        "fes_de25_hps_window.vh", "fes_de25_nds_loader.vh")
     relative = Path("generated") / source.name if header else Path(source.name)
     target = output / relative
     if target.exists() or not (header or source.suffix in (".sv", ".v")):

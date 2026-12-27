@@ -87,8 +87,7 @@ def configure(fes, archive, output, machine, display, hps, audio, ddr, ramtest, 
         subprocess.run([sys.executable, "-B", HERE / "test_physical.py", fes, project], check=True)
     # The DS component includes the implementation of the scanner in its fileset.
     (local / "fes_de25_min_scanout_hw.tcl").unlink()
-    window = component.SHELL + "shared-rtl/generated/fes_de25_hps_window.vh"
-    sources = {window: (fes / window).read_bytes()}
+    sources = component.control_headers(fes)
     script = project / "integrate-mailbox.tcl"
     script.write_text(component.integrate(script.read_text(), machine, sources))
     top = project / "golden_top.v"
@@ -111,7 +110,7 @@ def configure(fes, archive, output, machine, display, hps, audio, ddr, ramtest, 
     record = {
         "core": "fes.nds", "build_id": build_id, "scope": "standard-core-board-integration",
         "model": "nds", "expansion_socket": False, "runtime_admission": "not-qualified",
-        "computer_offset": component.COMPUTER_BASE, "loader_offset": component.LOADER_BASE,
+        "computer_offset": component.COMPUTER_BASE, "loader_offset": component.loader_offset(sources),
         "machine_clock_hz": 100000000,
         "standard_sdc_sha256": digest(sdc), "identity": identity,
         "audio": sound, "audio_pll": display.pll_parameters((local / "av_pll.ip").read_bytes()),

@@ -21,16 +21,18 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Get the shared FES processor and display capture
+      - name: Get the shared processor, display capture and DS host code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: fes-system/fes
-          ref: 915868c4125dc00390d7b8dc4ab6faa2459ce199
+          ref: fb0d06b0661a5a72e571e75f02d215a9479ffa41
           path: fes
           sparse-checkout: |
             sources/misteross/cores/fes-common/rtl/arm
             sources/misteross/cores/fes-common/generated
             sources/misteross/boards/de25nano
+            sources/libmister-runtime/src/native/generated
+            sources/libmister-runtime/tools
           persist-credentials: false
       - name: Exercise standalone blocks, boot both processors and check generic synthesis
         run: make -C cores/fes-nds FES_ROOT="$GITHUB_WORKSPACE/fes" test diagnostic synth board-guest

@@ -120,6 +120,7 @@ struct Test {
 
     void edges() {
         check(read(0)==0x4e445331 && !(read(4)&1),"ID or calibration");
+        check(read(8)==0x00010000,"loader version before calibration");
         write(8,load,15,true);
         d.memory_ready=1;
         write(8,run,15,true);
@@ -145,6 +146,7 @@ struct Test {
         write(8,load);
         write(card,0x12345678,5);
         check(read(20)==0,"partial word advanced card");
+        check(read(8)==0x00010000,"loader version during LOAD");
         write(card,0xdeadbeef,10);
         check(read(20)==4 && read(card)==0xde34be78,"card lane tracking");
         for (unsigned i=4; i<512; i+=4) write(card+i,i);

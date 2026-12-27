@@ -4,6 +4,8 @@ CROSS ?= arm-none-eabi-
 JOBS ?= 4
 YOSYS ?= yosys
 FES_ROOT ?= ../../../../../
+RUNTIME := $(abspath $(FES_ROOT)/sources/libmister-runtime)
+IMAGE_HEADERS := $(addprefix $(RUNTIME)/src/native/,de25_nds_image.hpp de25_nds_bootstrap.hpp generated/fes_de25_nds_loader.hpp)
 ARM := $(FES_ROOT)/sources/misteross/cores/fes-common/rtl/arm/fes_arm.sv
 RTL := $(wildcard rtl/*.sv)
 DE25 := $(FES_ROOT)/sources/misteross/boards/de25nano
@@ -16,8 +18,9 @@ DISPLAY := ../../boards/de25nano/nds/nds_display.sv $(DE25)/shared-rtl/fes_de25_
 GUARD := $(FES_ROOT)/sources/misteross/cores/fes-common/rtl/fes_hps_ddr_guard.v
 GUARD_RESET := -DFES_HPS_DDR_GUARD_RESET=1
 HOST_PORT := ../../boards/de25nano/nds/nds_host_port.sv
-WINDOW_HEADER := $(DE25)/shared-rtl/generated/fes_de25_hps_window.vh
-WINDOW_INCLUDE := -I$(DE25)/shared-rtl
+LOADER_HEADER := $(DE25)/shared-rtl/generated/fes_de25_nds_loader.vh
+SESSION_HEADERS := $(LOADER_HEADER) $(DE25)/shared-rtl/generated/fes_de25_hps_window.vh
+SHARED_INCLUDE := -I$(DE25)/shared-rtl
 SESSION := $(RTL) $(ARM) $(DISPLAY) $(HOST_PORT) ../../boards/de25nano/nds/nds_session.sv \
 	$(DE25)/shared-rtl/fes_de25_hps_window_control.v \
 	$(DE25)/shared-rtl/fes_de25_pcm_capture.v $(DE25)/shared-rtl/fes_de25_hps_window_capture.v \
@@ -60,13 +63,13 @@ build/emif/Vnds_emif_tb: $(EMIF) $(BOARD)/sim/nds_emif_tb.sv Makefile | build/OW
 	$(VERILATOR) $(VFLAGS) -Wno-PINCONNECTEMPTY --binary --timing --timescale 1ns/1ps -j $(JOBS) \
 		--top-module nds_emif_tb --Mdir $(@D) $(EMIF) $(BOARD)/sim/nds_emif_tb.sv
 
-build/emif_link/Vnds_emif_link_tb: $(SESSION) $(WINDOW_HEADER) $(EMIF) $(BOARD)/sim/nds_emif_link_tb.sv sim/session.vlt Makefile | build/OWNER
+build/emif_link/Vnds_emif_link_tb: $(SESSION) $(SESSION_HEADERS) $(EMIF) $(BOARD)/sim/nds_emif_link_tb.sv sim/session.vlt Makefile | build/OWNER
 	$(VERILATOR) $(VFLAGS) -Wno-PINCONNECTEMPTY --binary --timing --timescale 1ns/1ps -j $(JOBS) \
-		--top-module nds_emif_link_tb --Mdir $(@D) $(WINDOW_INCLUDE) $(GUARD_RESET) sim/session.vlt \
+		--top-module nds_emif_link_tb --Mdir $(@D) $(SHARED_INCLUDE) $(GUARD_RESET) sim/session.vlt \
 		$(SESSION) $(EMIF) $(BOARD)/sim/nds_emif_link_tb.sv
 
-build/host_port/Vnds_host_port: $(HOST_PORT) sim/host_port.cpp Makefile | build/OWNER
-	$(VERILATOR) $(VFLAGS) --top-module nds_host_port $(COMMON) --Mdir $(@D) \
+build/host_port/Vnds_host_port: $(HOST_PORT) $(LOADER_HEADER) sim/host_port.cpp Makefile | build/OWNER
+	$(VERILATOR) $(VFLAGS) $(SHARED_INCLUDE) --top-module nds_host_port $(COMMON) --Mdir $(@D) \
 		-CFLAGS "-std=c++17" $(HOST_PORT) $(abspath sim/host_port.cpp)
 
 build/geometry_fifo/Vnds_video_fifo: rtl/nds_video_fifo.sv sim/geometry_fifo.cpp Makefile | build/OWNER
@@ -84,8 +87,8 @@ build/display/Vnds_display: $(DISPLAY) sim/display.cpp Makefile | build/OWNER
 build/controls: sim/controls.cpp sim/controls.h Makefile | build/OWNER
 	$(CXX) -std=c++17 -Wall -Wextra -Werror $(SDL_FLAGS) $< $(SDL_LIBS) -o $@
 
-build/image_test build/inspect: build/%: sim/%.cpp sim/image.h host/image.h sim/storage.h sim/input.h build/bootstrap.h Makefile | build/OWNER
-	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ibuild $< -o $@
+build/image_test build/inspect: build/%: sim/%.cpp sim/image.h $(IMAGE_HEADERS) sim/storage.h sim/input.h Makefile | build/OWNER
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -I$(RUNTIME)/src $< -o $@
 
 # Reuse the pinned DE25 derivation so the window and its guard discard
 # outstanding commands together on a bridge reset.
@@ -93,7 +96,7 @@ build/fes_hps_ddr_guard.v: $(GUARD) $(DE25)/pc386/derive.py Makefile | build/OWN
 	python3 -B -c 'from pathlib import Path; import sys; sys.path.insert(0,sys.argv[1]); from derive import retarget_window_guard; Path(sys.argv[3]).write_bytes(retarget_window_guard(Path(sys.argv[2]).read_bytes())[0])' "$(DE25)/pc386" "$<" "$@"
 
 lint: build/fes_hps_ddr_guard.v
-	$(VERILATOR) --lint-only $(VFLAGS) $(WINDOW_INCLUDE) $(GUARD_RESET) --top-module nds_session sim/session.vlt $(SESSION)
+	$(VERILATOR) --lint-only $(VFLAGS) $(SHARED_INCLUDE) $(GUARD_RESET) --top-module nds_session sim/session.vlt $(SESSION)
 
 build/OWNER:
 	mkdir -p build
@@ -129,12 +132,9 @@ build/clock7.bin: diagnostic/clock9.S Makefile | build/OWNER
 	$(CROSS)as --defsym ARM7=1 -o build/clock7.o $<
 	$(CROSS)objcopy -O binary -j .text build/clock7.o $@
 
-build/boot%.bin: diagnostic/bootstrap.S Makefile | build/OWNER
-	$(CROSS)as --defsym ARM$*=1 -o build/boot$*.o $<
-	$(CROSS)objcopy -O binary -j .text build/boot$*.o $@
-
-build/bootstrap.h: build/boot9.bin build/boot7.bin
-	python3 -c 'from pathlib import Path; [print("constexpr unsigned char", p.stem, "[] = {", ",".join(map(str,p.read_bytes())), "};") for p in map(Path, "$^".split())]' > $@
+.PHONY: check-bootstrap
+check-bootstrap:
+	python3 $(RUNTIME)/tools/de25_nds_bootstrap.py --cross "$(CROSS)"
 
 build/panels.nds: build/arm9.bin build/arm7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/arm7.bin $@
@@ -145,9 +145,9 @@ build/cube.nds build/overload.nds: build/%.nds: build/%9.bin build/arm7.bin diag
 build/%.nds: build/%9.bin build/%7.bin diagnostic/image.py
 	python3 diagnostic/image.py $(filter %.bin,$^) $@
 
-$(SIM): $(RTL) $(ARM) sim/machine.cpp sim/panels.h sim/beacon.h sim/cube.h sim/image.h host/image.h sim/storage.h sim/input.h sim/checkpoint.h sim/controls.h sim/clock.h build/bootstrap.h Makefile | build/OWNER
-	$(VERILATOR) $(VFLAGS) --top-module nds_machine $(COMMON) --savable --Mdir $(@D) \
-		-CFLAGS "-std=c++17 -I$(abspath build) $(SDL_FLAGS)" -LDFLAGS "$(SDL_LIBS)" \
+$(SIM): $(RTL) $(ARM) $(LOADER_HEADER) sim/machine.cpp sim/panels.h sim/beacon.h sim/cube.h sim/image.h $(IMAGE_HEADERS) sim/storage.h sim/input.h sim/checkpoint.h sim/controls.h sim/clock.h Makefile | build/OWNER
+	$(VERILATOR) $(VFLAGS) $(SHARED_INCLUDE) --top-module nds_machine $(COMMON) --savable --Mdir $(@D) \
+		-CFLAGS "-std=c++17 -I$(RUNTIME)/src $(SDL_FLAGS)" -LDFLAGS "$(SDL_LIBS)" \
 		$(RTL) $(ARM) $(abspath sim/machine.cpp)
 
 machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/clock.nds build/overload.nds
@@ -172,23 +172,23 @@ board-guest: build/board_guest/Vnds_board_guest build/touch.nds
 build/fes_de25_computer_transport.v: $(DE25)/zx81-hps/fes_de25_computer.v $(DE25)/machine/transport.py Makefile | build/OWNER
 	python3 -B -c 'from pathlib import Path; import runpy,sys; Path(sys.argv[3]).write_bytes(runpy.run_path(sys.argv[1])["transport"](Path(sys.argv[2]).read_bytes())[0])' "$(DE25)/machine/transport.py" "$<" "$@"
 
-build/board_guest/Vnds_board_guest: $(SESSION) $(WINDOW_HEADER) $(BOARD_GUEST) $(BOARD_HEADERS) \
-	sim/session.vlt sim/session.cpp sim/board_guest.h sim/image.h host/image.h sim/panels.h build/bootstrap.h Makefile | build/OWNER
-	$(VERILATOR) $(VFLAGS) -Wno-PINCONNECTEMPTY --assert $(WINDOW_INCLUDE) -I$(DE25)/scanout \
+build/board_guest/Vnds_board_guest: $(SESSION) $(SESSION_HEADERS) $(BOARD_GUEST) $(BOARD_HEADERS) \
+	sim/session.vlt sim/session.cpp sim/board_guest.h sim/image.h $(IMAGE_HEADERS) sim/panels.h Makefile | build/OWNER
+	$(VERILATOR) $(VFLAGS) -Wno-PINCONNECTEMPTY --assert $(SHARED_INCLUDE) -I$(DE25)/scanout \
 		-I$(DE25)/zx81-hps -I$(BOARD_COMMON)/generated $(GUARD_RESET) \
 		--top-module nds_board_guest $(COMMON) --Mdir $(@D) \
-		-CFLAGS "-std=c++17 -I$(abspath build) -DNDS_BOARD_GUEST" \
+		-CFLAGS "-std=c++17 -I$(RUNTIME)/src -DNDS_BOARD_GUEST" \
 		sim/session.vlt $(SESSION) $(BOARD_GUEST) $(abspath sim/session.cpp)
 
-build/session/Vnds_session: $(SESSION) $(WINDOW_HEADER) sim/session.vlt sim/session.cpp sim/image.h host/image.h sim/panels.h build/bootstrap.h Makefile | build/OWNER
-	$(VERILATOR) $(VFLAGS) $(WINDOW_INCLUDE) $(GUARD_RESET) --top-module nds_session $(COMMON) --Mdir $(@D) \
-		-CFLAGS "-std=c++17 -I$(abspath build)" sim/session.vlt $(SESSION) $(abspath sim/session.cpp)
+build/session/Vnds_session: $(SESSION) $(SESSION_HEADERS) sim/session.vlt sim/session.cpp sim/image.h $(IMAGE_HEADERS) sim/panels.h Makefile | build/OWNER
+	$(VERILATOR) $(VFLAGS) $(SHARED_INCLUDE) $(GUARD_RESET) --top-module nds_session $(COMMON) --Mdir $(@D) \
+		-CFLAGS "-std=c++17 -I$(RUNTIME)/src" sim/session.vlt $(SESSION) $(abspath sim/session.cpp)
 
-build/loader/Vnds_loader: $(RTL) $(ARM) sim/loader.cpp sim/image.h host/image.h build/bootstrap.h Makefile | build/OWNER
-	$(VERILATOR) $(VFLAGS) --top-module nds_loader $(COMMON) --Mdir $(@D) \
-		-CFLAGS "-std=c++17 -I$(abspath build)" $(RTL) $(ARM) $(abspath sim/loader.cpp)
+build/loader/Vnds_loader: $(RTL) $(ARM) $(LOADER_HEADER) sim/loader.cpp sim/image.h $(IMAGE_HEADERS) Makefile | build/OWNER
+	$(VERILATOR) $(VFLAGS) $(SHARED_INCLUDE) --top-module nds_loader $(COMMON) --Mdir $(@D) \
+		-CFLAGS "-std=c++17 -I$(RUNTIME)/src" $(RTL) $(ARM) $(abspath sim/loader.cpp)
 
-diagnostic: machine build/session/Vnds_session build/loader/Vnds_loader
+diagnostic: check-bootstrap machine build/session/Vnds_session build/loader/Vnds_loader
 	build/loader/Vnds_loader build/probe.nds
 	$(SIM) build/cube.nds --cube --capture build/cube.ppm
 	build/session/Vnds_session build/probe.nds build/save.nds build/cube.nds build/cube.ppm build/panels.nds build/touch.nds
@@ -234,8 +234,8 @@ DOT_CHECK := wreduce nds_video_matrix; select -assert-count 4 nds_video_matrix/t
 	nds_video_matrix/r:A_SIGNED=1 %i nds_video_matrix/r:B_SIGNED=1 %i;
 
 synth: build/fes_hps_ddr_guard.v
-	$(YOSYS) -Q -p 'read_verilog -sv $(WINDOW_INCLUDE) $(GUARD_RESET) $(SESSION); hierarchy -check -top nds_session; proc; opt; memory -nomap; check -assert; $(MEM_CHECKS) $(DOT_CHECK) stat'
+	$(YOSYS) -Q -p 'read_verilog -sv $(SHARED_INCLUDE) $(GUARD_RESET) $(SESSION); hierarchy -check -top nds_session; proc; opt; memory -nomap; check -assert; $(MEM_CHECKS) $(DOT_CHECK) stat'
 
 .PHONY: session-sources
 session-sources: build/fes_hps_ddr_guard.v
-	@printf '%s\n' $(SESSION) $(WINDOW_HEADER)
+	@printf '%s\n' $(SESSION) $(SESSION_HEADERS)

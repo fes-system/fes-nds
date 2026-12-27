@@ -8,9 +8,31 @@ import subprocess
 
 HERE = Path(__file__).resolve().parent
 COMPUTER_BASE = 0x10300
-LOADER_BASE = 0x10800
 COMPONENT = "fes_de25_nds"
 SHELL = "sources/misteross/boards/de25nano/"
+LOADER_HEADER = SHELL + "shared-rtl/generated/fes_de25_nds_loader.vh"
+
+
+def control_headers(fes):
+    window = SHELL + "shared-rtl/generated/fes_de25_hps_window.vh"
+    return {name: (fes / name).read_bytes() for name in (window, LOADER_HEADER)}
+
+
+def loader_offset(sources):
+    """Use the same generated address for the platform and the native host."""
+    text = sources[LOADER_HEADER].decode()
+
+    def value(name):
+        matches = re.findall(rf"^`define FES_DE25_NDS_LOADER_{name} 32'h([0-9a-f]{{8}})$", text, re.M)
+        if len(matches) != 1:
+            raise ValueError(f"missing DS loader constant {name}")
+        return int(matches[0], 16)
+
+    offset = value("PERIPHERAL_OFFSET")
+    if value("SPAN") != 64 or offset % 64:
+        raise ValueError("DS loader requires an aligned 64-byte register page")
+    return offset
+
 
 
 def fileset(fes, core):
@@ -91,7 +113,8 @@ def replace_once(text, before, after):
 def integrate(script, machine, sources):
     """Transform the existing scanout integration after its platform checks."""
     offset = machine.window_offset(sources)
-    if abs(offset - LOADER_BASE) < 64 or abs(offset - COMPUTER_BASE) < 64:
+    base = loader_offset(sources)
+    if min(abs(offset - base), abs(offset - COMPUTER_BASE), abs(base - COMPUTER_BASE)) < 64:
         raise ValueError("DS host resources overlap")
     old = "add_instance fes_scanout fes_de25_min_scanout 1.0"
     script = replace_once(script, old, f"add_instance fes_scanout {COMPONENT} 1.0")
@@ -104,7 +127,7 @@ def integrate(script, machine, sources):
               "add_connection pb_cpu_0.m0 fes_scanout.computer\n"
               f"set_connection_parameter_value pb_cpu_0.m0/fes_scanout.computer baseAddress {COMPUTER_BASE:#x}\n"
               "add_connection pb_cpu_0.m0 fes_scanout.loader\n"
-              f"set_connection_parameter_value pb_cpu_0.m0/fes_scanout.loader baseAddress {LOADER_BASE:#x}\n")
+              f"set_connection_parameter_value pb_cpu_0.m0/fes_scanout.loader baseAddress {base:#x}\n")
     child = top = ""
     for name in ("audio", "fpga_ddr"):
         port = "fes_scanout_" + name

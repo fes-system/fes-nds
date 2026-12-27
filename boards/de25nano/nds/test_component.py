@@ -65,8 +65,8 @@ def check_graph(fes, stage):
     spec = importlib.util.spec_from_file_location("machine", board / "machine/board.py")
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
-    header = c.SHELL + "shared-rtl/generated/fes_de25_hps_window.vh"
-    src = {header: (fes / header).read_bytes()}
+    src = c.control_headers(fes)
+    assert src[c.LOADER_HEADER] == (stage / "generated/fes_de25_nds_loader.vh").read_bytes()
     # As in the scanout builder, the child is saved before the top connects.
     child = (board / "scanout/integrate_min.tcl").read_text()
     top = ("add_interface fes_scanout_video conduit end\n"
@@ -87,6 +87,16 @@ def check_graph(fes, stage):
     assert "fes_scanout.computer baseAddress 0x10300" in script
     assert "fes_scanout.loader baseAddress 0x10800" in script
     assert "ENABLE_RESPONSE 1" in script
+    # Reject a changed slave span or a base overlapping either of the
+    # other two control pages, even if the remaining graph is valid.
+    for old, new in ((b"00000040", b"00000080"), (b"00010800", b"00010300"),
+                     (b"00010800", b"00010400")):
+        bad = {**src, c.LOADER_HEADER: src[c.LOADER_HEADER].replace(old, new)}
+        try:
+            c.integrate(text, m, bad)
+        except ValueError:
+            continue
+        raise AssertionError("accepted invalid loader resource")
     for invalid in (text + child, child, text.replace("fes_de25_min_scanout", "missing")):
         try:
             c.integrate(invalid, m, src)

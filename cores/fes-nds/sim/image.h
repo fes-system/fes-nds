@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "../host/image.h"
+#include "native/de25_nds_image.hpp"
 #include <fstream>
 
 using nds::Bytes;

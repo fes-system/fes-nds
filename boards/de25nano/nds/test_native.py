@@ -18,14 +18,14 @@ def proof(fes, core, output):
     def run(*args, cwd=output, timeout=30):
         subprocess.run(args, cwd=cwd, check=True, timeout=timeout)
 
-    run("make", "-s", f"FES_ROOT={fes}", "build/bootstrap.h", cwd=core)
+    run("make", "-s", f"FES_ROOT={fes}", "check-bootstrap", cwd=core)
     c.stage_component(fes, core, stage)
     for cpu in (9, 7):
         run("arm-none-eabi-as", "--defsym", f"ARM{cpu}=1", "-o", f"keys{cpu}.o", board / "sim/keys.S")
         run("arm-none-eabi-objcopy", "-O", "binary", "-j", ".text", f"keys{cpu}.o", f"keys{cpu}.bin")
     run(sys.executable, "-B", core / "diagnostic/image.py", "keys9.bin", "keys7.bin", "keys.nds")
     includes = " ".join("-I" + str(p) for p in (runtime / "src", runtime / "include",
-                      runtime / "tests/support", core / "build", core / "sim"))
+                      runtime / "tests/support", core / "sim"))
     sources = [runtime / "src/native" / (f + ".cpp") for f in ("fes_gp", "artifacts", "diagnostic", "menu_display")]
     rtl = sorted(p.name for p in stage.iterdir() if p.suffix in (".sv", ".v"))
     run("verilator", "--cc", "--exe", "--build", "-j", "2", "--Mdir", obj,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A 64-byte Avalon-MM slave for a single-beat host clock bridge. The
 // machine and this port share one clock. Only the loader accesses Bank B.
+`include "generated/fes_de25_nds_loader.vh"
 module nds_host_port (
     input  logic clk, reset,
     input  logic [5:0] avs_address,
@@ -30,8 +31,9 @@ module nds_host_port (
     logic [31:0] cursor, time_low, local_data;
     logic writable;
     wire [31:0] data = avs_writedata;
-    wire indirect = avs_address == 'h1c;
-    wire forward = avs_address <= 'h14 || indirect;
+    wire [31:0] offset = {26'd0,avs_address};
+    wire indirect = offset == `FES_DE25_NDS_LOADER_DATA_OFFSET;
+    wire forward = offset <= `FES_DE25_NDS_LOADER_PROGRESS_OFFSET || indirect;
     wire malformed = avs_read == avs_write || !avs_burstcount || |avs_address[1:0] ||
                      avs_byteenable == 0 || (indirect && cursor[31:30] != 2'b01);
     wire fail = host_error || host_readdatavalid != reading;
@@ -46,28 +48,32 @@ module nds_host_port (
     // aperture may alias the loader's command registers.
     always_comb begin
         writable = 0;
-        case (avs_address)
-            'h18: begin
+        case (offset)
+            `FES_DE25_NDS_LOADER_CURSOR_OFFSET: begin
                 local_data = cursor;
                 writable = data[31:30] == 2'b01 && data[1:0] == 0;
             end
-            'h20: begin
+            `FES_DE25_NDS_LOADER_KEYS_OFFSET: begin
                 local_data = {18'd0,pause,lid_closed,keys};
                 writable = data[31:14] == 0;
             end
-            'h24: begin
+            `FES_DE25_NDS_LOADER_TOUCH_OFFSET: begin
                 local_data = {pen_down,3'd0,touch_y,4'd0,touch_x};
                 writable = {data[30:28],data[15:12]} == 0;
             end
-            'h28: begin
+            `FES_DE25_NDS_LOADER_MIC_OFFSET: begin
                 local_data = {20'd0,mic_sample};
                 writable = data[31:12] == 0;
             end
-            'h2c: local_data = {27'd0,memory_fault,running,grant_valid,window_idle,drained};
-            'h30: begin local_data = time_low; writable = 1; end
-            'h34: begin local_data = {8'd0,rtc_bcd[55:32]}; writable = data[31:24] == 0; end
-            'h38: local_data = pc[31:0];
-            'h3c: local_data = pc[63:32];
+            `FES_DE25_NDS_LOADER_SESSION_STATUS_OFFSET:
+                local_data = {27'd0,memory_fault,running,grant_valid,window_idle,drained};
+            `FES_DE25_NDS_LOADER_RTC_LOW_OFFSET: begin local_data = time_low; writable = 1; end
+            `FES_DE25_NDS_LOADER_RTC_HIGH_OFFSET: begin
+                local_data = {8'd0,rtc_bcd[55:32]};
+                writable = data[31:24] == 0;
+            end
+            `FES_DE25_NDS_LOADER_ARM9_PC_OFFSET: local_data = pc[31:0];
+            `FES_DE25_NDS_LOADER_ARM7_PC_OFFSET: local_data = pc[63:32];
             default: local_data = '1;
         endcase
     end
@@ -79,7 +85,7 @@ module nds_host_port (
         if (reset) begin
             state <= IDLE;
             stopping <= 0;
-            cursor <= 'h40000000;
+            cursor <= `FES_DE25_NDS_LOADER_RAM_BASE;
             keys <= 0;
             lid_closed <= 0;
             pause <= 0;
@@ -92,26 +98,28 @@ module nds_host_port (
         end else case (state)
             IDLE: if (avs_read || avs_write) begin
                 if (!malformed && forward) begin
-                    host_address <= indirect ? cursor : {26'd0,avs_address};
+                    host_address <= indirect ? cursor : offset;
                     host_byteenable <= avs_byteenable;
                     host_writedata <= data;
                     increment <= indirect;
                     reading <= avs_read;
-                    stopping <= avs_write && avs_address == 8 && &avs_byteenable &&
-                                data == 32'h53544f50;
+                    stopping <= avs_write && &avs_byteenable &&
+                                offset == `FES_DE25_NDS_LOADER_CMD_OFFSET &&
+                                data == `FES_DE25_NDS_LOADER_CMD_STOP;
                     state <= ISSUE;
                 end else begin
                     avs_readdatavalid <= avs_read;
                     avs_writeresponsevalid <= !avs_read;
                     avs_readdata <= malformed ? '1 : local_data;
                     if (malformed || local_error) avs_response <= 2;
-                    else if (avs_write) case (avs_address)
-                        'h18: cursor <= data;
-                        'h20: {pause,lid_closed,keys} <= data[13:0];
-                        'h24: {pen_down,touch_y,touch_x} <= {data[31],data[27:16],data[11:0]};
-                        'h28: mic_sample <= data[11:0];
-                        'h30: time_low <= data;
-                        'h34: rtc_bcd <= {data[23:0],time_low};
+                    else if (avs_write) case (offset)
+                        `FES_DE25_NDS_LOADER_CURSOR_OFFSET: cursor <= data;
+                        `FES_DE25_NDS_LOADER_KEYS_OFFSET: {pause,lid_closed,keys} <= data[13:0];
+                        `FES_DE25_NDS_LOADER_TOUCH_OFFSET:
+                            {pen_down,touch_y,touch_x} <= {data[31],data[27:16],data[11:0]};
+                        `FES_DE25_NDS_LOADER_MIC_OFFSET: mic_sample <= data[11:0];
+                        `FES_DE25_NDS_LOADER_RTC_LOW_OFFSET: time_low <= data;
+                        `FES_DE25_NDS_LOADER_RTC_HIGH_OFFSET: rtc_bcd <= {data[23:0],time_low};
                         default: ;
                     endcase
                 end

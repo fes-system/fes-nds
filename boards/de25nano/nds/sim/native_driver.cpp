@@ -9,12 +9,13 @@
 #include "native/linux/de25_computer_mmio.hpp"
 #include "de25_standard_descriptor.hpp"
 #include "image.h"
-#include "../host/loader.h"
+#include "native/de25_nds_stream.hpp"
 #include <chrono>
 #include <cstdio>
 #include <optional>
 using namespace mister;
 using namespace mister::native;
+using namespace mister::native::generated;
 
 void pass(const Error& e,const char* op) {
     if (!e.ok()) throw std::runtime_error(std::string(op)+" "+e.message);
@@ -30,7 +31,12 @@ struct Card {
     }
 };
 
-constexpr uint32_t loader_base = 0x10800;
+constexpr auto loader_base = FesDe25NdsLoaderPeripheralOffset;
+constexpr auto idle = FesDe25NdsLoaderSessionDrained | FesDe25NdsLoaderSessionWindowIdle;
+constexpr auto granted = idle | FesDe25NdsLoaderSessionGrantValid;
+constexpr auto held = FesDe25NdsLoaderStatusMemoryReady | FesDe25NdsLoaderStatusDrained;
+constexpr auto staged = held | FesDe25NdsLoaderStatusStaging | FesDe25NdsLoaderStatusLoaded;
+constexpr auto stop_mask = held | FesDe25NdsLoaderStatusRunning | FesDe25NdsLoaderStatusMemoryFault;
 
 struct Board final : Mmio, Clock {
     Vfes_de25_nds d;
@@ -100,7 +106,7 @@ struct Board final : Mmio, Clock {
         }
     }
     Error Read32(uint32_t off,uint32_t* value) override {
-        if (off>=loader_base && off<loader_base+64) {
+        if (off>=loader_base && off<loader_base+FesDe25NdsLoaderSpan) {
             *value=reg(off-loader_base);
             return {};
         }
@@ -113,7 +119,7 @@ struct Board final : Mmio, Clock {
         *value=d.computer_readdata; return {};
     }
     Error Write32(uint32_t off,uint32_t value) override {
-        if (off>=loader_base && off<loader_base+64) {
+        if (off>=loader_base && off<loader_base+FesDe25NdsLoaderSpan) {
             reg(off-loader_base,value);
             return {};
         }
@@ -151,19 +157,20 @@ struct Board final : Mmio, Clock {
         check(window(8)==6,"window not idle");
         window(0x10,0x30000000); window(0x18,0x10000000); window(0x1c,epoch); window(12,1);
         step(15);
-        check(window(8)==7 && reg(0x2c)==7,"grant not synchronized");
+        check(window(8)==7 && reg(FesDe25NdsLoaderSessionStatusOffset)==granted,"grant not synchronized");
     }
     void drain() {
-        for(int i=0;i<512 && reg(0x2c)!=7;i++) step();
+        for(int i=0;i<512 && reg(FesDe25NdsLoaderSessionStatusOffset)!=granted;i++) step();
         step(16);
-        check(window(8)==7 && reg(0x2c)==7 && !ar && !aw && !w && !bresp && !beats,"failed drain");
+        check(window(8)==7 && reg(FesDe25NdsLoaderSessionStatusOffset)==granted &&
+              !ar && !aw && !w && !bresp && !beats,"failed drain");
         window(12,2); step(16);
-        check(window(8)==6 && reg(0x2c)==3,"failed clear");
+        check(window(8)==6 && reg(FesDe25NdsLoaderSessionStatusOffset)==idle,"failed clear");
     }
     void stage(const nds::LaunchImage<Card>& image, const Bytes* save) {
         check(d.exec_reset,"guest must be held during staging");
         image.stage(*this,*this,NowMs()+600000,save,loader_base);
-        check(d.exec_reset && reg(4)==0x39,"staging released guest");
+        check(d.exec_reset && reg(FesDe25NdsLoaderStatusOffset)==staged,"staging released guest");
         check(word(ram,0x800000)==(save ? word(*save,0) : 0xffffffffu),"backup staging");
         check(word(ram,0x93fffc)==0xffffffffu,"erased firmware");
         check(word(ram,0x418000)==0xacacacacu && word(ram,0x435000)==0xacacacacu,"reserved RAM changed");
@@ -177,7 +184,8 @@ struct Board final : Mmio, Clock {
             step();
         }
         std::fprintf(stderr,"keys %x received %08x %08x PCs %08x %08x\n",
-            expected,word(ram,0x10000),word(ram,0x10004),reg(0x38),reg(0x3c));
+            expected,word(ram,0x10000),word(ram,0x10004),
+            reg(FesDe25NdsLoaderArm9PcOffset),reg(FesDe25NdsLoaderArm7PcOffset));
         throw std::runtime_error("guest input mismatch");
     }
 };
@@ -221,23 +229,40 @@ int main(int argc,char** argv) try {
           info.picture.y==0 && info.picture.w==960 && info.picture.h==720,"display layout");
     check(!display.SetPresenterSuppressed(true,deadline).ok(),"enabled presenter while quiesced");
     std::puts("PASS standard shell admission, reject unknown DS loader, reject wrong build, identify, quiesce and configure");
-    constexpr unsigned run=0x52554e21, stop=0x53544f50;
+    // A loader from another version must fail the probe before the first write.
+    struct WrongVersion {
+        unsigned reads=0;
+        bool wrote=false;
+        Error Read32(uint32_t off,uint32_t* value) {
+            ++reads;
+            *value=off==loader_base+FesDe25NdsLoaderIdOffset ? FesDe25NdsLoaderId : 0x00020000;
+            return {};
+        }
+        Error Write32(uint32_t,uint32_t) { wrote=true; return {}; }
+    } wrong;
+    bool rejected=false;
+    try { image.stage(wrong,b,b.NowMs()+30000,nullptr,loader_base); }
+    catch (const std::runtime_error&) { rejected=true; }
+    check(rejected && wrong.reads==2 && !wrong.wrote,"wrong loader version reached staging");
+    std::puts("PASS incompatible DS loader version rejected before writes");
     b.stage(image,nullptr);
     check(std::equal(card.data.begin(),card.data.end(),b.rom.begin()) &&
           b.rom[card.data.size()]==0x24,"bad card tail strobes");
     deadline=b.NowMs()+30000;
     pass(driver.Start(ctx,deadline).error,"release without grant");
-    b.reg(8,run,true);
-    check(b.d.exec_reset && b.reg(4)==0x39,"started without grant");
+    b.reg(FesDe25NdsLoaderCmdOffset,FesDe25NdsLoaderCmdRun,true);
+    check(b.d.exec_reset && b.reg(FesDe25NdsLoaderStatusOffset)==staged,"started without grant");
     pass(driver.Quiesce(ctx,deadline).error,"hold loaded image");
     b.grant(1);
-    b.reg(8,run,true);
+    b.reg(FesDe25NdsLoaderCmdOffset,FesDe25NdsLoaderCmdRun,true);
     pass(driver.Start(ctx,deadline).error,"release");
-    check(b.d.exec_reset && b.reg(4)==0x39,"mailbox started guest");
-    b.reg(0x20,0x2000);
-    b.reg(8,run);
+    check(b.d.exec_reset && b.reg(FesDe25NdsLoaderStatusOffset)==staged,"mailbox started guest");
+    b.reg(FesDe25NdsLoaderKeysOffset,FesDe25NdsLoaderPause);
+    b.reg(FesDe25NdsLoaderCmdOffset,FesDe25NdsLoaderCmdRun);
     b.step(1000);
-    check(b.reg(0x2c)==12 && word(b.ram,0x10000)==0 && word(b.ram,0x10004)==0,"pause failed");
+    constexpr auto active = FesDe25NdsLoaderSessionRunning | FesDe25NdsLoaderSessionGrantValid;
+    check(b.reg(FesDe25NdsLoaderSessionStatusOffset)==active &&
+          word(b.ram,0x10000)==0 && word(b.ram,0x10004)==0,"pause failed");
     pass(display.Enable(deadline),"enable display");
     pass(display.ReadInfo(deadline,&info),"running display");
     check(info.enabled && !info.quiesced && !info.faulted,"wrong active display");
@@ -247,7 +272,7 @@ int main(int argc,char** argv) try {
     check(!display.Submit(0,1,deadline).ok(),"GP bypassed kernel scanout");
     pass(display.SetPresenterSuppressed(false,deadline),"CPU HDMI release");
     std::puts("PASS CPU HDMI presenter claim, crop, release, invalid state and kernel-only submission");
-    b.reg(0x20,0); b.keys(0);
+    b.reg(FesDe25NdsLoaderKeysOffset,0); b.keys(0);
     std::puts("PASS staged dual CPU program, RUN blocked until grant and release, pause, display enable");
     const unsigned hid[]={29,27,42,40,79,80,82,81,26,20,4,22};
     for(unsigned i=0;i<12;i++){
@@ -267,15 +292,16 @@ int main(int argc,char** argv) try {
     }
     pass(driver.SetController(0,0x1,0,deadline),"pad up");
     pass(driver.SetController(1,0x10,0,deadline),"pad A");
-    b.reg(0x20,0x400); b.keys(0x441);
+    b.reg(FesDe25NdsLoaderKeysOffset,0x400); b.keys(0x441);
     pass(driver.SetController(0,0,0,deadline),"pad up released"); b.keys(0x401);
-    b.reg(0x20,0); b.keys(1);
+    b.reg(FesDe25NdsLoaderKeysOffset,0); b.keys(1);
     check(!driver.SetController(0,0x100,0,deadline).ok(),"unrepresentable input accepted");
     std::puts("PASS all 12 HID keys, both eight-button ports, simultaneous sources, loader keys, release and invalid mask");
-    b.reg(8,stop);
-    check((b.reg(4)&0x17)==0x11 && b.d.exec_reset,"STOP failed");
-    b.reg(0x18,0x40010000);
-    check(b.reg(0x1c)==0x80000001 && b.reg(0x1c)==0x80000001,"guest output readback");
+    b.reg(FesDe25NdsLoaderCmdOffset,FesDe25NdsLoaderCmdStop);
+    check((b.reg(FesDe25NdsLoaderStatusOffset)&stop_mask)==held && b.d.exec_reset,"STOP failed");
+    b.reg(FesDe25NdsLoaderCursorOffset,FesDe25NdsLoaderRamBase+0x10000);
+    check(b.reg(FesDe25NdsLoaderDataOffset)==0x80000001 &&
+          b.reg(FesDe25NdsLoaderDataOffset)==0x80000001,"guest output readback");
     pass(driver.Quiesce(ctx,deadline).error,"normal quiesce");
     b.drain();
     const Bytes restored(512,0x5e);
@@ -283,13 +309,14 @@ int main(int argc,char** argv) try {
     deadline=b.NowMs()+30000;
     b.grant(2);
     pass(driver.Start(ctx,deadline).error,"second release");
-    b.reg(8,run); b.keys(0);
+    b.reg(FesDe25NdsLoaderCmdOffset,FesDe25NdsLoaderCmdRun); b.keys(0);
     pass(driver.SetController(0,0x80,0,deadline),"Start key"); b.keys(8);
     pass(driver.Quiesce(ctx,deadline).error,"hold live machine");
     b.drain();
-    check(b.d.exec_reset && (b.reg(4)&0x3f)==0x11 && b.capture>0,"Hold failed to reset guest");
+    check(b.d.exec_reset && b.reg(FesDe25NdsLoaderStatusOffset)==held &&
+          b.capture>0,"Hold failed to reset guest");
     pass(driver.Start(ctx,deadline).error,"empty release");
-    b.grant(3); b.reg(8,run,true);
+    b.grant(3); b.reg(FesDe25NdsLoaderCmdOffset,FesDe25NdsLoaderCmdRun,true);
     check(b.d.exec_reset,"guest resumed");
     pass(driver.Quiesce(ctx,deadline).error,"third quiesce");
     b.drain();
