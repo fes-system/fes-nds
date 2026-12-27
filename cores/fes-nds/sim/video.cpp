@@ -933,6 +933,9 @@ static void obj_budget(Video& v) {
     v.frame("A OBJ final window",[](unsigned x,unsigned) {
         return x<2 ? 0x7fffu : 0;
     },1);
+    v.write(io+0x50,0);
+    v.write(io+0x54,0);
+    v.write(io+0x48,0);
     v.write(io,0x11010);
     row(34,normal,false,false);
     row(12,affine,true,false);  // 12*(10+2*64)
