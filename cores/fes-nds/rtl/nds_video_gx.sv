@@ -42,7 +42,8 @@ module nds_video_gx (
     logic [3:0] clip_added;
     logic [31:0] nearest_w;
     logic [14:0] dot_depth;
-    logic coincident;
+    logic coincident, same_xy;
+    logic [2:0][18:0] subpixel;
     logic [2:0][101:0] projected;
     logic [31:0] texture;
     logic [12:0] pal_base;
@@ -137,23 +138,34 @@ module nds_video_gx (
         .begin_list((consume && opcode == 'h40) || (box_command && last)),
         .vertex, .far_enable(attr[12]), .kind(box_active ? 2'd1 : kind), .transformed,
         .texcoord, .viewport, .color, .busy(clipping), .valid(clip_valid),
-        .first(clip_first), .repeated, .added(clip_added), .nearest_w, .ready(state == IDLE),
+        .first(clip_first), .repeated, .added(clip_added), .nearest_w, .subpixel, .ready(state == IDLE),
         .prior_counted(counted), .triangle(projected)
     );
-    wire signed [9:0] dx1 = $signed({1'b0,b[47:39]}) - $signed({1'b0,a[47:39]});
-    wire signed [9:0] dy1 = $signed({1'b0,b[38:30]}) - $signed({1'b0,a[38:30]});
-    wire signed [9:0] dx2 = $signed({1'b0,c[47:39]}) - $signed({1'b0,a[47:39]});
-    wire signed [9:0] dy2 = $signed({1'b0,c[38:30]}) - $signed({1'b0,a[38:30]});
-    wire signed [20:0] area = dx1 * dy2 - dy1 * dx2;
+    // A collapsed triangle can reuse the ordinary area multipliers for
+    // winding. Keep its raster area zero for the dot marker and weights.
+    wire [17:0] pa = same_xy ? subpixel[0][17:0] : a[47:30];
+    wire [17:0] pb = same_xy ? subpixel[1][17:0] : b[47:30];
+    wire [17:0] pc = same_xy ? subpixel[2][17:0] : c[47:30];
+    wire signed [9:0] dx1 = $signed({1'b0,pb[17:9]}) - $signed({1'b0,pa[17:9]});
+    wire signed [9:0] dy1 = $signed({1'b0,pb[8:0]}) - $signed({1'b0,pa[8:0]});
+    wire signed [9:0] dx2 = $signed({1'b0,pc[17:9]}) - $signed({1'b0,pa[17:9]});
+    wire signed [9:0] dy2 = $signed({1'b0,pc[8:0]}) - $signed({1'b0,pa[8:0]});
+    wire signed [20:0] winding = dx1 * dy2 - dy1 * dx2;
+    wire signed [20:0] area = same_xy ? 21'sd0 : winding;
     // At |area| >= 256 the high eight quotient bits would all be
     // zero except at exactly 256. Start with a numerator of 256 to
     // retain eight more fractional bits in the same 25 iterations.
     wire scale = area >= 21'sd256 || area <= -21'sd256;
     // GBATEK DISP_1DOT_DEPTH. A single collapsed fan triangle does
     // not make a point. Only emit once the entire clipped face agrees.
-    // Snapped XY has no winding, so handle two-sided faces only.
-    wire same_xy = a[48] && b[48] && c[48] && a[47:30] == b[47:30] && a[47:30] == c[47:30];
-    wire single_dot = coincident && same_xy && !clipping && &attr[7:6] &&
+    // Each truncated subpixel coordinate errs by <5 units (divide to
+    // 16 fraction bits, scale by <=511, truncate to nine). Per axis
+    // the three determinant coefficients sum to zero and the positive
+    // coefficients sum to <=511. Thus |error| < 2*511*5 + 2*5*5.
+    wire exact_dot = subpixel[0][18] && subpixel[1][18] && subpixel[2][18];
+    wire oriented = (exact_dot && winding != 0) || winding >= 21'sd8192 || winding <= -21'sd8192;
+    wire show_dot = &attr[7:6] || (oriented && (winding > 0 ? attr[7] : attr[6]));
+    wire single_dot = coincident && same_xy && !clipping && show_dot &&
                       (attr[13] || nearest_w <= {8'd0,dot_depth,9'd0});
     // GBATEK Line Segments. Repeated-vertex triangles with nonzero
     // extent have no face to cull. Their two vectors from A are
@@ -284,6 +296,9 @@ module nds_video_gx (
             end
             if (clip_valid && state == IDLE) begin
                 {c,b,a} <= projected;
+                same_xy <= projected[0][48] && projected[1][48] && projected[2][48] &&
+                           projected[0][47:30] == projected[1][47:30] &&
+                           projected[0][47:30] == projected[2][47:30];
                 if (clip_first) begin
                     counted <= 0;
                     coincident <= 1;

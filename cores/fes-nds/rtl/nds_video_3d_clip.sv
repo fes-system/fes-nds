@@ -15,6 +15,7 @@ module nds_video_3d_clip (
     output logic busy, valid, first, repeated,
     output logic [3:0] added,
     output logic [31:0] nearest_w,
+    output logic [2:0][18:0] subpixel,
     input  logic ready, prior_counted,
     output logic [2:0][101:0] triangle
 );
@@ -126,6 +127,14 @@ module nds_video_3d_clip (
     wire [14:0] linear_w = |w[31:24] ? 15'h7fff : w[23:9];
     wire [101:0] screen = {exponent,mantissa,head[159:128],!w[31] && |w,x,y,
                            w_buffer ? linear_w : z,head[174:160]};
+    // Keep nine fractional bits of viewport X,Y before the Y reversal.
+    // Unity is an exact integer boundary. Clipping can introduce rounded
+    // intersections, so leave their subpixel winding indeterminate.
+    wire exact_x = unity[0] || !(|{rems[0],x_scaled[6:0]});
+    wire exact_y = unity[1] || !(|{rems[1],y_scaled[6:0]});
+    wire [18:0] fine = |any_out ? 19'd0 :
+        {exact_x && exact_y, unity[0] ? 9'd0 : x_scaled[15:7],
+                             unity[1] ? 9'd0 : y_scaled[15:7]};
     logic [101:0] origin, prior;
     assign triangle = {screen,prior,origin};
 
@@ -269,8 +278,16 @@ module nds_video_3d_clip (
                     if (step == 15) state <= RESULT;
                 end
                 RESULT: if (!valid || ready) begin
-                    if (position == 0) origin <= screen;
-                    else prior <= screen;
+                    // GX consumes these registered positions in AREA, one
+                    // enable after accepting this triangle.
+                    if (position == 0) begin
+                        origin <= screen;
+                        subpixel[0] <= fine;
+                    end else begin
+                        prior <= screen;
+                        subpixel[1] <= subpixel[2];
+                        subpixel[2] <= fine;
+                    end
                     position <= position + 1'b1;
                     state <= size == 1 ? IDLE : PROJECT;
                 end
@@ -278,5 +295,5 @@ module nds_video_3d_clip (
             endcase
         end
     end
-    wire unused = &{1'b0,product,x_scaled[15:0],y_scaled[15:0]};
+    wire unused = &{1'b0,product};
 endmodule

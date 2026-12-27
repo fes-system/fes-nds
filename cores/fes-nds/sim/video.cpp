@@ -1082,9 +1082,47 @@ static void single_dots(Video& v) {
         dot(12,8192,8192,false,true,false);  // POLYGON_ATTR bit 13
         dot(16,8192,4096,true,false,false);  // only fourth W qualifies
         dot(20,8192,4096,false,false,true);  // first UV selects red
+        // Every vertex below maps to the same pixel as its partners.
+        // Positive winding in the input XY plane is the front face.
+        v.write(io+0x4a8,0);
+        auto tiny = [&](int x,unsigned faces,bool clockwise,bool quad,int w=4096) {
+            v.write(io+0x4a4,0x1f0000 | faces);
+            v.write(io+0x500,quad);
+            vertex(x,8,4096,red,0,0,0);
+            int dx = w==4096 ? 1 : 120, dy = w==4096 ? 1 : 400;
+            auto right = [&] { vertex(x,8,w,green,0,dx,0); };
+            auto up = [&] { vertex(x,8,4096,green,0,0,dy); };
+            if (clockwise) up(); else right();
+            if (quad) vertex(x,8,4096,green,0,dx,dy);
+            if (clockwise) right(); else up();
+            v.write(io+0x504,0);
+        };
+        tiny(32,0x80,false,false);
+        tiny(33,0x40,false,false);
+        tiny(34,0x40,true,true);
+        tiny(35,0x80,true,true);
+        tiny(36,0,false,false);
+        tiny(37,0x80,false,false,6208); // unequal W, inexact projection
+        tiny(38,0x40,false,false,6208);
+        // Back only. True orientation is positive, but the two vectors
+        // truncate to (8,2) and (5,1), incorrectly suggesting a back.
+        v.write(io+0x500,0);
+        vertex(42,8,4096,red,0,0,0);
+        vertex(42,8,4096,red,0,2,2);
+        vertex(42,8,6208,red,0,2,3);
+        v.write(io+0x504,0);
+        v.write(io+0x4a4,0x1f0080);
+        v.write(io+0x500,2); // both triangles face forward in strip order
+        for (int i=0; i<4; ++i)
+            vertex(40,8,4096,red,0,(i&1)*64,(i>>1)*256);
+        v.write(io+0x504,0);
+        v.write(io+0x500,0); // no defined winding
+        for (int i=0; i<3; ++i)
+            vertex(41,8,4096,red,0,i*16,i*32);
+        v.write(io+0x504,0);
+        v.write(io+0x4a4,0x1f00c0);
         // A collapsed first or last triangle of a longer, collinear
         // quad cannot allocate a stray point for the whole polygon.
-        v.write(io+0x4a8,0);
         for (int wide : {1,3}) {
             v.write(io+0x500,1);
             for (int i=0; i<4; ++i)
@@ -1100,19 +1138,20 @@ static void single_dots(Video& v) {
         v.write(io+0x504,0);
         for (int i=0; i<3000; ++i) v.step();
         v.expect(io+0x600,0x06000000);
-        v.expect(io+0x604,0x00100005);
+        v.expect(io+0x604,0x001e000a);
         v.write(io+0x540,2); // Z first, W in the next list
         while (v.clock%2130) v.step();
         v.clock=191*2130;
         while (v.clock<192*2130) v.step();
-        v.frame("single dots",[](unsigned x,unsigned y) {
+        auto near_dot = [](unsigned x) { return x==4 || x==32 || x==34 || x==37 || x==40; };
+        v.frame("single dots",[=](unsigned x,unsigned y) {
             if (y!=8) return blue;
-            return x==24 ? green : x==4 || x==12 || x==16 || x==20 ? red : blue;
+            return x==24 ? green : near_dot(x) || x==12 || x==16 || x==20 ? red : blue;
         },16);
         // Eligibility uses all vertices. Depth uses only the first.
         v.write(io+0x354,pass ? 12 : 0x5000);
-        v.frame("single dot depth",[](unsigned x,unsigned y) {
-            return x==4 && y==8 ? red : blue;
+        v.frame("single dot depth",[=](unsigned x,unsigned y) {
+            return near_dot(x) && y==8 ? red : blue;
         },16);
     }
     v.expect(io+0x60,1);

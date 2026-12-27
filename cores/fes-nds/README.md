@@ -367,7 +367,7 @@ A–D and texture palettes in E–G. The tests cover all seven texture formats,
 including both compressed descriptor halves. [Cube](diagnostic/cube.md) checks
 the FIFO, six quads, two projections and their raw pixel coverage.
 
-A two-sided polygon whose clipped vertices all project to one coordinate
+A polygon whose clipped vertices all project to one coordinate
 can emit a single fragment. The geometry engine checks the smallest
 vertex W against [DISP_1DOT_DEPTH](https://problemkaputt.de/gbatek.htm#ds3ddisplaycontrol)
 in either depth mode. Bit 13 of POLYGON_ATTR bypasses that cutoff. The
@@ -375,7 +375,17 @@ first projected vertex supplies color, depth and texture coordinates.
 A zero reciprocal in the existing triangle record marks this case.
 The video bench checks the cutoff, both depth modes, a textured dot, a
 quad that qualifies only at vertex four and a regular one-pixel triangle.
-Single-sided dots still need winding before screen rounding.
+
+For a single-sided dot the geometry engine checks
+[vertex winding](https://mgba-emu.github.io/gbatek/#ds-3d-polygon-definitions-by-vertices)
+before rounding to whole pixels. The last triangle of the fan uses the
+existing area multipliers with nine fractional bits per coordinate.
+An exact projection needs only a nonzero signed area. For an inexact
+projection the engine requires an absolute determinant of at least
+8192 in those units so truncation cannot reverse the result. Clipped
+dots, collinear vertices and ambiguous windings still require both
+faces enabled. The bench checks both winding orders, a strip, unequal
+W and an example where truncation alone would choose the wrong face.
 
 A triangle with one repeated XYZW position and two distinct
 screen positions draws a [line segment](https://mgba-emu.github.io/gbatek/#ds-3d-polygon-definitions-by-vertices)
