@@ -32,10 +32,14 @@ VBlank interrupt enable bit.
 
 ARM9 uses repeated one-word card DMA to copy the block into main RAM at
 `0x02011000`, waits for the transfer-complete interrupt, and checks all
-128 words and the zero after them. It sends the buffer address by IPC.
-ARM7 copies eight words into private RAM at `0x03801000` with immediate DMA,
-checks them after the DMA interrupt, and sends the transformed first word
-back. ARM9 requires that response before it reports success.
+128 words and the zero after them. It assigns VRAM C to ARM7 as work RAM
+and sends the buffer address by IPC. ARM7 copies eight words into private
+RAM at `0x03801000` with immediate DMA and checks them after the DMA
+interrupt. It also writes `0x55cc7fa5` to `0x06000000` and uses two byte
+stores to change it to `0x553680a5`. After checking that word it sends the
+transformed first DMA word back. ARM9 verifies the reply, reclaims C in
+LCDC mode and checks that a byte store at `0x06840000` leaves the word
+unchanged.
 
 After one frame, read these two little-endian main RAM words. Require both
 success signatures and no undefined instruction or unmapped access.
@@ -53,8 +57,8 @@ entry state or found no enabled pending source.
 | --- | --- | --- |
 | 1 | ITCM and DTCM | HALT and timer |
 | 2 | Wait for interrupt and timer | IPC request |
-| 3 | Card DMA and IRQ | Private RAM DMA and IRQ |
+| 3 | Card DMA and IRQ | Private RAM DMA, IRQ and VRAM byte stores |
 | 4 | Card payload | VBlank and return state |
-| 5 | IPC response | |
+| 5 | IPC response and LCDC readback | |
 | 6 | VBlank and return state | |
 | 7 | LCDC fetch, swap and Thumb IRQ return | |

@@ -65,6 +65,19 @@ check_copy:
     add r1, #1
     subs r2, #1
     bne check_copy
+    @ ARM9 granted C as work RAM before the IPC request. Change one
+    @ high byte (including bit 15) and one low byte in the other half.
+    mov r0, #0x06000000
+    ldr r1, =0x55cc7fa5
+    str r1, [r0]
+    mov r2, #0x80
+    strb r2, [r0, #1]
+    mov r2, #0x36
+    strb r2, [r0, #2]
+    ldr r2, [r0]
+    ldr r3, =0x553680a5
+    cmp r2, r3
+    bne fail7
     ldr r0, [r11]
     eor r0, #0x70000000
     str r0, [r8, #0x188]

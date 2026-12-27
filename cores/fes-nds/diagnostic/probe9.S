@@ -169,6 +169,8 @@ check_block:
 
     mov r12, #5
     str r12, [r4]
+    mov r0, #0x00820000
+    str r0, [r8, #0x240]          @ assign VRAM C to ARM7
     str r11, [r8, #0x188]         @ request ARM7 copy of the first eight words
 wait_reply:
     ldr r0, [r8, #0x184]
@@ -177,6 +179,14 @@ wait_reply:
     ldr r0, =0x04100000
     ldr r0, [r0]
     ldr r1, =0xe1ed0000
+    cmp r0, r1
+    bne fail9
+    mov r0, #0x00800000
+    str r0, [r8, #0x240]          @ reclaim C in LCDC mode
+    ldr r1, =0x06840000
+    strb r0, [r1]                 @ ARM9 byte writes are ignored
+    ldr r0, [r1]
+    ldr r1, =0x553680a5
     cmp r0, r1
     bne fail9
     mov r12, #6

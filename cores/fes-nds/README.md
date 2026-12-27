@@ -134,10 +134,12 @@ palette RAM, OAM, capture and the main display FIFO. CPU memory reads stall
 for a synchronous response. The two ports arbitrate before the VRAM
 banks. The free master edge after a VRAM address registers the combined
 bank data for the next bus enable. This separates bank selection from CPU
-instruction decode. ARM7 reads only banks C and D and the VRAM and WRAM
-status bits.
+instruction decode. ARM7 can read VRAM and WRAM status and use banks C
+and D as work RAM. Only this mapping accepts byte writes to VRAM. ARM9
+writes require complete halfwords, including in LCDC mode.
 ARM9 alone addresses the display engine and GX registers. The bus test
-checks both replies under contention and across a stalled VRAM read.
+checks both replies under contention and across a stalled VRAM read,
+then checks byte stores to C and D and readback after reassignment.
 
 Display layers include text, affine, bitmap,
 regular and affine objects, windows, priority, BG and OBJ mosaic, effects
@@ -247,6 +249,18 @@ phase 1 for BG0 and phase 5 for capture. Toon and highlight modes
 use the programmable color table. Pixel tests drive the registers and
 check raw colors, ordering, fog interpolation, silhouettes and shadows.
 
+[SWAP_BUFFERS](https://problemkaputt.de/gbatek.htm#ds3ddisplaycontrol)
+bit 1 selects Z (0) or W (1) for the next geometry list. A list retains
+its mode when displayed for several frames. The
+[texture pipeline](rtl/nds_video_texture.sv) computes the weighted
+reciprocal W even for untextured polygons. A W list stores quantized W
+in the projected Z slot of each vertex. If all three depths match, the
+linear interpolator preserves that value across the triangle. For varying
+W a 15-stage divider recovers depth from the reciprocal sum and saturates
+at 0x7fff. In Z mode and for flat W, those same registers delay the linear
+depth. The first stage uses the free edge after
+an enabled cycle. The remaining stages advance on enabled cycles.
+
 The prototype holds 256 triangles per list and has a bounded scanline budget.
 For projected triangles with a doubled area of at least 256, setup scales
 the reciprocal numerator by 256. The list stores the scale bit alongside
@@ -273,8 +287,14 @@ both limits from ARM9. Run it with `--trace` to see which frame incurred the
 loss. Since rendering leads scanout by two lines, the first two deadlines
 of a new list fall in the preceding frame's vertical blank.
 
-Clipping, projection, perspective, Z, lighting and color use fixed-point
-approximations. W buffering, antialiasing and accurate memory contention
+Clipping, projection, perspective, depth, lighting and color use fixed-point
+approximations. Each row keeps 15 bits of depth. For W we use the unsigned
+12.3 scale documented for DISP_1DOT_DEPTH as an approximation to the high
+bits of the hardware's 24-bit depth. Normalizing the vertex reciprocals
+loses precision for large W ratios. Hardware rounding and close depth ties
+still need comparison. The bench checks opposite Z and W ordering, a
+textured depth boundary, saturation and a flat W = 3584 plane with a
+two-unit depth margin. Antialiasing and accurate memory contention
 remain open. Textured shadows need further comparison.
 
 ## DE25 integration

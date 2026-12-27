@@ -526,6 +526,37 @@ static void video_ports(Bus& b) {
           "paused ARM7 VRAM read after fetch");
 }
 
+static void vram_bytes(Bus& b) {
+    b.reset();
+    // Map C and D as distinct ARM7 work RAM. The last four words of
+    // each bank share a byte containing all eight halfword high bits.
+    b.access(arm9, wramstat, 0x8a820000, 12);
+    auto offset = [](unsigned i) { return (i / 4) * 0x20000 + (i % 4) * 4; };
+    uint32_t expected[8];
+    for (unsigned i = 0; i < 8; ++i) {
+        expected[i] = 0x874329ab ^ (i * 0x31557991u);
+        b.access(arm7, 0x0601fff0 + offset(i), expected[i], 15);
+    }
+    for (unsigned i = 0; i < 8; ++i) {
+        uint32_t addr = 0x0601fff0 + offset(i);
+        for (unsigned lane = 0; lane < 4; ++lane) {
+            b.access(arm7, addr, ~expected[i], 1u << lane);
+            expected[i] ^= 0xffu << (8 * lane);
+            check(!b.step({}, {addr}) && b.step({}, {addr}) == 2 &&
+                  b.result >> 32 == expected[i], "ARM7 VRAM byte merge");
+        }
+    }
+
+    // Switch both banks to LCDC. ARM9 must see the same packed data.
+    b.access(arm9, wramstat, 0x80800000, 12);
+    for (unsigned i = 0; i < 8; ++i) {
+        uint32_t addr = 0x0685fff0 + offset(i);
+        b.access(arm9, addr, ~expected[i], 1u << (i % 4));
+        check(!b.step({addr}) && b.step({addr}) == 1 &&
+              uint32_t(b.result) == expected[i], "ARM9 VRAM byte store ignored");
+    }
+}
+
 static void halt(Bus& b) {
     b.reset();
     b.access(arm7, 0x04000130, 0x40010000, 12);
@@ -546,6 +577,7 @@ int main() {
         Bus b;
         maps(b);
         video_ports(b);
+        vram_bytes(b);
         contention(b);
         swaps(b);
         immediate(b);

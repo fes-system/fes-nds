@@ -44,7 +44,8 @@ struct Test {
         dut.arm7 = dut.compressed = 0;
         dut.cpu_access = cpu;
         dut.addr = cpu_base + a;
-        dut.half_en = lanes;
+        constexpr unsigned strobes[] = {0, 3, 12, 15};
+        dut.wstrb = strobes[lanes];
         dut.wdata = rng();
         dut.capture = capture;
         dut.dest = 2*(offset + b) + upper;
@@ -77,7 +78,7 @@ struct Test {
         dut.control = 0;
         dut.addr ^= words-1;
         dut.dest ^= 2*words-1;
-        dut.half_en ^= 3;
+        dut.wstrb ^= 15;
         dut.capture ^= 1;
         dut.wdata ^= ~0u;
         dut.sample ^= 65535;

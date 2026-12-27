@@ -2,7 +2,7 @@
 // Render two rows ahead so scanout can inspect all four edge neighbors.
 // Four rolling buffers hold the previous, visible, next and building rows.
 // Test positive-area triangles at pixel centers. Triangle setup supplies
-// a fixed-point reciprocal, avoiding per-pixel division.
+// a fixed-point reciprocal for the interpolation weights.
 module nds_video_raster (
     input  logic clk, reset, ce,
     input  logic [8:0] line,
@@ -12,6 +12,7 @@ module nds_video_raster (
     input  logic [8:0] list_length,
     output logic [7:0] list_index,
     input  logic [389:0] polygon,
+    input  logic w_buffer,
     input  logic texturing, highlight,
     input  logic [31:0][14:0] toon_table,
     output logic compressed,
@@ -178,7 +179,7 @@ module nds_video_raster (
     // The texture path takes fifteen cycles after the color/depth
     // interpolation edge. Delay that pixel's metadata by the same count.
     localparam int LATENCY = 15;
-    logic [LATENCY-1:0][44:0] pipe_data;
+    logic [LATENCY-1:0][29:0] pipe_data;
     logic [LATENCY-1:0] pipe_valid, pipe_edge;
     always_ff @(posedge clk) begin
         if (reset) pipe_valid <= 0;
@@ -186,20 +187,31 @@ module nds_video_raster (
             pipe_valid <= {pipe_valid[LATENCY-2:0],valid_2};
             pipe_edge <= {pipe_edge[LATENCY-2:0],edge_2};
             pipe_data <= {pipe_data[LATENCY-2:0],
-                           x_2,depth,equal_2,write_2,alpha_2,color};
+                           x_2,equal_2,write_2,alpha_2,color};
         end
     end
-    wire [44:0] fragment = pipe_data[LATENCY-1];
-    wire [7:0] address = fragment[44:37];
-    wire [14:0] new_z = fragment[36:22];
+    wire [29:0] fragment = pipe_data[LATENCY-1];
+    wire [7:0] address = fragment[29:22];
+    wire [14:0] new_z;
     wire equal_test = fragment[21];
     wire preserve = !fragment[20];
     logic [19:0] shaded;
+    // When all W values quantize to one depth, every point inside
+    // the triangle has that depth too. The linear path preserves it
+    // exactly, avoiding per-pixel errors from rounded reciprocals.
+    logic perspective_depth;
+    always_ff @(posedge clk) begin
+        if (reset) perspective_depth <= 0;
+        else if (ce && state == SETUP)
+            perspective_depth <= w_buffer && (vertex[0][29:15] != vertex[1][29:15] ||
+                                               vertex[0][29:15] != vertex[2][29:15]);
+    end
     nds_video_texture sampler (
         .clk, .ce, .setup(state == SETUP),
         .vertex(polygon[334:176]), .weights(weight_q),
         .image(polygon[364:335]), .palette(polygon[377:365]),
         .enable(texturing), .mode(polygon[379:378]), .highlight, .toon_table, .compressed,
+        .w_buffer(perspective_depth), .z_in(depth), .depth(new_z),
         .tex_addr, .tex_data, .fragment(fragment[19:0]), .shaded
     );
     wire [4:0] opacity = shaded[19:15];
@@ -320,7 +332,7 @@ module nds_video_raster (
     logic [3:0][20:0] left;
     for (genvar n=0; n<4; n++) begin : g_line
         wire render = build == n && line_cycle < 2124;
-        wire [7:0] fetch_x = render ? pipe_data[LATENCY-2][44:37] : display_x;
+        wire [7:0] fetch_x = render ? pipe_data[LATENCY-2][29:22] : display_x;
         logic pending = 0;
         always_ff @(posedge clk) pending <= ce && build == n && (clear_row || paint);
         nds_video_raster_row storage (

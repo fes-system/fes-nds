@@ -6,7 +6,7 @@
 // can grow to ten vertices. Only then divide by W and emit a triangle fan.
 module nds_video_3d_clip (
     input  logic clk, reset, ce,
-    input  logic begin_list, vertex, far_enable, box_active,
+    input  logic begin_list, vertex, far_enable, box_active, w_buffer,
     output logic face_hit,
     input  logic [1:0] kind,
     input  logic [3:0][31:0] transformed,
@@ -120,7 +120,11 @@ module nds_video_3d_clip (
     wire [8:0] x = {1'b0,viewport[7:0]} + (unity[0] ? width_px : x_scaled[24:16]);
     wire [8:0] y = 9'd192 - {1'b0,viewport[15:8]} - (unity[1] ? height_px : y_scaled[24:16]);
     wire [14:0] z = unity[2] ? 15'h7fff : fractions[2][15:1];
-    wire [101:0] screen = {exponent,mantissa,head[159:128],!w[31] && |w,x,y,z,head[174:160]};
+    // A W-buffered list has no use for projected Z. Keep the directly
+    // quantized vertex W in its place for constant-depth triangles.
+    wire [14:0] linear_w = |w[31:24] ? 15'h7fff : w[23:9];
+    wire [101:0] screen = {exponent,mantissa,head[159:128],!w[31] && |w,x,y,
+                           w_buffer ? linear_w : z,head[174:160]};
     logic [101:0] origin, prior;
     assign triangle = {screen,prior,origin};
 

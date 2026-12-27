@@ -21,6 +21,8 @@ a save made through ARM7 serial I/O survives a process restart. The
 date and tests the ARM7 interrupt line.
 The [Overload test](cores/fes-nds/diagnostic/overload9.S) submits more
 triangles than the prototype can hold and measures missed scanlines.
+The [depth test](cores/fes-nds/diagnostic/wdepth.md) uses ARM9 display
+capture to compare Z and W buffering in both draw orders.
 
 The [DE25 session simulation](boards/de25nano/nds/README.md) runs the same
 machine through an Avalon host port, external memory bridge and the shared
@@ -97,7 +99,7 @@ build/machine/Vnds_machine build/cube.nds --frames 3 --capture build/sample.ppm
 ```
 
 - `test` lints the complete machine and checks the loader, peripherals, memory arbitration, audio, video, backup devices and offline Wi-Fi registers.
-- `diagnostic` builds seven images and checks guest results on both CPUs. It writes the three raw 256 × 384 PPM captures under `build/`.
+- `diagnostic` builds eight images and checks guest results on both CPUs. It writes the three raw 256 × 384 PPM captures under `build/`.
 - `synth` runs generic Yosys hierarchy, memory and structural checks. This check gives no board fit or timing evidence.
 - `board-guest` boots Beacon through the board transport, loader and display path.
 

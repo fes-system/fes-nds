@@ -632,6 +632,104 @@ static void depth_order(Video& v) {
     draw(0,17,16);
 }
 
+static void w_buffer(Video& v) {
+    // The projected XY corners coincide. W = 1 + z and projected Z
+    // is -z/W, so Z buffering puts the most distant W in front.
+    auto projection = [&](int scale) {
+        v.write(io+0x440,0);
+        for (int i=0; i<16; ++i)
+            v.write(io+0x458,i==10 ? -scale : i%5==0 || i==11 ? scale : 0);
+    };
+    auto quad = [&](unsigned rgb,int l,int r) {
+        v.write(io+0x500,1);
+        v.write(io+0x480,rgb);
+        auto vertex = [&](int x,int y,int w) {
+            v.write(io+0x488,x>0 ? 16*16 : 0);
+            v.write(io+0x48c,(uint32_t(y*w)<<16)|uint16_t(x*w));
+            v.write(io+0x48c,uint16_t(w-4096));
+        };
+        vertex(-1,1,l); vertex(-1,-1,l);
+        vertex(1,-1,r); vertex(1,1,r);
+        v.write(io+0x504,0);
+    };
+    auto swap = [&](unsigned count,unsigned next) {
+        for (int i=0; i<1800; ++i) v.step();
+        v.expect(io+0x600,0x06000000);
+        v.expect(io+0x604,(count*4<<16)|count);
+        v.write(io+0x540,next);
+        while (v.clock%2130) v.step();
+        v.clock=191*2130;
+        while (v.clock<192*2130) v.step();
+    };
+    v.reset();
+    v.write(power,0x820f);
+    v.write(io,0x10108);
+    v.write(pal,blue);
+    v.write(io+0x580,0xbf3fb000); // upper-left 64x16
+    v.write(io+0x4a4,0x1f00c0);
+    projection(4096);
+    for (unsigned pass=0; pass<3; ++pass) {
+        v.write(io+0x354,0x7fff);
+        quad(red,8192,8192);
+        quad(green,4096,16384);
+        swap(2,pass==1 ? 0 : 2);
+        // 1/W = 1 - 3*(x+1/2)/256 crosses 1/2 after column 42.
+        // Bit 1 of SWAP_BUFFERS belongs to the following list.
+        v.frame("Z/W crossover",[=](unsigned x,unsigned) {
+            return x>=64 ? blue : (x<43)==(pass==1) ? green : red;
+        },16);
+        if (pass==1) {
+            // Keep the front list and change only the rear depth. 12
+            // in 12.3 units is 1.5, crossed between columns 27 and 28.
+            v.write(io+0x354,12);
+            v.frame("W and rear plane",[](unsigned x,unsigned) {
+                return x<28 ? green : blue;
+            },16);
+        }
+    }
+    // Perspective-correct U and W use the same denominator. Check
+    // both decisions together on a gradient cut off at W = 2.
+    v.write(banks,0x80);
+    for (unsigned n=0; n<8; n+=2)
+        v.write(lcdc+2*n,(0x8000|green|n)|((0x8000|green|(n+1))<<16));
+    v.write(banks,0x83);
+    v.write(io+0x60,1);
+    v.write(io+0x4a8,7u<<26);
+    quad(0x7fff,4096,16384);
+    swap(1,2);
+    v.write(io+0x354,16);
+    v.frame("W and texture",[](unsigned x,unsigned) {
+        return x<43 ? green | (16*(2*x+1)/(512-3*(2*x+1))) : blue;
+    },16);
+    v.write(io+0x60,0);
+    v.write(io+0x4a8,0);
+    // A uniform W at the top of the usable range, then beyond it.
+    for (unsigned scale : {2048u,4096u}) {
+        projection(scale*4096);
+        quad(red,4096,4096);
+        swap(1,2);
+        v.write(io+0x354,0x4001);
+        v.frame("W range",[=](unsigned x,unsigned) {
+            return x<64 && scale==2048 ? red : blue;
+        },16);
+        v.write(io+0x354,0x4000);
+        v.frame("W strict comparison",[](unsigned,unsigned) { return blue; },16);
+    }
+    // A flat plane at W = 3584 has depth 0x7000 everywhere. Rounding
+    // reciprocal weights separately used to punch holes even with the
+    // rear plane two depth units behind it.
+    projection(3584*4096);
+    quad(red,4096,4096);
+    swap(1,2);
+    v.write(io+0x354,0x7002);
+    v.frame("flat W in front",[](unsigned x,unsigned) {
+        return x<64 ? red : blue;
+    },16);
+    v.write(io+0x354,0x7000);
+    v.frame("flat W at rear",[](unsigned,unsigned) { return blue; },16);
+    v.expect(io+0x60,0);
+}
+
 static void geometry(Video& v) {
     constexpr uint32_t fifo = io+0x400, gxstat = io+0x600;
     v.reset();
@@ -1564,6 +1662,7 @@ static void textures(Video& v) {
 
 int main() try {
     Video v;
+    w_buffer(v);
     depth_order(v);
     strip_count(v);
     memory(v);
@@ -1580,7 +1679,7 @@ int main() try {
     clipping(v);
     textures(v);
     packed_vram(v);
-    std::cout << "PASS packed VRAM A-I, CPU read stalls, LCDC, capture, display FIFO, affine bitmap, text priorities, windows, effects, BG/OBJ mosaic, GX FIFO, box tests, matrices, lighting, toon, fog, edges, shadows, sorting, wireframes, clipping, Z, raster and all 7 texture formats\n";
+    std::cout << "PASS packed VRAM A-I, CPU read stalls, LCDC, capture, display FIFO, affine bitmap, text priorities, windows, effects, BG/OBJ mosaic, GX FIFO, box tests, matrices, lighting, toon, fog, edges, shadows, sorting, wireframes, clipping, Z/W depth, raster and all 7 texture formats\n";
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << '\n';
     return 1;

@@ -78,6 +78,7 @@ module nds_video_gx (
     logic [11:0] polygons;
     logic [12:0] vertices;
     logic front, late;
+    logic w_pending, w_build, w_front;
     logic [7:0] index, order_request;
     logic sorting;
     (* ramstyle = "M20K, no_rw_check" *) logic [389:0] lists [0:511];
@@ -96,6 +97,7 @@ module nds_video_gx (
     nds_video_raster raster (
         .clk, .reset, .ce, .line, .line_cycle, .phase, .read_x,
         .list_length(sorting ? 9'd0 : front_length), .list_index(order_request), .polygon(triangle),
+        .w_buffer(w_front),
         .rear({clear_color[29:24],clear_color[15],clear_depth,clear_color[20:16],clear_color[14:0]}),
         .texturing(ctrl[0]), .highlight(ctrl[1]), .toon_table, .compressed, .tex_addr, .tex_data,
         .blend(ctrl[3]), .threshold(ctrl[2] ? alpha_test : 5'd0), .late, .center_z, .scanout, .mark
@@ -113,7 +115,7 @@ module nds_video_gx (
         endcase
     end
 
-    // A vertex carries reciprocal W, S/T, validity, projected X/Y, Z and RGB.
+    // A vertex carries reciprocal W, S/T, validity, projected X/Y, depth and RGB.
     logic [14:0] color;
     logic [31:0] attr_pending, attr;
     logic [1:0] kind;
@@ -126,7 +128,7 @@ module nds_video_gx (
         .busy(lighting), .color
     );
     nds_video_3d_clip clipper (
-        .clk, .reset, .ce, .box_active, .face_hit,
+        .clk, .reset, .ce, .box_active, .face_hit, .w_buffer(w_build),
         .begin_list((consume && opcode == 'h40) || (box_command && last)),
         .vertex, .far_enable(attr[12]), .kind(box_active ? 2'd1 : kind), .transformed,
         .texcoord, .viewport, .color, .busy(clipping), .valid(clip_valid),
@@ -203,6 +205,9 @@ module nds_video_gx (
             counted <= 0;
             manual <= 0;
             next_manual <= 0;
+            w_pending <= 0;
+            w_build <= 0;
+            w_front <= 0;
             front <= 0;
             length <= 0;
             front_length <= 0;
@@ -233,8 +238,9 @@ module nds_video_gx (
                         attr <= attr_pending;
                     end
                     'h50: begin
-                        // The sorting flag applies to the NEXT geometry list.
+                        // Both SWAP_BUFFERS flags apply to the following list.
                         next_manual <= param[0];
+                        w_pending <= param[1];
                         state <= SWAP;
                     end
                     default: ;
@@ -273,6 +279,8 @@ module nds_video_gx (
             if (store || skip) state <= IDLE;
             if (state == SWAP && vblank) begin
                 manual <= next_manual;
+                w_build <= w_pending;
+                w_front <= w_build;
                 front <= !front;
                 front_length <= length;
                 length <= 0;

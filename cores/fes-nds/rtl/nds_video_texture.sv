@@ -15,7 +15,10 @@ module nds_video_texture (
     output logic [2:0][18:2] tex_addr,
     input  logic [2:0][31:0] tex_data,
     input  logic [19:0] fragment,
-    output logic [19:0] shaded
+    output logic [19:0] shaded,
+    input  logic w_buffer,
+    input  logic [14:0] z_in,
+    output logic [14:0] depth
 );
     logic [29:0] cfg;
     logic [12:0] pal;
@@ -29,11 +32,13 @@ module nds_video_texture (
     wire [4:0] exp_ab = vertex[0][52:48] < vertex[1][52:48] ?
                         vertex[0][52:48] : vertex[1][52:48];
     wire [4:0] exponent = exp_ab < vertex[2][52:48] ? exp_ab : vertex[2][52:48];
+    logic [23:0] scale;
     logic [2:0][15:0] inv_w, corrected;
     logic [1:0][2:0][15:0] st;
     always_ff @(posedge clk) begin
         if (ce && setup) begin
             cfg <= image;
+            scale <= 24'd1 << exponent;
             pal <= palette;
             active <= enable && image[28:26] != 0;
             decal_q <= mode == 1;
@@ -53,13 +58,52 @@ module nds_video_texture (
 
     // Interpolate U/W and V/W, divide by the interpolated 1/W. Discard
     // four fractional bits in the numerator. Each stage emits one bit.
-    logic [12:0][15:0] divisor;
+    logic [13:0][15:0] divisor;
     always_ff @(posedge clk) begin
         if (ce) begin
             divisor[0] <= corrected[0]+corrected[1]+corrected[2];
-            divisor[12:1] <= divisor[11:0];
+            divisor[13:1] <= divisor[12:0];
         end
     end
+    // With W in the clipper's fixed-point units, divisor is approximately
+    // 2^(15+exponent) * sum(weight/W). Recover W in the row's 12.3 units
+    // by dividing 2^(6+exponent) by this same texture denominator. Start
+    // on the free edge after divisor[0] arrives. More free edges repeat
+    // that step, leaving its inputs and all later stages undisturbed.
+    //
+    // Share the low 15 bits with the Z delay. In W mode each stage
+    // consumes one numerator bit and appends one quotient bit. In Z
+    // mode each stage rotates one bit, returning Z intact after 15.
+    function automatic [30:0] divide_step(input logic [30:0] q, input logic [15:0] d,
+                                         input logic saturate);
+        // For an in-range result the prior remainder is below d.
+        // Subtracting d after doubling therefore fits signed 17 bits.
+        logic [16:0] diff;
+        begin
+            diff = q[30:14] - {1'b0,d};
+            divide_step = {diff[16] ? q[29:14] : diff[15:0], q[13:0],
+                           w_buffer ? (saturate || !diff[16]) : q[14]};
+        end
+    endfunction
+    logic [14:0] first;
+    logic [14:0][30:0] partial;
+    logic [13:0] overflow;
+    // Saturate on an exponent outside 24 bits or a quotient outside
+    // 15 bits. This also covers a rounded-zero divisor.
+    wire sat = ~|scale || {1'b0,scale[23:9]} >= divisor[0];
+    always_ff @(posedge clk) begin
+        if (!ce) begin
+            partial[0] <= divide_step({1'b0,scale[23:9],first},divisor[0],sat);
+            overflow[0] <= sat;
+        end else begin
+            first <= w_buffer ? {scale[8:0],6'd0} : z_in;
+            for (int i=1; i<=14; i++)
+                partial[i] <= divide_step(partial[i-1],divisor[i-1],overflow[i-1]);
+            overflow[13:1] <= overflow[12:0];
+        end
+    end
+    assign depth = partial[14][14:0];
+
     logic [1:0][9:0] uv;
     logic [1:0][12:0][27:0] rems;
     logic [1:0][12:0][11:0] quot;
@@ -204,5 +248,5 @@ module nds_video_texture (
         assign shaded[n+:5] = active && decal_q ? decal_color : sum[6] ? 31 : sum[5:1];
         wire unused = &{1'b0,mixed,decal_amount,sum[0]};
     end
-    wire unused = &{1'b0,palette_address[0],tex_data[2],divisor[12],opacity[0]};
+    wire unused = &{1'b0,palette_address[0],tex_data[2],partial[14][30:15],opacity[0]};
 endmodule

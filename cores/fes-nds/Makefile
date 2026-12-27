@@ -142,7 +142,7 @@ check-bootstrap:
 build/panels.nds: build/arm9.bin build/arm7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/arm7.bin $@
 
-build/cube.nds build/overload.nds: build/%.nds: build/%9.bin build/arm7.bin diagnostic/image.py
+build/cube.nds build/overload.nds build/wdepth.nds: build/%.nds: build/%9.bin build/arm7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/arm7.bin $@
 
 build/%.nds: build/%9.bin build/%7.bin diagnostic/image.py
@@ -153,7 +153,7 @@ $(SIM): $(RTL) $(ARM) $(LOADER_HEADER) sim/machine.cpp sim/panels.h sim/beacon.h
 		-CFLAGS "-std=c++17 -I$(RUNTIME)/src $(SDL_FLAGS)" -LDFLAGS "$(SDL_LIBS)" \
 		$(RTL) $(ARM) $(abspath sim/machine.cpp)
 
-machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/clock.nds build/overload.nds
+machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/clock.nds build/overload.nds build/wdepth.nds
 
 # Boot through the actual computer transport and loader, with simulated
 # Bank B, HPS capture and scanout memories. The emif target models calibration.
@@ -200,6 +200,7 @@ diagnostic: check-bootstrap machine build/session/Vnds_session build/loader/Vnds
 	$(SIM) build/probe.nds --probe --stalls --trace
 	$(SIM) build/clock.nds --clock --stalls
 	python3 sim/overload.py $(SIM) build/overload.nds
+	python3 sim/wdepth.py $(SIM) build/wdepth.nds
 	$(SIM) build/panels.nds --panels --capture build/panels.ppm
 	$(SIM) build/touch.nds --beacon --capture build/beacon.ppm
 	python3 sim/replay.py $(SIM) build/touch.nds
@@ -222,6 +223,9 @@ MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
 	select -assert-count 8 *nds_video_bank_ram*/t:$$mem_v2; \
 	select -assert-count 4 nds_video_raster/t:nds_video_raster_row; \
 	select -assert-count 2 nds_video_raster_row/t:$$mem_v2; \
+	$(call RAM_CHECK,nds_video_raster_row,1,M20K,40,256) \
+	$(call RAM_CHECK,nds_video_raster_row,1,MLAB,10,256) \
+	select -assert-none nds_video_texture/t:$$div nds_video_texture/t:$$mod nds_video_texture/t:$$mem_v2; \
 	select -assert-count 1 nds_video_palette/t:$$mem_v2; \
 	select -assert-count 2 *nds_video_engine*/t:nds_video_palette; \
 	select -assert-count 6 *nds_video_obj*/t:$$mem_v2; \
