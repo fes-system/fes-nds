@@ -139,17 +139,17 @@ struct Test {
             access(bank,a);
         }
 
-        // Overlap both apertures. DTCM wins for data, including writes in
-        // load mode. Instruction fetches can only see the ITCM copy.
+        // ARM946E-S TRM 2.3.12. An ITCM hit wins even for data.
+        // ITCM load mode sends reads through to any readable DTCM.
         d.cp15_itcm = 0x22;
         for (unsigned mode=0; mode<16; ++mode) {
             d.dtcm_enable = mode & 1;
             d.itcm_enable = (mode >> 1) & 1;
             d.dtcm_load = (mode >> 2) & 1;
             d.itcm_load = mode >> 3;
-            Bank write = d.dtcm_enable ? Data : d.itcm_enable ? Code : Miss;
+            Bank write = d.itcm_enable ? Code : d.dtcm_enable ? Data : Miss;
             Bank fetch = d.itcm_enable && !d.itcm_load ? Code : Miss;
-            Bank read = d.dtcm_enable && !d.dtcm_load ? Data : fetch;
+            Bank read = fetch == Code ? Code : d.dtcm_enable && !d.dtcm_load ? Data : Miss;
             uint32_t a = base + 4*mode;
             access(write,a,15);
             access(read,a);
@@ -158,10 +158,10 @@ struct Test {
         d.dtcm_enable = d.itcm_enable = 1;
         d.dtcm_load = d.itcm_load = 0;
         for (unsigned i=0; i<16; ++i) {
-            access(Data,base+4*i);
+            access(Code,base+4*i);
             access(Code,base+4*i,0,true);
         }
-        access(Data,base+0x1fffc);
+        access(Code,base+0x1fffc);
         access(Code,base+0x20000);
         access(Code,0x03fffffc,0,true);
         access(Miss,0x04000000);
@@ -171,15 +171,22 @@ struct Test {
         constexpr uint32_t moved = 0x027c0000;
         d.cp15_dtcm = moved | 0x0a;
         access(Code,base);
+        d.itcm_enable = 0;
+        for (unsigned i=0; i<16; ++i) access(Data,moved+4*i);
+        access(Miss,base);
         for (unsigned i=0; i<10000; ++i) {
             unsigned offset = rng() & (dtcm-4);
             unsigned lanes = 1 + rng()%15;
             access(Data,moved+offset,lanes);
+            d.itcm_enable = 1;
             access(Code,offset,16-lanes);
             access(Code,moved+offset,0,true,0,rng()%4);
+            access(Code,moved+offset);
+            d.itcm_enable = 0;
             access(Data,moved+offset,0,false,rng()%4);
         }
         for (unsigned i=0; i<dtcm; i+=4) access(Data,moved+i);
+        d.itcm_enable = 1;
         for (unsigned i=0; i<itcm; i+=4) access(Code,i,0,true);
         std::printf("PASS TCM, %u cycles, masks, mirrors, load modes, stalls and reset\n",cycles);
     }

@@ -32,6 +32,31 @@ _start:
     cmp r2, r10
     bne fail9
 
+    @ Map DTCM underneath a different ITCM word. The code and
+    @ literals stay in main RAM, and interrupts remain masked.
+    mov r1, #0x4000
+    mov r0, #0x22
+    str r0, [r1]
+    mrc p15, 0, r11, c9, c1, 0
+    orr r0, r1, #0x0a
+    mcr p15, 0, r0, c9, c1, 0
+    ldr r2, [r1]                  @ data load sees ITCM
+    cmp r2, #0x22
+    bne fail9
+    mrc p15, 0, r3, c1, c0, 0
+    orr r0, r3, #0x80000          @ ITCM load mode
+    mcr p15, 0, r0, c1, c0, 0
+    mov r0, #0x33
+    str r0, [r1]                  @ still stores to ITCM
+    ldr r2, [r1]                  @ data load now sees DTCM
+    cmp r2, r10
+    bne fail9
+    mcr p15, 0, r3, c1, c0, 0
+    ldr r2, [r1]
+    cmp r2, #0x33
+    bne fail9
+    mcr p15, 0, r11, c9, c1, 0
+
     @ Start a main RAM fill from ITCM and increment a DTCM counter.
     @ The bench observes actual overlap on the PC and memory pins.
     adr r0, local_code

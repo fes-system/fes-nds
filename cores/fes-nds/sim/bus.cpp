@@ -216,6 +216,15 @@ static void maps(Bus& b) {
     check(b.access(arm9, main_ram + 0x200) == 0x66cc, "DTCM load missed target");
     b.d.itcm_load = 1;
     b.d.cp15_itcm = 0x22; // zero-based 64 MiB region over main RAM
+    b.access(arm9, main_ram + 0x200, 0xc3005522, 15);
+    check(b.access(arm9, main_ram + 0x200) == 0x66cc, "ITCM load mode overwrote DTCM");
+    check(b.access(arm9, main_ram + 0x200, 0, 0, true) == 0x12345678, "fetch leaked through to DTCM");
+    b.d.itcm_load = 0;
+    check(b.access(arm9, main_ram + 0x200) == 0xc3005522, "DTCM obscured ITCM");
+    b.access(arm9, main_ram + 0x200, 0x11887766, 10);
+    check(b.access(arm9, main_ram + 0x200, 0, 0, true) == 0x11007722, "ITCM overlap byte masks");
+    b.d.itcm_load = 1;
+    check(b.access(arm9, main_ram + 0x200) == 0x66cc, "ITCM store leaked to DTCM");
     b.access(arm9, main_ram + 0x4200, 0x1357, 15);
     check(b.access(arm9, main_ram + 0x4200, 0, 0, true) == 0, "ITCM load mode obscured code");
     b.d.itcm_load = 0;

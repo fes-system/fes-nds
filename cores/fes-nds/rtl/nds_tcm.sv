@@ -21,7 +21,9 @@ module nds_tcm (
     wire itcm = itcm_enable && (!itcm_load || write) && inside_tcm(addr, cp15_itcm);
     // Only one ARM9 access can win. Map the two physical memories into
     // disjoint ranges of one port, after CP15 mapping and mirroring.
-    wire [13:0] index = dtcm ? {2'b10,addr[13:2]} : {1'b0,addr[14:2]};
+    // ARM946E-S TRM 2.3.12. ITCM has priority on overlap. In ITCM
+    // load mode its reads miss, allowing data reads to reach DTCM.
+    wire [13:0] index = itcm ? {1'b0,addr[14:2]} : {2'b10,addr[13:2]};
     logic pending;
     assign hit = !reset && valid && (dtcm || itcm);
     assign ready = hit && (write || pending);

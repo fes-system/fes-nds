@@ -68,8 +68,11 @@ The bus test reads adjacent words through both the processor and DMA.
 The 32 KiB ITCM and 16 KiB DTCM share the private ARM9 port. Its
 [address decoder](rtl/nds_tcm.sv) maps them to disjoint ranges of one
 12,288-word store. Each virtual region wraps at its own physical size.
-Load mode redirects writes
-while letting reads reach the underlying map. DMA cannot address these
+When both regions overlap,
+[ITCM takes priority for data accesses](https://documentation-service.arm.com/static/5e8e3ee588295d1e18d3aa82#page=56).
+Load mode allows writes to a region while letting reads reach the next
+eligible memory. In ITCM load mode a data load can read DTCM at the
+same address. DMA cannot address these
 arrays. ARM9 can execute from ITCM and access DTCM while DMA uses its
 external bus. The guest probe verifies overlap during a main RAM fill.
 ARM7 images can span the shared and local WRAM boundary. The last 2 KiB
