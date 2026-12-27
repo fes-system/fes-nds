@@ -21,7 +21,8 @@ module nds_video_raster (
     input  logic blend,
     input  logic [4:0] threshold,
     output logic late,
-    output logic [35:0] scanout,
+    output logic [14:0] center_z,
+    output logic [20:0] scanout,
     output logic [3:0] mark
 );
     localparam logic [2:0] IDLE=0, FETCH=1, SETUP=2, DRAW=3, DRAIN=4;
@@ -345,6 +346,10 @@ module nds_video_raster (
          behind(sy == 0   ? border : metadata(samples[row-2'd1])) ||
          behind(sy == 191 ? border : metadata(samples[row+2'd1])));
     assign mark = {outline_visible,center[41:39]};
-    assign scanout = sx[8] ? 0 : center[35:0];
+    // The first free edge after the read sees the center in taps.
+    // Fetch fog density on that edge, before the right neighbor
+    // replaces it. The off-screen flag still blanks the finished pixel.
+    assign center_z = taps[row][34:20];
+    assign scanout = sx[8] ? 0 : {center[35],center[19:0]};
     wire unused = &{1'b0,center[49:43],z};
 endmodule

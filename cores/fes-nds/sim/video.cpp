@@ -35,13 +35,13 @@ struct Video {
     void reset() {
         dut.reset = 1;
         dut.valid = dut.arm7 = 0;
-        dut.addr = dut.wdata = dut.wstrb = 0;
+        dut.addr = dut.addr7 = dut.wdata = dut.wstrb = 0;
         step(false);
         clock = 0;
         dut.reset = 0;
     }
     void write(uint32_t addr, uint32_t value, uint8_t mask = 15, bool arm7 = false) {
-        dut.addr = addr;
+        (arm7 ? dut.addr7 : dut.addr) = addr;
         dut.wdata = value;
         dut.wstrb = mask;
         dut.arm7 = arm7;
@@ -57,7 +57,7 @@ struct Video {
     }
     void expect(uint32_t addr, uint32_t expected, bool arm7 = false) {
         dut.arm7 = arm7;
-        dut.addr = addr;
+        (arm7 ? dut.addr7 : dut.addr) = addr;
         dut.wstrb = 0;
         dut.valid = 1;
         bool memory = addr >= pal;
@@ -68,9 +68,10 @@ struct Video {
         }
         step(false);
         check(dut.hit && dut.ready, "unacknowledged read");
-        if (dut.rdata != expected)
+        auto data = arm7 ? dut.rdata7 : dut.rdata;
+        if (data != expected)
             throw std::runtime_error("read " + std::to_string(addr) + " got " +
-                std::to_string(dut.rdata) + " expected " + std::to_string(expected));
+                std::to_string(data) + " expected " + std::to_string(expected));
         step();
         dut.valid = 0;
     }
@@ -1023,6 +1024,22 @@ static void effects(Video& v) {
         unsigned d = density[x/4];
         return (63*(128-d)/256) | ((63*d/256)<<5);
     },26);
+
+    // Change the low density for x=15 on its center read, pause through
+    // the right-neighbor fetch, then restore it on the consuming edge.
+    // The neighbor x=16 has a different depth and must use the restore.
+    v.clock=261*2130;
+    while (v.clock) v.step();
+    while (v.clock<6*14) v.step();
+    v.write(io+0x360,0,2);
+    for (int i=0; i<11; ++i) v.step(false);
+    v.write(io+0x360,0x6000,2);
+    for (unsigned d : {96u,0u,80u}) {
+        do v.step(); while (!v.dut.pixel_valid);
+        unsigned want = (63*(128-d)/256) | ((63*d/256)<<5);
+        check(v.dut.top_rgb==want,"fog center read, density write and pause");
+    }
+
     v.write(io+0x60,0x2c0);
     v.write(io+0x358,0,4); // full fog makes the underlying BG visible
     v.frame("fog alpha only",[](unsigned x,unsigned y) {

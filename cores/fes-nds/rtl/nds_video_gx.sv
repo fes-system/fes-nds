@@ -83,21 +83,22 @@ module nds_video_gx (
     logic [389:0] lists [0:511];
     logic [389:0] triangle;
     logic [31:0][14:0] toon_table;
-    logic [35:0] scanout;
+    logic [14:0] center_z;
+    logic [20:0] scanout;
     logic [3:0] mark;
     logic [19:0] shaded;
     assign pixel = power[0] ? shaded : '0;
     nds_video_fx effects (
         .clk, .reset, .ce, .write(valid && write && power[0]),
         .addr, .wdata, .wstrb, .control(ctrl[11:5]),
-        .scanout, .mark, .toon_table, .pixel(shaded)
+        .center_z, .scanout, .mark, .toon_table, .pixel(shaded)
     );
     nds_video_raster raster (
         .clk, .reset, .ce, .line, .line_cycle, .phase, .read_x,
         .list_length(sorting ? 9'd0 : front_length), .list_index(order_request), .polygon(triangle),
         .rear({clear_color[29:24],clear_color[15],clear_depth,clear_color[20:16],clear_color[14:0]}),
         .texturing(ctrl[0]), .highlight(ctrl[1]), .toon_table, .compressed, .tex_addr, .tex_data,
-        .blend(ctrl[3]), .threshold(ctrl[2] ? alpha_test : 5'd0), .late, .scanout, .mark
+        .blend(ctrl[3]), .threshold(ctrl[2] ? alpha_test : 5'd0), .late, .center_z, .scanout, .mark
     );
 
     always_comb begin

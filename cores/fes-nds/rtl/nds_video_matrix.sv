@@ -149,25 +149,22 @@ module nds_video_matrix (
         // A live multiply reads its active slot or its distinct operand
         // buffer. At a handoff, the last write (row 3, or the end of a
         // short operand) cannot collide with the first useful read.
-        (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] a [0:31];
-        (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] b [0:15];
+        logic [31:0] a_q, b_q, left_q;
+        nds_video_matrix_ram #(.BITS(5)) a (
+            .clk, .ce(ce && !reset), .write((wr_aux || wr_dir) && index[3:2] == n),
+            .rd({src_a,read_step[1:0]}), .wr({dst_a,index[1:0]}), .data(input_a), .q(a_q)
+        );
+        nds_video_matrix_ram b (
+            .clk, .ce(ce && !reset), .write((wr_pos || state == CLIP) && index[3:2] == n),
+            .rd({src_b,read_step[1:0]}), .wr({dst_b,index[1:0]}), .data(input_b), .q(b_q)
+        );
         // Position is also a left operand for the clip rebuild. Keep
         // a transposed copy beside the incoming multiply operand.
-        (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] left [0:15];
-        logic [31:0] a_q, b_q, left_q;
-        always_ff @(posedge clk) begin
-            if (ce && !reset) begin
-                a_q <= a[{src_a,read_step[1:0]}];
-                b_q <= b[{src_b,read_step[1:0]}];
-                left_q <= left[{src_row,read_step[3:2]}];
-                if ((wr_aux || wr_dir) && index[3:2] == n)
-                    a[{dst_a,index[1:0]}] <= input_a;
-                if ((wr_pos || state == CLIP) && index[3:2] == n)
-                    b[{dst_b,index[1:0]}] <= input_b;
-                if ((operand || wr_pos) && index[1:0] == n)
-                    left[{dst_row,index[3:2]}] <= operand ? param : input_b;
-            end
-        end
+        nds_video_matrix_ram left (
+            .clk, .ce(ce && !reset), .write((operand || wr_pos) && index[1:0] == n),
+            .rd({src_row,read_step[3:2]}), .wr({dst_row,index[3:2]}),
+            .data(operand ? param : input_b), .q(left_q)
+        );
         wire [31:0] column_unit = step[1:0] == n ? 4096 : 0;
         assign col_a[n] = constant_a ? column_unit : a_q;
         assign col_b[n] = constant_b ? column_unit : b_q;

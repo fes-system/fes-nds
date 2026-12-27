@@ -122,7 +122,12 @@ low five bits are red. The runner captures both panels before scaling.
 
 [nds_video](rtl/nds_video.sv) connects nine retained VRAM banks, two engines,
 palette RAM, OAM, capture and the main display FIFO. CPU memory reads stall
-for a synchronous response. Display layers include text, affine, bitmap,
+for a synchronous response. The two ports arbitrate before the VRAM
+banks. ARM7 reads only banks C and D and the VRAM and WRAM status bits.
+ARM9 alone addresses the display engine and GX registers. The bus test
+checks both replies under contention and across a stalled VRAM read.
+
+Display layers include text, affine, bitmap,
 regular and affine objects, windows, priority, BG and OBJ mosaic, effects
 and master brightness. Display DMA supplies four words per eight pixels,
 starting on the next frame and stopping at VBlank. The bus bench verifies
@@ -222,7 +227,11 @@ and checks the colors on both sides of the change.
 draws opaque groups first and supports automatic or manual translucent
 ordering. The rasterizer applies depth and polygon-ID tests, translucent
 blending, wireframe and shadow masks. Four rolling rows supply neighbors
-for [edge marking and fog](rtl/nds_video_fx.sv). Toon and highlight modes
+for [edge marking and fog](rtl/nds_video_fx.sv). On the first free edge
+after a center read, the depth selects both fog densities and the
+interpolation fraction. A pause holds these values while the row port
+reads the right neighbor. Edge marking and fog blending still finish on
+phase 1 for BG0 and phase 5 for capture. Toon and highlight modes
 use the programmable color table. Pixel tests drive the registers and
 check raw colors, ordering, fog interpolation, silhouettes and shadows.
 
