@@ -21,6 +21,8 @@ def check_ports(stage):
         if op == "add_fileset_file":
             name, kind, loc, path, *rest = args
             assert name == path and name not in selected and loc == "PATH" and (stage / path).is_file()
+            if name in {"fes_menu_control.v", "fes_computer_mailbox.v", "fes_de25_min_session_display.v"}:
+                assert kind == "SYSTEM_VERILOG", name
             if "TOP_LEVEL_FILE" in rest:
                 assert name == c.COMPONENT + ".sv"
             selected.add(name)

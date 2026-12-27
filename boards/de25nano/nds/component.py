@@ -40,7 +40,12 @@ def fileset(fes, core):
             name = "generated/" + name
         if name in selected or not path.is_file():
             raise ValueError(f"duplicate or missing DS input {path}")
-        selected[name] = (kinds[path.suffix], path)
+        # Match the FES board build. These .v files use SystemVerilog
+        # sized casts and typed parameters, even in a Verilog fileset.
+        kind = kinds[path.suffix]
+        if name in ("fes_computer_mailbox.v", "fes_menu_control.v", "fes_de25_min_session_display.v"):
+            kind = "SYSTEM_VERILOG"
+        selected[name] = (kind, path)
     # The shared mailbox and display include these generated files by basename.
     for name in ("fes_computer.vh", "fes_application.vh", "fes_display_plane.vh"):
         selected[name] = ("VERILOG_INCLUDE", common / "generated" / name)
