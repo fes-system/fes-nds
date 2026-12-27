@@ -206,11 +206,14 @@ module nds_video_engine #(
                     reg_addr == 'h50 || reg_addr == 'h6c)) rdata = old;
     end
 
-    function automatic is_in(input logic [7:0] p, input logic [15:0] bounds);
-        if (bounds[15:8] > bounds[7:0])
-            is_in = p >= bounds[15:8] || p < bounds[7:0];
+    function automatic is_in(input logic [7:0] p, input logic [15:0] bounds,
+                             input logic carried);
+        logic wraps;
+        wraps = bounds[15:8] > bounds[7:0];
+        if (p >= bounds[15:8])
+            is_in = wraps || p < bounds[7:0];
         else
-            is_in = p >= bounds[15:8] && p < bounds[7:0];
+            is_in = (wraps || carried) && p < bounds[7:0];
     endfunction
     wire [7:0] wx = line_cycle >= 2124 ? 8'd0 : dot + 8'd1;
     // Vertical comparators see the low eight bits of LY, including
@@ -233,8 +236,26 @@ module nds_video_engine #(
     end
     wire entered = deferred && line_cycle == 0;
     wire [7:0] next_y = entered ? line[7:0] : line == 262 ? 8'd0 : line[7:0] + 8'd1;
-    logic [1:0] win_active;
+    logic [1:0] win_active, from_right, inside_x;
     for (genvar n=0; n<2; n++) begin : g_window
+        // NITRO 5.6.1, Note 2. A right edge of zero closes three clocks
+        // into the next line. A new end written in HBlank can keep the
+        // window open on the left until that end is reached.
+        always_ff @(posedge clk) begin
+            if (reset) from_right[n] <= 0;
+            else if (ce) begin
+                if (line_cycle == 1535)
+                    from_right[n] <= line < 191 && display[13+n] && win_active[n] &&
+                                     win_h[n][7:0] == 0 && |win_h[n][15:8];
+                else if (!display[13+n] ||
+                         (line_cycle < 1536 && phase == 2 && dot == win_h[n][7:0]))
+                    from_right[n] <= 0;
+            end
+        end
+        // Phase 1 consumes the region. Use the intervening free edge so
+        // phase-0 WINxH writes are visible without extending the mask path.
+        always_ff @(posedge clk)
+            if (!ce) inside_x[n] <= is_in(wx,win_h[n],from_right[n]);
         wire enabled = entered ? saved_enable[n] : display[13+n];
         wire [15:0] bounds = entered ? saved_v[n] : win_v[n];
         always_ff @(posedge clk) begin
@@ -248,8 +269,8 @@ module nds_video_engine #(
     logic [5:0] region, saved_region;
     always_comb begin
         if (!(|display[15:13])) region = '1;
-        else if (display[13] && is_in(wx,win_h[0]) && win_active[0]) region = windows[5:0];
-        else if (display[14] && is_in(wx,win_h[1]) && win_active[1]) region = windows[13:8];
+        else if (display[13] && inside_x[0] && win_active[0]) region = windows[5:0];
+        else if (display[14] && inside_x[1] && win_active[1]) region = windows[13:8];
         // A prefetched OBJ window still needs both DISPCNT enables at display time.
         else if (display[15] && display[12] && obj[25]) region = windows[29:24];
         else region = windows[21:16];

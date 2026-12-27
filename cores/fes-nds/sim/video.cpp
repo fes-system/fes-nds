@@ -413,6 +413,59 @@ static void window_vertical(Video& v) {
     }
 }
 
+// NITRO 5.6.1, Note 2. Compare HBlank and post-close WINxH writes
+// over a 5x3 mosaic. Its grid stays screen-relative as the map wraps.
+static void window_horizontal(Video& v) {
+    v.reset();
+    v.write(power,0x8203);
+    v.write(banks,0x00840081);
+    for (unsigned p : {0,1}) {
+        unsigned regs=io+0x1000*p, tiles=bg+0x200000*p;
+        for (unsigned i=0; i<=128; i+=2)
+            v.write(pal+0x400*p+2*i,i | ((i+1)<<16));
+        for (unsigned i=0; i<128; i+=4)
+            v.write(tiles+i,0x04030201+i*0x01010101);
+        for (unsigned row : {0,31})
+            for (unsigned b=0; b<64; b+=4)
+                v.write(tiles+2048+64*row+b,b==60 ? 1u<<16 : 0);
+        v.write(regs+8,0x1c0);
+        v.write(regs+0x10,0x00ff00fc);
+        v.write(regs+0x4c,0x24);
+        v.write(regs+0x40,0xe900u<<(16*p)); // A uses WIN0, B uses WIN1
+        v.write(regs+0x44,7u<<(16*p));
+        v.write(regs+0x48,1u<<(8*p));
+        v.write(regs,0x10100 | (0x2000u<<p));
+    }
+    while (v.clock%2130) v.step();
+    v.clock=261*2130;
+    do v.step(); while (v.clock);
+    auto move = [&](unsigned bounds) {
+        v.write(io+0x40,bounds);
+        v.write(io+0x1040,bounds<<16);
+    };
+    unsigned count=0;
+    while (v.clock < 7*2130) {
+        if (v.clock==1620 || v.clock==4*2130+3 || v.clock==5*2130+1620) move(0x0c23);
+        if (v.clock==2*2130+1620) move(0xe900);
+        if (v.clock==4*2130+1620) move(0); // Equal bounds never open.
+        // On row 6, A moves during phase 0 of dot 19. B writes
+        // one tick later on the sampling edge for pixel 20.
+        if (v.clock==6*2130+19*6) move(0x1c23);
+        if (v.clock%2130==1535 || v.clock%2130==2) v.step(false);
+        v.step();
+        if (!v.dut.pixel_valid) continue;
+        unsigned x=count%256, y=count/256;
+        bool inside = y==0 || y==3 ? x>=233 : y==1 ? x<35 : y!=5 && x>=12 && x<35;
+        unsigned u=(252+x-x%5)%256, w=(255+y-y%3)%256;
+        unsigned color=inside ? 1+u%8+8*(w%8)+(u>=248 ? 64 : 0) : 0;
+        bool moved=y==6 && x<28;
+        check(v.dut.top_rgb==(moved && x>=20 ? 0 : color),"A WIN0 right edge");
+        check(v.dut.bottom_rgb==(moved && x>=21 ? 0 : color),"B WIN1 right edge");
+        ++count;
+    }
+    check(count==7*256,"horizontal window scan length");
+}
+
 // Enter VBlank lines 204 -> 208, 208 -> 204, then 204 -> 205 normally.
 // A opens on the actual line (left) and the sequential line (right).
 // B closes its already open right window on the actual line.
@@ -3023,6 +3076,7 @@ static void textures(Video& v) {
 int main() try {
     Video v;
     window_vertical(v);
+    window_horizontal(v);
     window_vcount(v);
     segments(v);
     clipped_segments(v);

@@ -339,6 +339,15 @@ it compares those samples against the line actually entered, so skipped
 lines never trigger a match and repeated lines can trigger again. Exact
 write timing needs a hardware comparison.
 
+A window that reaches the right edge (end X = 0) stays open into
+HBlank. Moving its end in HBlank can expose the next line from X = 0
+until the new end. Waiting three bus clocks into the next line lets
+the old window close first (NITRO Programming Manual, §5.6.1, note 2).
+The video bench compares those writes on both panels over a scrolling
+5 × 3 mosaic. Its grid stays anchored to the screen through clipping
+and background wrap. Writes during column-zero prefetch still need
+comparison with a physical DS.
+
 Each engine keeps [live BG2 and BG3 origins](https://mgba-emu.github.io/gbatek/#internal-reference-point-registers).
 At HBlank they advance by the signed PB and PD steps before DMA runs.
 A reference write updates that axis immediately. Partial writes merge with
