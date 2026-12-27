@@ -62,7 +62,10 @@ module nds_video_fx_order (
         wire [37:0] item = n == 0 ? item0 : n == 1 ? item1 : n == 2 ? item2 : item3;
         always_ff @(posedge clk) begin
             if (ce) begin
-                if (state == PRIME) best[n] <= '1;
+                // The all-ones key can also name translucent index 511
+                // at Y=511. Its fan has no room for a second triangle,
+                // so a tied sentinel must also describe a singleton.
+                if (state == PRIME) best[n] <= {1'b0,{37{1'b1}}};
                 // Unwritten lanes in the last batch hold older polygons.
                 if (state == SEARCH && (!final_batch || last_valid[n]) &&
                     (produced == 0 || item[36:9] > previous) && item[36:9] < best[n][36:9])

@@ -50,6 +50,8 @@ int main() {
         for (unsigned i=0; i<size;) {
             unsigned n = std::min(size-i, tied ? maxFan : 1u+unsigned(rng()%maxFan));
             unsigned top=tied ? 128 : rng()%16, bottom=tied ? 192 : top+rng()%8;
+            // Exercise the all-ones key on the last automatic singleton.
+            if (tied && maxFan==1 && !manual) top = bottom = 511;
             fans.push_back({i,n,top,bottom,tied || bool(rng()%2)});
             d.translucent = fans.back().translucent;
             d.polygons = fans.size();
