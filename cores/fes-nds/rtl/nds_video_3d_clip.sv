@@ -14,7 +14,7 @@ module nds_video_3d_clip (
     input  logic [14:0] color,
     output logic busy, valid, first,
     output logic [3:0] added,
-    input  logic ready,
+    input  logic ready, prior_counted,
     output logic [2:0][101:0] triangle
 );
     localparam logic [3:0] IDLE=0, LOAD=1, SELECT=2, EDGE=3, RATIO=4,
@@ -150,7 +150,9 @@ module nds_video_3d_clip (
                             plane <= 0;
                             any_out <= 0;
                             all_out <= '1;
-                            reuse_pair <= joined;
+                            // A culled face still supplies strip coordinates,
+                            // but GX allocated no vertex RAM for that pair.
+                            reuse_pair <= joined && prior_counted;
                             joined <= 0;
                         end
                     end

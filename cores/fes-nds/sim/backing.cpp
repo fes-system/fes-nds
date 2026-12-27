@@ -233,12 +233,78 @@ static void firmware_wait(Bench& b) {
     for (int i=0; i<20; ++i) b.tick(false);
     check(b.d.firmware_ready && b.d.mem_ready && b.d.mem_valid,"blocked reply or firmware deadlock");
     b.finish();
+    unsigned reads=b.reads;
+    b.ram(0x400014); b.finish();
+    check(b.reads==reads,"firmware refill interrupted pending upper half");
     b.flash(0x200);
     b.tick(); b.tick();
     b.flash(0x300); // ignore a stale line even with no bus enable
     b.tick(false);
     check(!b.d.firmware_ready,"stale firmware ready");
     b.finish();
+}
+
+static void halves(Bench& b) {
+    for (unsigned first : {4u,20u}) {
+        b.reset();
+        unsigned reads=b.reads;
+        b.ram(first);
+        b.tick(); b.tick(); b.tick();
+        check(b.ar,"missing line read");
+        b.tick(); b.tick(); // R then guest reply
+        check(!b.d.mem_valid,"line fill delayed reply");
+        b.ram(first^16);
+        b.tick(); b.tick(); // immediate lookup then hit
+        check(!b.d.mem_valid,"adjacent half unavailable after fill");
+        for (unsigned addr : {first,first^16,first^16,first}) {
+            b.ram(addr); b.tick();
+            check(!b.d.mem_valid,"back-to-back hot word stalled");
+        }
+        check(b.reads==reads+1,"second AXI read for adjacent half");
+
+        // Put RAM first in the rotation. The out-of-range card request
+        // samples the same set on the opposite half without evicting it.
+        b.backup(0x28); b.finish();
+        b.card(rom+0x1000+(first^16)); b.tick(false);
+        b.ram(first,5,0xaabbddee); b.tick();
+        b.tick(false,W); b.tick(false,AW); b.finish();
+        b.tick(false);
+        b.ram(first); b.finish();
+        b.ram(first^16); b.finish();
+        check(b.reads==reads+2,"masked store lost a half");
+
+        // Interrupt the deposit edge with a new image at a colliding tag.
+        unsigned next=first+0x2000;
+        b.tick(false);
+        b.ram(next); b.tick(); b.tick(); b.tick();
+        check(b.ar,"missing read before interrupted fill");
+        b.tick(false);
+        check(b.d.mem_ready && b.d.mem_valid,"no pending reply at reset");
+        b.reset(first==20);
+        for (unsigned addr : {next,next^16}) {
+            b.external.store(addr,0x35a70000+addr,15);
+            b.reference.store(addr,0x35a70000+addr,15);
+        }
+        b.ram(next^16); b.finish();
+        b.ram(next); b.finish();
+        check(b.reads==reads+4,"partial fill survived reset");
+    }
+}
+
+static void arbitration(Bench& b) {
+    for (unsigned first : {0u,16u}) {
+        b.reset();
+        b.ram(first); b.finish();
+        b.backup(0x28); b.finish(); // RAM has priority again
+        unsigned reads=b.reads;
+        b.card(0x1000+(first^16)); b.tick(false); // same set, other half
+        b.ram(first); b.tick();
+        check(b.d.mem_valid && b.d.rom_valid && !b.d.axi_arvalid,"premature half or AXI request");
+        b.tick();
+        check(!b.d.mem_valid && b.d.rom_valid && b.reads==reads,"RAM hit lost priority");
+        b.finish();
+        check(b.reads==reads+1,"card read lost or repeated");
+    }
 }
 
 static void resets(Bench& b) {
@@ -337,6 +403,8 @@ int main() try {
     resets(b);
     errors(b);
     mixed(b);
+    halves(b);
+    arbitration(b);
     std::cout << "PASS LPDDR4 bridge, 128 hot words in 128 bus slots, 12288 mixed transfers, "
               << b.reads << " AXI reads, " << b.writes << " writes, " << b.stalls
               << " stalled cycles, firmware, coherency, reset drain and faults\n";

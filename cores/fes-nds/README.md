@@ -1,6 +1,6 @@
 # Original DS machine
 
-[nds_machine](rtl/nds_machine.sv) instantiates two [shared FES processors](https://github.com/fes-system/fes/blob/6b20acf1450957da417ee4d1d890429a060eb24c/sources/misteross/cores/fes-common/rtl/arm/README.md).
+[nds_machine](rtl/nds_machine.sv) instantiates two [shared FES processors](https://github.com/fes-system/fes/blob/915868c4125dc00390d7b8dc4ab6faa2459ce199/sources/misteross/cores/fes-common/rtl/arm/README.md).
 Port 0 runs the ARMv5TE subset for ARM9. Port 1 runs ARMv4T for ARM7. All
 RAM mapping, clock enables, arbitration, device state and rendering belong to
 this family. Register definitions follow the published [GBATEK hardware descriptions](https://mgba-emu.github.io/gbatek/#ds-technical-data).
@@ -56,13 +56,26 @@ The bus test reads adjacent words through both the processor and DMA.
 | `430000` | 16 KiB | ARM7 BIOS, read only |
 | `434000` | 4 KiB | ARM9 high BIOS, read only |
 
-The 32 KiB ITCM and 16 KiB DTCM have their own synchronous RAM arrays.
-Their virtual regions wrap at the physical size. Load mode redirects writes
+The 32 KiB ITCM and 16 KiB DTCM share the private ARM9 port. Its
+[address decoder](rtl/nds_tcm.sv) maps them to disjoint ranges of one
+12,288-word store. Each virtual region wraps at its own physical size.
+Load mode redirects writes
 while letting reads reach the underlying map. DMA cannot address these
 arrays. ARM9 can execute from ITCM and access DTCM while DMA uses its
 external bus. The guest probe verifies overlap during a main RAM fill.
 ARM7 images can span the shared and local WRAM boundary. The last 2 KiB
 of main RAM are reserved by the loader. No Slot-2 card is emulated.
+
+The low 30 bits occupy one 12,288-word memory. A second memory packs the
+upper two bits of each of the three 16 KiB regions into 4,096 six-bit rows.
+Each access samples both memories. A store completes on the first enabled
+edge and commits a merged word on the next clock, even across a pause or
+guest reset. An access to the same word receives the forwarded result.
+An access to another region at the same offset also receives the whole
+updated six-bit row to preserve the other regions on consecutive writes.
+The [TCM bench](sim/tcm.cpp) checks these collisions, all pairs of byte
+masks, resets, stalls, load mode, fetch priority and remapping against
+a byte-addressed reference.
 
 ## Devices and limits
 
@@ -124,7 +137,7 @@ capture and CPU writes share an entry, both changes are merged. Capture
 wins a collision on the same halfword. Bank tests cover both collisions
 and unrelated halfwords sharing the high-bit array.
 
-The bank, palette, sprite and raster interfaces require at least one free
+The bank, background, palette, sprite and raster interfaces require at least one free
 master edge between bus enables. The machine supplies this spacing through
 its phase divider. Each [palette](rtl/nds_video_palette.sv) reads a CPU
 word on the enabled edge and reads the pixel word on the next edge.
@@ -132,6 +145,11 @@ Halfword stores merge with the previous CPU word on that second edge.
 A matching renderer address selects the saved word, so the old colour
 survives a simultaneous write and any further pause. The [palette test](sim/video_palette.cpp)
 checks both response times and all four write masks.
+
+The [background engine](rtl/nds_video_bg.sv) registers the scrolled or
+affine coordinates between bus enables. This separates coordinate
+multiplication from bitmap and tile address selection. Map data still
+arrives from the previous fetch on the enabled edge.
 
 Each sprite engine shares one RAM between its current scanline
 and the one under construction. OAM fetches concurrent with a CPU write
@@ -156,12 +174,25 @@ registers publish the new clip and direction matrices together. The
 [stack test](sim/video_matrix.cpp) checks distinct position and direction
 values, mode changes, stack errors, readback while busy and paused clocks.
 
+The machine leaves at least one free master clock between bus enables.
+On that edge the matrix unit registers the low 44 bits of each signed
+product. It adds all four before discarding the 12 fractional bits.
+This keeps the command latency and the carries into the integer part.
+The arithmetic test covers negative values, overflow and fractional sums.
+The synthesis check verifies four signed 32 × 32 multipliers.
+
 [Lighting](rtl/nds_video_light.sv) transforms normal and light vectors and
 combines up to four enabled lights with the active material and shininess
 table. [Texture sampling](rtl/nds_video_texture.sv) uses VRAM banks
 A–D and texture palettes in E–G. The tests cover all seven texture formats,
 including both compressed descriptor halves. [Cube](diagnostic/cube.md) checks
 the FIFO, six quads, two projections and their raw pixel coverage.
+
+Only banks E through G can drive the texture palette. The sampler
+registers each expanded channel after palette selection and compressed
+interpolation on the free edge. A pause holds that palette result.
+Modulation, decal and blending consume the saved channels on the
+original enabled edge.
 
 [Polygon sorting](rtl/nds_video_fx_order.sv) keeps clipped fans together,
 draws opaque groups first and supports automatic or manual translucent
@@ -172,6 +203,15 @@ use the programmable color table. Pixel tests drive the registers and
 check raw colors, ordering, fog interpolation, silhouettes and shadows.
 
 The prototype holds 256 triangles per list and has a bounded scanline budget.
+For projected triangles with a doubled area of at least 256, setup scales
+the reciprocal numerator by 256. The list stores the scale bit alongside
+the 25-bit reciprocal. The rasterizer shifts the product by eight more
+bits to compensate. The extra precision reduces depth errors for sloped
+surfaces that cover most of a panel. The video bench checks two such
+surfaces one VTX_16 depth unit apart under three cyclic vertex orders.
+It also checks the scale boundary and vertex counts for strips in which
+a culled face contributes coordinates without consuming vertex RAM.
+
 The [rasterizer](rtl/nds_video_raster.sv) evaluates the three edge functions
 at the center of each sample. It advances eight columns when an increasing
 edge is still negative eight columns ahead. It ends the span when a failed
@@ -193,14 +233,15 @@ remain open. Textured shadows need further comparison.
 
 ## DE25 integration
 
-The [DE25 memory budget](https://github.com/fes-system/fes/blob/6b20acf1450957da417ee4d1d890429a060eb24c/sources/misteross/boards/de25nano/dreamcast/README.md#L435)
+The [DE25 memory budget](https://github.com/fes-system/fes/blob/915868c4125dc00390d7b8dc4ab6faa2459ce199/sources/misteross/boards/de25nano/dreamcast/README.md#L435)
 is 358 M20Ks before shell use. The DS has 656 KiB of VRAM alone. Main RAM,
 WRAM, BIOS, card, save and firmware are external interfaces here.
 The [Bank B bridge](backing.md) and [host loader](loader.md) connect
 these ports to the [DE25 session](../../boards/de25nano/nds/README.md).
 Its [64-byte register port](../../boards/de25nano/nds/README.md#host-registers)
-controls the loader, clock seed, input and pause. The session publishes
-paired panel frames and stereo samples to the FES host window.
+controls the loader, clock seed, input and pause. A second 64-byte port
+uses the FES window controller to grant and reclaim capture memory.
+The session publishes paired panel frames and stereo samples there.
 Physical memory bandwidth, fit, clock integration,
 pen mapping, runtime launch and a producer for
 [fes.core 2.0 and format 6](https://github.com/fes-system/fes/blob/main/docs/adr/0016-unified-core-abi-and-declarative-slots.md)

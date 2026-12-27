@@ -7,13 +7,17 @@ Stop the machine to read back RAM or save data. Stopping resets both CPUs,
 so a later launch starts a new session.
 
 The host follows the single-word Avalon convention of the
-[FES DE25 Dreamcast loader](https://github.com/fes-system/fes/blob/6b20acf1450957da417ee4d1d890429a060eb24c/sources/misteross/boards/de25nano/dreamcast/fes_dreamcast_loader.sv).
+[FES DE25 Dreamcast loader](https://github.com/fes-system/fes/blob/915868c4125dc00390d7b8dc4ab6faa2459ce199/sources/misteross/boards/de25nano/dreamcast/fes_dreamcast_loader.sv).
 The register and memory layout below belongs to this family.
 
 ## Host contract
 
-All signals use `clk`. Supply an aligned byte address on `host_address`,
-exactly one of `host_read` or `host_write`, and write data on
+All signals use `clk`. The Avalon [host port](../../boards/de25nano/nds/nds_host_port.sv)
+registers each accepted request as one of `host_read`, `host_write` or
+`host_stop`. Only a full-word STOP write to offset `08` produces
+`host_stop`. This lets the loader freeze the machine and inhibit new AXI
+requests on the first request edge. The reply is still a write response.
+For reads and writes supply an aligned byte address on `host_address` and write data on
 `host_writedata`. Lane zero of `host_byteenable` selects the low byte.
 Hold the request unchanged until a rising edge with `host_waitrequest` low.
 A successful store has received its AXI write response at that edge.
@@ -80,15 +84,24 @@ if the other write channel has already transferred. Wait for `drained`
 before handing off the port. Only `axi_reset` shared with the controller
 can abandon an AXI transaction.
 
+On STOP, reset or calibration loss the backing port immediately withdraws
+guest enables and blocks new requests. The registered `running` flag drops
+on that edge. Both CPUs and the peripherals reset on the following edge,
+even during a pause. Host PC reads return the reset vectors as soon as
+`running` drops. A failed guest memory response inhibits execution
+after the response edge. STOP completes only after reset and drain.
+
 A withdrawn host transfer drains without returning a reply to the next
 request. An interrupted upload, invalid staging write or failed AXI
 response requires a new LOAD. Memory faults remain visible until LOAD
 or reset. If a malformed read lacks its final beat, the controller must
 supply that beat or both endpoints must reset.
 
-A failed response during STOP or a flash erase still in progress at STOP
-sets the sticky memory fault and returns a host error. Discard that session's
-save export. A prefix of the erase may have reached RAM. Retain the last
+A failed response during STOP, an unfinished flash erase or loss of
+calibration during execution or outstanding traffic sets the sticky memory
+fault. STOP returns a host error if the fault is set or memory is unavailable.
+Restoring calibration leaves the fault set. Discard that session's save
+export. A prefix of the erase may have reached RAM. Retain the last
 successful host save and stage it again with the next LOAD.
 
 ## Standalone check
@@ -97,8 +110,11 @@ Run `make build/loader/Vnds_loader build/probe.nds` then
 `build/loader/Vnds_loader build/probe.nds` in `cores/fes-nds`.
 The [test](sim/loader.cpp) checks staging bounds, partial masks, early
 launch rejection, canceled reads, split writes, response errors and
-reset during the first guest instruction fetch. It exercises completed and
-interrupted flash erases and failed writes during STOP. It stops during a guest
+reset during the first guest instruction fetch. It interrupts later
+instruction reads with calibration loss, a joint AXI reset and a response
+error, checking both CPU addresses through reset. It exercises completed and
+interrupted flash erases, calibration loss during a split erase write and
+failed writes during STOP. It stops during a guest
 store, relaunches the [Probe](diagnostic/probe.md) after upload and
 reads both success words through the host port. Its sparse AXI model
 starts at zero, so it only uploads nonzero RAM words and the result slots.

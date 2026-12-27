@@ -23,7 +23,7 @@ struct Test {
     unsigned writes=0, reads=0, guest_cycles=0, card_reads=0;
 
     Test() {
-        d.host_read=d.host_write=d.memory_ready=0;
+        d.host_read=d.host_write=d.host_stop=d.memory_ready=0;
         d.keys=d.pen_down=d.lid_closed=d.mic_sample=0;
         d.touch_x=d.touch_y=256;
         d.rtc_bcd=0x24010101000000ull;
@@ -38,7 +38,7 @@ struct Test {
 
     bool step(unsigned allow=all) {
         d.clk=0;
-        d.ce=(rng()&15)!=0;
+        d.ce=(rng()&15)!=0 || d.host_stop || d.reset || d.axi_reset || !d.memory_ready;
         d.axi_arready=bool(allow&AR);
         d.axi_awready=bool(allow&AW);
         d.axi_wready=bool(allow&W);
@@ -46,7 +46,10 @@ struct Test {
         d.axi_bvalid=aw && w && (allow&B);
         if (d.axi_rvalid) for (int i=0; i<8; ++i) d.axi_rdata[i]=bank[addr+4*i];
         d.eval();
-        bool accepted=(d.host_read || d.host_write) && !d.host_waitrequest;
+        bool accepted=(d.host_read || d.host_write || d.host_stop) && !d.host_waitrequest;
+        const bool revoke=d.host_stop || d.reset || d.axi_reset || !d.memory_ready;
+        const bool running=d.running;
+        if (revoke) check(!d.guest_ce,"guest enabled during revocation");
         if (d.guest_ce) {
             check(d.running && !d.memory_fault && !d.fault && !d.unmapped,"guest fault");
             ++guest_cycles;
@@ -83,19 +86,26 @@ struct Test {
         }
         d.clk=1;
         d.eval();
+        if (running && revoke)
+            check(!d.running && d.pc==Image::start,"stale PC after revocation");
+        if (!running && d.running)
+            check(d.pc==Image::start,"processors missed the registered reset");
+        if (d.host_stop && accepted)
+            check(!d.running && d.drained && d.pc==Image::start,"early STOP reply");
         check(bool(d.host_readdatavalid)==(accepted && d.host_read),"stale host read reply");
         return accepted;
     }
 
     void request(uint32_t a, bool wr, uint32_t value=0, unsigned mask=15) {
         d.host_address=a; d.host_writedata=value; d.host_byteenable=mask;
-        d.host_write=wr; d.host_read=!wr;
+        d.host_stop=wr && a==8 && value==stop && mask==15;
+        d.host_write=wr && !d.host_stop; d.host_read=!wr;
     }
     uint32_t finish(bool error=false) {
         for (int i=0; i<256; ++i) {
             if (!step(rng()&all)) continue;
             check(bool(d.host_error)==error,"host response at "+std::to_string(d.host_address));
-            d.host_read=d.host_write=0;
+            d.host_read=d.host_write=d.host_stop=0;
             return d.host_readdata;
         }
         throw std::runtime_error("host stalled");
@@ -218,7 +228,7 @@ struct Test {
         check(d.running && !d.loaded,"launch rejected");
     }
 
-    void flash_stop(bool interrupt) {
+    void flash_stop(bool interrupt, bool lose_calibration=false) {
         // A tiny ARM9 guest writes WREN, then page erase at address zero.
         // Poll AUXSPIBUSY between transfers. ARM7 stays in a self-branch.
         constexpr uint32_t program[] = {
@@ -247,8 +257,14 @@ struct Test {
             for (int n=0; n<100 && !aw; ++n) step(AR|R|AW);
             check(aw && !w && addr==0x800040,"missing interrupted erase store");
             request(8,true,stop);
-            check(!step(0) && !step(W) && !step(0) && !d.drained,"early flash STOP");
+            d.memory_ready=!lose_calibration;
+            check(!step(0),"early flash STOP on address");
+            d.memory_ready=1;
+            check(!step(W) && !step(0) && !d.drained,"early flash STOP");
             finish(true);
+            d.memory_ready=0;
+            step();
+            d.memory_ready=1;
             check(d.memory_fault && d.drained && (read(4)&4),"incomplete erase not reported");
             check(read(save+60)==0xffffffff && read(save+64)==0xff && read(save+68)==0,
                   "interrupted erase failed to drain exactly one byte");
@@ -274,6 +290,37 @@ struct Test {
         request(card+0x10000,false);
         check(!step(AR) && !d.drained,"guest reset exposed readback too early");
         check(finish()==0x91ed0000 && !d.running,"stale instruction response");
+        // Lose calibration, reset both ends, or fail a read after the
+        // processors have left their reset vectors. No further guest
+        // enable may escape. Only the joint reset may drop a pending AR.
+        for (int mode=0; mode<3; ++mode) {
+            upload(image);
+            for (int i=0; i<2000 && !(ar && d.pc!=Image::start); ++i) step();
+            check(ar && d.pc!=Image::start,"no live instruction to interrupt");
+            unsigned before=guest_cycles;
+            if (mode==0) {
+                d.memory_ready=0;
+                step(0);
+                d.memory_ready=1;
+                check(!d.drained && ar,"calibration loss abandoned pending read");
+                step(R);
+            } else if (mode==1) {
+                d.axi_reset=1;
+                step(0);
+                ar=false; // controller also reset
+                d.axi_reset=0;
+                step();
+            } else {
+                d.axi_rresp=2;
+                step(R);
+                d.axi_rresp=0;
+                before=guest_cycles; // the error takes effect after the response edge
+                step();
+                step();
+            }
+            check(guest_cycles==before && !d.running && d.drained && d.pc==Image::start &&
+                  bool(d.memory_fault)==(mode!=1),"reset or read failure lost CPU/port ownership");
+        }
         // A failed B must reach the host both on the STOP edge and later
         // during the drain of a split AW/W. Also check a successful split.
         for (int mode=0; mode<3; ++mode) {
@@ -314,6 +361,7 @@ int main(int argc, char** argv) try {
     check(argc==2,"usage: Vnds_loader probe.nds");
     auto test=std::make_unique<Test>();
     test->edges();
+    test->flash_stop(true,true);
     test->flash_stop(true);
     test->flash_stop(false);
     test->probe(argv[1]);

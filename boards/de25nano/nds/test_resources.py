@@ -1,15 +1,79 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Host checks for the internal user-logic trial. No licensed tools needed."""
+import gzip
+import hashlib
+import io
 import json
 from pathlib import Path
 import shutil
 import tempfile
+from contextlib import redirect_stderr
 import unittest
+from unittest.mock import patch
 
-from resources import check_slacks, virtual_pins
+from pool_fit import fit
+from resources import check_slacks, stage_source, virtual_pins
 
 
 class Characterization(unittest.TestCase):
+    def test_pool_manifest(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "OWNER").write_text(
+                "owner: fes-nds / test_resources.py\npurpose: verify staged files\nwhen: after test\n")
+            output = path / "fit"
+            output.mkdir()
+            driver = path / "driver.py"
+            driver.write_text("pass\n")
+            data = b"clock"
+            (output / "user.sdc").write_bytes(data)
+            (output / "sources.sha256").write_text(hashlib.sha256(data).hexdigest()+" user.sdc\n")
+            self.assertEqual(fit(driver, path, output, path), 0)
+            (output / "user.sdc").write_text("different")
+            with redirect_stderr(io.StringIO()) as errors:
+                self.assertNotEqual(fit(driver, path, output, path), 0)
+            self.assertIn("manifest verification", errors.getvalue())
+            self.assertNotEqual((path / "exit-code").read_text(), "0\n")
+
+    def test_failed_fit_reports(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "OWNER").write_text(
+                "owner: fes-nds / test_resources.py\npurpose: report staging\nwhen: after test\n")
+            output = path / "fit"
+            reports = output / "output_files"
+            reports.mkdir(parents=True)
+            (reports / "trial.sta.summary").write_text("failure")
+            (reports / "trial.fit.rpt").write_bytes(b"report")
+            (output / "sources.sha256").write_text("sources")
+            with patch("pool_fit.subprocess.run") as run:
+                run.return_value.returncode = 9
+                self.assertEqual(fit("resources.py", path, output, path), 9)
+            self.assertEqual((path / "exit-code").read_text(), "9\n")
+            self.assertEqual((path / "sources.sha256").read_text(), "sources")
+            self.assertEqual((path / "trial.sta.summary").read_text(), "failure")
+            self.assertEqual(gzip.decompress((path / "trial.fit.rpt.gz").read_bytes()), b"report")
+
+    def test_window_header(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "OWNER").write_text(
+                "owner: fes-nds / test_resources.py\npurpose: header staging\nwhen: after test\n")
+            source = path / "shared-rtl/generated/fes_de25_hps_window.vh"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"// window constants\n")
+            qsf, manifest = io.StringIO(), io.StringIO()
+            stage_source(source, path, qsf, manifest)
+            relative = "generated/fes_de25_hps_window.vh"
+            self.assertEqual((path / relative).read_bytes(), source.read_bytes())
+            self.assertEqual(qsf.getvalue(), "")
+            digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            self.assertEqual(manifest.getvalue(), f"{digest} {relative}\n")
+            with self.assertRaises(ValueError):
+                stage_source(source, path, qsf, manifest)
+            with self.assertRaises(ValueError):
+                stage_source(source.with_name("unexpected.vh"), path, qsf, manifest)
+
     def test_ports(self):
         source = Path(__file__).with_name("nds_session.sv")
         with tempfile.TemporaryDirectory() as folder:
@@ -23,7 +87,10 @@ class Characterization(unittest.TestCase):
             self.assertEqual(len(set(assignments)), len(assignments))
             names = {line.split("{")[1].split("}")[0] for line in assignments}
             self.assertNotIn("clk", names)
-            self.assertTrue({"reset", "win_writedata[*]", "axi_rdata[*]", "pc[*]"} <= names)
+            self.assertTrue({"reset", "win_writedata[*]", "axi_rdata[*]", "pc[*]",
+                             "window_address[*]", "window_response[*]"} <= names)
+            self.assertEqual(ports["grant_valid"]["direction"], "output")
+            self.assertEqual(len(ports["pc"]["bits"]), 64)
             self.assertEqual({name.removesuffix("[*]") for name in names}, ports.keys()-{"clk"})
 
     def test_slacks(self):

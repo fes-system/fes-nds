@@ -73,7 +73,9 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
 
     logic [15:0] aux;
     logic [31:0] control, command_lo, command_hi;
-    wire [15:0] aux_next = wr && a == AUX ?
+    // The erase-status output is sampled even while STOP inhibits the
+    // bus. An unaccepted AUX write cannot deselect the flash chip.
+    wire [15:0] aux_next = ce && wr && a == AUX ?
         ((aux & ~mask[15:0]) | (data[15:0] & mask[15:0])) & 16'he043 : aux;
     wire [31:0] next_control = ((control & ~mask) | (data & mask)) & 32'h7f7f7fff
                              | (control & 32'h20000000);

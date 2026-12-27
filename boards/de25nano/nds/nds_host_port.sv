@@ -11,7 +11,7 @@ module nds_host_port (
     output logic [31:0] avs_readdata,
     output logic [1:0] avs_response,
 
-    output logic host_read, host_write,
+    output logic host_read, host_write, host_stop,
     output logic [31:0] host_address, host_writedata,
     output logic [3:0] host_byteenable,
     input  logic host_waitrequest, host_readdatavalid, host_error,
@@ -26,7 +26,7 @@ module nds_host_port (
 );
     localparam logic [1:0] IDLE=0, ISSUE=1, REPLY=2;
     logic [1:0] state;
-    logic reading, increment;
+    logic reading, increment, stopping;
     logic [31:0] cursor, time_low, local_data;
     logic writable;
     wire [31:0] data = avs_writedata;
@@ -37,7 +37,10 @@ module nds_host_port (
     wire fail = host_error || host_readdatavalid != reading;
     assign avs_waitrequest = reset || state != IDLE;
     assign host_read = !reset && state == ISSUE && reading;
-    assign host_write = !reset && state == ISSUE && !reading;
+    assign host_write = !reset && state == ISSUE && !reading && !stopping;
+    // STOP reaches every guest reset and clock enable. Decode it on
+    // acceptance, then hold it as its own request until AXI drains.
+    assign host_stop = !reset && stopping;
 
     // Neither a programmed cursor nor an increment at the end of the
     // aperture may alias the loader's command registers.
@@ -75,6 +78,7 @@ module nds_host_port (
         avs_response <= 0;
         if (reset) begin
             state <= IDLE;
+            stopping <= 0;
             cursor <= 'h40000000;
             keys <= 0;
             lid_closed <= 0;
@@ -93,6 +97,8 @@ module nds_host_port (
                     host_writedata <= data;
                     increment <= indirect;
                     reading <= avs_read;
+                    stopping <= avs_write && avs_address == 8 && &avs_byteenable &&
+                                data == 32'h53544f50;
                     state <= ISSUE;
                 end else begin
                     avs_readdatavalid <= avs_read;
@@ -110,7 +116,10 @@ module nds_host_port (
                     endcase
                 end
             end
-            ISSUE: if (!host_waitrequest) state <= REPLY;
+            ISSUE: if (!host_waitrequest) begin
+                stopping <= 0;
+                state <= REPLY;
+            end
             // STOP and stores may have failed while draining. Wait for
             // the registered response before acknowledging or advancing.
             REPLY: begin

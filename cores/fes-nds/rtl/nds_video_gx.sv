@@ -80,8 +80,8 @@ module nds_video_gx (
     logic front, late;
     logic [7:0] index, order_request;
     logic sorting;
-    logic [388:0] lists [0:511];
-    logic [388:0] triangle;
+    logic [389:0] lists [0:511];
+    logic [389:0] triangle;
     logic [31:0][14:0] toon_table;
     logic [35:0] scanout;
     logic [3:0] mark;
@@ -130,13 +130,17 @@ module nds_video_gx (
         .vertex, .far_enable(attr[12]), .kind(box_active ? 2'd1 : kind), .transformed,
         .texcoord, .viewport, .color, .busy(clipping), .valid(clip_valid),
         .first(clip_first), .added(clip_added), .ready(state == IDLE),
-        .triangle(projected)
+        .prior_counted(counted), .triangle(projected)
     );
     wire signed [9:0] dx1 = $signed({1'b0,b[47:39]}) - $signed({1'b0,a[47:39]});
     wire signed [9:0] dy1 = $signed({1'b0,b[38:30]}) - $signed({1'b0,a[38:30]});
     wire signed [9:0] dx2 = $signed({1'b0,c[47:39]}) - $signed({1'b0,a[47:39]});
     wire signed [9:0] dy2 = $signed({1'b0,c[38:30]}) - $signed({1'b0,a[38:30]});
     wire signed [20:0] area = dx1 * dy2 - dy1 * dx2;
+    // At |area| >= 256 the high eight quotient bits would all be
+    // zero except at exactly 256. Start with a numerator of 256 to
+    // retain eight more fractional bits in the same 25 iterations.
+    wire scale = area >= 21'sd256 || area <= -21'sd256;
     wire visible = a[48] && b[48] && c[48] && area != 0 &&
                    (area < 0 ? attr[7] : attr[6]);
     logic [20:0] magnitude;
@@ -175,7 +179,7 @@ module nds_video_gx (
         if (ce) begin
             triangle <= lists[{front,index}];
             if (store)
-                lists[{!front,length[7:0]}] <= {fan_edges,attr[29:24],attr[15],attr[5:4],
+                lists[{!front,length[7:0]}] <= {magnitude >= 256,fan_edges,attr[29:24],attr[15],attr[5:4],
                     pal_base,texture[29:0],
                     third[101:49],second[101:49],a[101:49],
                     attr[14],attr[11],attr[20:16],quotient,third[47:0],second[47:0],a[47:0]};
@@ -244,7 +248,7 @@ module nds_video_gx (
                 state <= RECIP;
                 bit_no <= 0;
                 magnitude <= area < 0 ? -area : area;
-                remainder <= 1;
+                remainder <= scale ? 22'd256 : 22'd1;
                 reciprocal <= 0;
                 // Suppress internal fan diagonals in wireframe mode. A
                 // winding reversal interchanges the first and last edges.

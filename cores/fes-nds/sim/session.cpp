@@ -8,10 +8,11 @@
 #include <array>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <random>
 
 struct Session {
-    enum class Guest { Probe, Save, Cube, Panels };
+    enum class Guest { Probe, Save, Cube, Panels, Beacon };
     const Guest guest;
     Vnds_session dut;
     Bytes ram = Bytes(0x435000), rom;
@@ -38,8 +39,8 @@ struct Session {
         dut.avs_burstcount = 1;
         dut.axi_rresp = dut.axi_bresp = 0;
         dut.axi_rlast = 1;
-        dut.window_reset_n = dut.grant_valid = 0;
-        dut.avs_read = dut.avs_write = dut.beacon_valid = dut.fault_clear = 0;
+        dut.window_reset_n = dut.window_read = dut.window_write = 0;
+        dut.avs_read = dut.avs_write = dut.beacon_valid = 0;
         dut.memory_ready = 1;
         dut.reset = dut.axi_reset = 1;
         step();
@@ -53,6 +54,71 @@ struct Session {
         access(0x34,0x240101,true);
         access(0x20,0x2000,true); // keep paused across launch and grant setup
         access(0x24,0x01000100,true);
+        check(window(0) == 0x44325748 && window(4) == 0x10000, "HPS window identity");
+        stage(image);
+        wait_window(stopped);
+        window(0x10,grant);
+        window(0x18,span);
+        window(0x0c,1,true); // zero generation
+        window(0x1c,1);
+        window(0x10,grant+1);
+        window(0x0c,1,true); // unaligned
+        window(0x10,grant);
+        window(0x18,span/2);
+        window(0x0c,1,true); // short span
+        check(!dut.grant_valid && window(0x24) == 0x400, "malformed grant accepted");
+        window(0x0c,2);
+        if (guest == Guest::Probe) {
+            // RUN has returned, but the control synchronizer still reports
+            // a held guest. An accepted CLEAR must win without a single tick.
+            restarting = false;
+            access(0x20,0,true);
+            launch(3);
+            window(0x0c,2);
+            for (int i = 0; i < 32; ++i) {
+                step();
+                check(!cycles && !dut.win_write, "guest raced window withdrawal");
+            }
+            check(dut.running && !dut.grant_valid, "late CLEAR lost");
+            host(8,0x53544f50);
+            wait_window(stopped);
+            stage(image);
+            replace_grant();
+            restarting = true;
+            access(0x20,0x2000,true);
+            stage(image);
+        }
+        launch(1);
+
+        // Hold the first HPS write, then reset the whole response path.
+        // The abandoned request must disappear before the next grant.
+        for (int i = 0; i < 100 && !dut.win_write; ++i) step();
+        check(dut.win_write && !dut.window_idle, "missing stalled capture write");
+        reject_changes(1); // paused is still running
+        dut.window_reset_n = 0;
+        for (int i = 0; i < 4; ++i) step();
+        dut.window_reset_n = 1;
+        restarting = false;
+        access(0x20,0,true); // grant loss alone must hold the guest
+        for (int i = 0; i < 50; ++i) step();
+        check(dut.running && !dut.grant_valid && !cycles && !dut.win_write && dut.window_idle,
+              "guest or capture ran after grant loss");
+        check(!window(0x10) && !window(0x1c) && !window(0x24), "stale window epoch");
+        host(8,0x53544f50);
+        wait_window(stopped);
+        access(0x20,0x2000,true);
+        stage(image);
+        launch(2);
+        for (int i = 0; i < 80; ++i) step();
+        access(8,0x53544f51,true,true); // one bit from STOP
+        check(!cycles && access(0x2c,0,false) == 12, "host pause or grant status");
+        if (guest == Guest::Panels) {
+            access(0x24,0x81000100,true); // hold pen and A at startup
+            access(0x20,1,true);
+        } else access(0x20,0,true);
+    }
+
+    void stage(const Image& image) {
         host(12, image.rom.size());
         host(16, 8); // 64 KiB EEPROM and erased, synthetic firmware
         host(8, 0x4c4f4144);
@@ -66,30 +132,84 @@ struct Session {
         check(dut.loaded && rom == image.rom && ram == image.ram, "host upload failed");
         check(host(20,0,false) == rom.size() &&
               host(0x60000000,0,false) == word(image.rom,0), "upload readback");
-        // Exclude host verification reads from the guest card count.
-        reads = card = writes = 0;
-        host(8, 0x52554e21);
-        for (int i = 0; i < 50; ++i) step();
-        check(dut.running && !cycles && !dut.win_write, "guest ran before HPS grant");
-        dut.grant_base = grant;
-        dut.grant_valid = 1;
-        // Hold the first HPS write, then reset the whole response path.
-        // The abandoned request must disappear before the next grant.
-        for (int i = 0; i < 100 && !dut.win_write; ++i) step();
-        check(dut.win_write && !dut.window_idle, "missing stalled capture write");
-        dut.window_reset_n = dut.grant_valid = 0;
-        for (int i = 0; i < 4; ++i) step();
-        dut.window_reset_n = 1;
-        for (int i = 0; i < 20; ++i) step();
-        check(dut.window_idle && !dut.win_write && !cycles, "guard held stale HPS traffic");
-        dut.grant_valid = 1;
-        restarting = false;
-        for (int i = 0; i < 80; ++i) step();
-        check(!cycles && access(0x2c,0,false) == 12, "host pause or grant status");
-        if (guest == Guest::Panels) {
-            access(0x24,0x81000100,true); // hold pen and A at startup
-            access(0x20,1,true);
-        } else access(0x20,0,true);
+        // Exclude upload verification and the previous launch's cold firmware read.
+        reads = card = writes = firmware = 0;
+    }
+
+    // The window control slave responds on the accepting edge.
+    static constexpr uint32_t span = 0x10000000, stopped = 6, granted = 1, faulted = 8;
+    uint32_t window(unsigned reg, std::optional<uint32_t> data = {}, bool error = false) {
+        dut.window_address = reg;
+        dut.window_byteenable = 15;
+        dut.window_writedata = data.value_or(0);
+        dut.window_write = data.has_value();
+        dut.window_read = !data;
+        step();
+        dut.window_read = dut.window_write = 0;
+        check(!dut.window_waitrequest && dut.window_readdatavalid == !data &&
+              dut.window_writeresponsevalid == data.has_value() &&
+              dut.window_response == (error ? 2 : 0), "window control response");
+        return dut.window_readdata;
+    }
+
+    void wait_window(uint32_t status) {
+        for (int i = 0; i < 500; ++i)
+            if (window(8) == status && dut.grant_valid == (status & granted)) return;
+        check(false, "window status or synchronized grant timeout");
+    }
+
+    void publish(uint32_t generation) {
+        wait_window(stopped); // held and drained
+        window(0x10,grant);
+        window(0x18,span);
+        window(0x1c,generation);
+        window(0x0c,1);
+        wait_window(stopped | granted);
+        check(access(0x2c,0,false) == 7, "grant missing from host status");
+    }
+
+    void launch(uint32_t generation) {
+        publish(generation);
+        host(8,0x52554e21);
+    }
+
+    void replace_grant() {
+        // The two Avalon slaves are independent. Present RUN, then clear
+        // the grant on the same edge that the loader takes the command.
+        publish(4);
+        dut.avs_address = 8;
+        dut.avs_write = 1;
+        dut.avs_writedata = 0x52554e21;
+        dut.avs_byteenable = 15;
+        step();
+        check(accepted, "RUN stalled");
+        dut.avs_write = 0;
+        window(0x0c,2);
+        check(dut.running, "CLEAR missed RUN");
+        // Before the held status crosses back, publish another base.
+        window(0x10,grant+4096);
+        check(dut.avs_writeresponsevalid && !dut.avs_response, "RUN failed");
+        window(0x1c,5);
+        window(0x0c,1);
+        for (int i = 0; i < 80; ++i) {
+            step();
+            check(!cycles && !dut.win_write, "old guest used replacement grant");
+        }
+        check(dut.grant_valid && dut.running && dut.window_idle, "grant replacement missed");
+        host(8,0x53544f50);
+        wait_window(stopped | granted);
+        window(0x0c,2);
+        wait_window(stopped);
+    }
+
+    void reject_changes(uint32_t generation) {
+        wait_window(granted);
+        window(0x10,grant+4096,true);
+        window(0x1c,generation+1,true);
+        window(0x0c,2,true);
+        check(window(0x10) == grant && window(0x1c) == generation &&
+              window(0x24) == 0x400 && window(8) == (granted | faulted) &&
+              dut.grant_valid, "running window changed");
     }
 
     uint32_t access(uint32_t addr, uint32_t data, bool write, bool error = false) {
@@ -104,8 +224,12 @@ struct Session {
         }
         check(accepted, "Avalon request stalled");
         dut.avs_read = dut.avs_write = 0;
+        const auto before = cycles;
         for (int i = 0; i < 200 && !dut.avs_readdatavalid && !dut.avs_writeresponsevalid; ++i)
             step();
+        if (addr == 8 && write && data == 0x53544f50)
+            check(cycles == before && !dut.running && dut.drained,
+                  "STOP allowed another guest enable or replied before drain");
         check(dut.avs_readdatavalid == !write && dut.avs_writeresponsevalid == write &&
               dut.avs_response == (error ? 2 : 0), "Avalon response");
         return dut.avs_readdata;
@@ -225,11 +349,46 @@ struct Session {
         }
     }
 
+    // The guest sounds its first tap in frame three. Read the actual
+    // interleaved samples from the PCM2 ring after capture arbitration.
+    void check_beacon() const {
+        const unsigned blocks = word(hps,0x1015000);
+        check(blocks >= 18 && blocks < 64, "unexpected Beacon capture duration");
+        bool audible = false;
+        for (unsigned i = 0; i < blocks; ++i) {
+            const auto offset = 0x1005000 + 1024*i;
+            check(word(hps,offset) == i+1 && word(hps,offset+4) == 0x324d4350 &&
+                  !word(hps,offset+16) && word(hps,offset+20) == 48000 &&
+                  word(hps,offset+28) == 2, "PCM2 sequence, drops or format");
+            uint32_t crc = 0xffffffff;
+            for (unsigned j = 64; j < 576; ++j) {
+                crc ^= hps[offset+j];
+                for (unsigned bit = 0; bit < 8; ++bit)
+                    crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
+            }
+            check(~crc == word(hps,offset+24), "PCM2 checksum");
+            for (unsigned j = 64; j < 576; j += 4) {
+                auto pair = word(hps,offset+j);
+                if (i < 12) check(!pair, "early Beacon audio");
+                if ((pair & 65535) && (pair >> 16)) audible = true;
+            }
+        }
+        check(audible, "no stereo hit in PCM2");
+    }
+
     void run() {
         const unsigned frames = guest == Guest::Probe ? 1 : guest == Guest::Save ? 2 : 3;
         clocks = 0;
-        bool switched = false;
+        bool switched = false, tested = false;
         while (cycles < frame*frames && clocks < 2*frame*frames) {
+            if (!tested && cycles) {
+                reject_changes(2);
+                tested = true;
+            }
+            if (guest == Guest::Beacon && !switched && cycles >= frame) {
+                access(0x24,0x85800480,true); // first target, hold for two frames
+                switched = true;
+            }
             if (guest == Guest::Panels && !switched && cycles >= frame) {
                 // The first blank has latched A + pen. Switch to X alone
                 // early in the second visible frame for the next poll.
@@ -240,7 +399,7 @@ struct Session {
             step();
         }
         std::cout << (guest == Guest::Probe ? "Probe" : guest == Guest::Save ? "Save" :
-                      guest == Guest::Cube ? "Cube" : "Panels")
+                      guest == Guest::Cube ? "Cube" : guest == Guest::Beacon ? "Beacon" : "Panels")
                   << " AXI clocks=" << clocks
                   << " CPU enables=" << cycles << " pixels=" << pixels << " samples=" << samples
                   << " line reads=" << reads << " writes=" << writes << " card lines=" << card
@@ -256,10 +415,11 @@ struct Session {
         check(word(hps,0x1015000) >= 6*frames && word(hps,0x1015004) == 0x324d4350,
               "missing stereo PCM2 blocks");
         host(8, 0x53544f50);
-        for (int i = 0; i < 500 && !dut.window_idle; ++i) step();
+        wait_window(stopped | granted | faulted);
         check(dut.window_idle && dut.drained && !beats && !responses, "stop did not drain");
-        dut.grant_valid = 0;
-        check(access(0x2c,0,false) == 3, "host status after STOP");
+        window(0x0c,2);
+        wait_window(stopped);
+        check(!window(0x24) && access(0x2c,0,false) == 3, "grant not released after STOP");
         if (guest == Guest::Probe) {
             auto a = host(0x40010000,0,false), b = host(0x40010004,0,false);
             std::cout << "probe ARM9=0x" << std::hex << a << " ARM7=0x" << b << std::dec << "\n";
@@ -273,6 +433,10 @@ struct Session {
             for (unsigned i = 0; i < save.size(); ++i)
                 check(save[i] == (i >= 0x7f80 && i < 0x8080 ?
                       uint8_t(0x53 + 37*(i-0x7f80)) : 0xff), "wrong backup content");
+        } else if (guest == Guest::Beacon) {
+            check(host(0x40010000,0,false) == 1 && host(0x4001000c,0,false) == 0x58048004 &&
+                  host(0x40010010,0,false) == 3, "Beacon score, touch packet or frame");
+            check_beacon();
         } else if (guest == Guest::Cube) {
             check(host(0x40010000,0,false) == 3 && host(0x4001001c,0,false) == 0,
                   "missing Cube guest commits or geometry loss");
@@ -300,15 +464,16 @@ struct Session {
 };
 
 int main(int argc, char** argv) try {
-    check(argc == 6, "usage: Vnds_session probe.nds save.nds cube.nds cube.ppm panels.nds");
-    std::make_unique<Session>(argv[5], Session::Guest::Panels)->run();
+    check(argc == 7, "usage: Vnds_session probe.nds save.nds cube.nds cube.ppm panels.nds touch.nds");
     std::make_unique<Session>(argv[1], Session::Guest::Probe)->run();
+    std::make_unique<Session>(argv[6], Session::Guest::Beacon)->run();
+    std::make_unique<Session>(argv[5], Session::Guest::Panels)->run();
     std::make_unique<Session>(argv[2], Session::Guest::Save)->run();
     auto cube = std::make_unique<Session>(argv[3], Session::Guest::Cube);
     cube->run();
     cube->check_cube(argv[4]);
     std::cout << "PASS Avalon upload, A/X/pen, AXI guest boot, IRQ, card DMA, EEPROM readback, "
-                 "98304 Cube pixels via FV56, PCM2 and drain\n";
+                 "98304 Cube pixels via FV56, Beacon PCM2 audio, HPS grant recovery and drain\n";
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << "\n";
     return 1;

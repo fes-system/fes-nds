@@ -24,14 +24,15 @@ triangles than the prototype can hold and measures missed scanlines.
 
 The [DE25 session simulation](boards/de25nano/nds/README.md) runs the same
 machine through an Avalon host port, external memory bridge and the shared
-FES video, audio and memory window RTL. It uploads four original images,
-changes the guest inputs through registers and checks both Cube screens
-against the direct run. No physical board is required to run the tests.
+FES video, audio and memory window RTL. It uploads five original images,
+grants and releases capture memory, and recovers from a bridge reset.
+It checks both Cube screens against the direct run and verifies Beacon's
+stereo response to a touch. No physical board is required to run the tests.
 
 ## Run locally
 
 Install the tools on Debian 13. Point `FES_ROOT` at a FES checkout containing
-the [shared processor](https://github.com/fes-system/fes/tree/6b20acf1450957da417ee4d1d890429a060eb24c/sources/misteross/cores/fes-common/rtl/arm).
+the [shared processor](https://github.com/fes-system/fes/tree/915868c4125dc00390d7b8dc4ab6faa2459ce199/sources/misteross/cores/fes-common/rtl/arm).
 For a standalone build, the following commands fetch the revision used by CI
 from the repository root.
 
@@ -42,7 +43,7 @@ mkdir -p build
 printf 'owner: fes-nds local build\npurpose: shared CPU dependency\nwhen: after simulation\n' > build/OWNER
 git init "$FES_ROOT"
 git -C "$FES_ROOT" sparse-checkout set sources/misteross/cores/fes-common/rtl/arm sources/misteross/boards/de25nano/shared-rtl sources/misteross/boards/de25nano/pc386
-git -C "$FES_ROOT" fetch --filter=blob:none --depth=1 https://github.com/fes-system/fes 6b20acf1450957da417ee4d1d890429a060eb24c
+git -C "$FES_ROOT" fetch --filter=blob:none --depth=1 https://github.com/fes-system/fes 915868c4125dc00390d7b8dc4ab6faa2459ce199
 git -C "$FES_ROOT" checkout --detach FETCH_HEAD
 cd cores/fes-nds
 make machine

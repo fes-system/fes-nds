@@ -3,7 +3,7 @@
 // are documented in loader.md. The host supplies a validated direct image.
 module nds_loader (
     input  logic clk, reset, axi_reset, ce, memory_ready,
-    input  logic host_read, host_write,
+    input  logic host_read, host_write, host_stop,
     input  logic [31:0] host_address, host_writedata,
     input  logic [3:0] host_byteenable,
     output logic host_waitrequest, host_readdatavalid, host_error,
@@ -34,7 +34,7 @@ module nds_loader (
     input  logic [255:0] axi_rdata,
     output logic axi_bready, axi_rready
 );
-    localparam logic [31:0] LOAD=32'h4c4f4144, RUN=32'h52554e21, STOP=32'h53544f50;
+    localparam logic [31:0] LOAD=32'h4c4f4144, RUN=32'h52554e21;
     localparam logic [2:0] IDLE=0, READ_ADDR=1, READ_DATA=2, WRITE=3, WRITE_RESP=4;
     logic [2:0] state;
     logic loading, firmware_present, guest_drained, guest_fault, save_erasing;
@@ -43,29 +43,38 @@ module nds_loader (
     logic [3:0] covered;
     logic [15:0] boot_bytes;
     wire active = state != IDLE;
-    wire request = host_read || host_write;
+    wire request = host_read || host_write || host_stop;
     wire control = !active && host_write && !host_read && &host_byteenable;
     wire command = control && host_address == 8;
-    wire stop = command && host_writedata == STOP;
+    // The host port presents exactly one request type. A running guest
+    // must lose its first enable on STOP, even if the reply needs to wait.
+    wire stop = !active && host_stop;
     wire hold = reset || axi_reset || !memory_ready;
-    wire guest_reset = !running || stop || hold || guest_fault;
+    // Revoke new transfers and enables immediately. The registered run
+    // bit resets the guest on the following edge, before STOP replies.
+    wire backing_reset = !running || stop || hold || guest_fault;
     assign drained = !active && guest_drained && !running;
     wire stopped = drained && !hold;
     assign loaded = stopped && loading && !memory_fault && &boot_bytes && progress == rom_bytes;
 
     // One owner until the last response. The guest has its own drain logic
     // and may need AXI handshakes even after its reset is asserted.
+    localparam logic [63:0] ENTRY = 64'h027ffa00_027ff900;
+    logic [1:0][31:0] guest_pc;
+    // A one-clock reset lets the host read while the CPUs are taking
+    // their registered reset. Never expose the previous session's PCs.
+    assign pc = running ? guest_pc : ENTRY;
     logic [29:0] g_araddr, g_awaddr;
     logic [7:0] g_arlen, g_awlen;
     logic g_arvalid, g_awvalid, g_wvalid, g_wlast, g_bready, g_rready;
     logic [255:0] g_wdata;
     logic [31:0] g_wstrb;
     nds_system guest (
-        .clk, .reset(guest_reset), .axi_reset, .ce, .entry(64'h027ffa00_027ff900),
+        .clk, .running, .backing_reset, .axi_reset, .ce, .entry(ENTRY),
         .rom_bytes, .save_kind, .firmware_present, .rtc_bcd,
         .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
         .sample_valid, .left, .right, .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,
-        .fault, .unmapped, .pc, .guest_ce, .drained(guest_drained), .memory_fault(guest_fault), .save_erasing,
+        .fault, .unmapped, .pc(guest_pc), .guest_ce, .drained(guest_drained), .memory_fault(guest_fault), .save_erasing,
         .axi_araddr(g_araddr), .axi_awaddr(g_awaddr), .axi_arlen(g_arlen), .axi_awlen(g_awlen),
         .axi_arvalid(g_arvalid), .axi_awvalid(g_awvalid), .axi_wvalid(g_wvalid), .axi_wlast(g_wlast),
         .axi_arready(axi_arready && !active), .axi_awready(axi_awready && !active),
@@ -137,7 +146,7 @@ module nds_loader (
     wire take_r = active && axi_rready && axi_rvalid;
     wire finish = (take_r && axi_rlast) || (active && axi_bready && axi_bvalid);
     wire failed = write ? |axi_bresp : bad_read || |axi_rresp;
-    // STOP resets the guest before it drains. Observe the shared AXI
+    // STOP freezes the guest before it drains. Observe the shared AXI
     // handshakes here too, including a failed response on the STOP edge.
     wire response_fault = (axi_bvalid && axi_bready && |axi_bresp) ||
                           (axi_rvalid && axi_rready && (!axi_rlast || |axi_rresp));
@@ -169,13 +178,13 @@ module nds_loader (
         end
     end
 
-    // Avalon-style host response. STOP first resets the guest, then waits
+    // Avalon-style host response. STOP first freezes the guest, then waits
     // until ownership can return to the host before acknowledging the word.
     assign host_waitrequest = reset || axi_reset || (!running && !guest_drained) ||
                               (active ? !finish || reject : start || (stop && running));
     wire accept = request && !host_waitrequest;
     wire config_write = stopped && (configure_size || configure_media);
-    wire reg_write_ok = config_write || begin_load || launch || (stop && !memory_fault);
+    wire reg_write_ok = config_write || begin_load || launch || (stop && memory_ready && !memory_fault);
     logic [31:0] reg_value;
     logic reg_read_ok;
     always_comb begin
@@ -215,15 +224,17 @@ module nds_loader (
                 firmware_present <= host_writedata[3];
             end
         end
-        if (hold || begin_load) begin
+        if (reset || axi_reset || begin_load) begin
             memory_fault <= 0;
             running <= 0;
         end else begin
-            if (stop || guest_fault) running <= 0;
+            if (stop || guest_fault || !memory_ready) running <= 0;
             if (launch) running <= 1;
             // A flash erase is a sequence of byte stores. AXI drain alone
-            // cannot prove the whole sector reached the save window.
-            if (guest_fault || response_fault || (stop && save_erasing)) memory_fault <= 1;
+            // cannot prove the whole sector reached the save window. Loss
+            // of calibration must not erase a fault while STOP drains.
+            if (guest_fault || response_fault || (stop && running && save_erasing) ||
+                (!memory_ready && (running || !guest_drained || active))) memory_fault <= 1;
         end
         if (hold || begin_load || config_write || stop || guest_fault || launch ||
             reject || (accept && error && (active || (host_write && host_address != 8)))) begin
