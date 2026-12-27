@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""DS DE25 placement advisories for the family signoff basis table.
+
+The system clock's numerical setup/hold and the independent crossing,
+reset and I/O checks remain mandatory. No rule describing failing paths
+belongs here, even if it names one of the same registers.
+"""
+import re
+
+from boards.de25nano.scanout.machine_findings import E, advisory
+
+TABLE = 'boards/de25nano/nds/signoff_bases.py'
+TOGGLE_ASSIGNMENT = ()
+SOURCES = {
+    'boards/de25nano/nds/nds_emif.sv': 'b8f41397f1b1326f4a5fe28032e51955d7e62b87d6b1ba21d94a94ebce22037f',
+    'boards/de25nano/nds/fes_de25_nds.sv': '1d1d94d0a0dd9dd84573cd159daeaee5b6c4c45b54b68a7caa1e925f9c3a6d8d',
+    'boards/de25nano/nds/physical.py': '7cc59cb3167ef21e505a5f0678f3925b6b062ac09ef287d30dc238c4a37a6a1c',
+    'boards/de25nano/nds/emif.py': '8b9096b9d6b00999790a0eeaebc821381cf9a265c05ce6fa6674a119839bbaef',
+}
+
+
+def _storage(name, ram, bits, percent, blocks):
+    """Match the generated IP RAM and its observed M20K packing."""
+    return {
+        'rule': 'FLP-10000', 'name': name, 'count': blocks, 'sdc': (),
+        'qualifier': ('Platform Designer window command/response and EMIF read FIFOs use '
+                      'shallow rows in dedicated M20Ks. The finding measures unused capacity.'),
+        'match': {0: r'M20K_X\d+_Y\d+_N\d+', 1: str(bits), 2: re.escape(percent), 3: re.escape(ram)},
+    }
+
+
+def _window(kind):
+    return (f'soc_inst|subsys_periph|fes_win_cdc|fes_win_cdc|{kind}_fifo|'
+            f'my_altera_avalon_dc_fifo_{kind}_fifo|altera_syncram_component|'
+            'auto_generated|altera_syncram_impl1|ALTERA_SYNCRAM')
+
+
+_READ_FIFO = ('fpga_ddr|bank|memory|emif_lpddr4b|emif_qsys_emif_ddr4a_0|emif_arch_top|'
+              'arch_emif_0.arch0_1ch_per_io.arch_0|fbr_axi_adapter_wide|gen_skid_buffers.inst_rdfifo|'
+              'auto_generated|dpfifo|FIFOram|altera_syncram_impl1|ALTERA_SYNCRAM')
+
+
+def _tension(name, register):
+    # The number of high-tension registers depends on placement. Restrict
+    # every row to one reviewed hierarchy or named board register.
+    return advisory('TMC-20602', name, 0, register,
+                    'Endpoint tension measures routed endpoint distribution. '
+                    'Numerical timing is checked separately for the fitted design.')
+
+
+_SESSION = E + re.escape('session|')
+_LOADER = _SESSION + re.escape('loader|')
+_GUEST = _LOADER + re.escape('guest|')
+_REGISTER = r'[A-Za-z0-9_.~\[\]]+(?:\|[A-Za-z0-9_.~\[\]]+)*'
+_COPY = r'(?:~DUPLICATE)?'
+
+BASES = (
+    _storage('window-command', _window('cmd'), 160, '0.8', 4),
+    _storage('window-command-tail', _window('cmd'), 84, '0.4', 1),
+    _storage('window-response', _window('rsp'), 512, '2.5', 1),
+    _storage('bank-read', _READ_FIFO, 1280, '6.2', 6),
+    _storage('bank-read-tail', _READ_FIFO, 608, '3', 1),
+    _tension('nds-guest', _GUEST + r'(?:backing|machine\|(?:bus|cpu\[[01]\]\.processor))\|' + _REGISTER),
+    _tension('nds-phase', _GUEST + re.escape('machine|phase')),
+    _tension('nds-loader', _LOADER +
+             r'(?:running|memory_fault|state\.IDLE|firmware_present|rom_bytes\[(?:[2-9]|[12]\d)\]|save_kind\[[0-2]\]|'
+             r'i155[12]|Mux_5)(?:~[A-Za-z0-9_.]+)?'),
+    _tension('nds-session', _SESSION +
+             r'(?:started\[5\]|armed|fraction\[(?:[2-9]|1\d|2[0-6])\]|port\|(?:stopping|pause)|'
+             r'window_control\|grant_seen|window\|p0_(?:local_reset|hold_sync\[1\]))' + _COPY),
+    # Quartus retimed the accumulator through three block inputs and
+    # their comparison. The coordinates vary between placements.
+    _tension('nds-enable', _SESSION +
+             r'(?:fraction\[1[0-2]\]~|LessThan_0~3_)BLOCK_INPUT_MUX_PASSTHROUGH_X\d+_Y\d+_N\d+_I\d+_dff'),
+    _tension('nds-transport', E + r'transport\|(?:first_seen|healthy|fault_flags\[[1-4]\])' + _COPY),
+    _tension('nds-mailbox', E + re.escape('mailbox_core|exec_reset') + _COPY),
+    _tension('nds-bank-ready', r'fpga_ddr\|(?:memory_ready|bank\|port_reset\|sync_regs\[1\])'),
+    _tension('nds-hps-controller', re.escape('soc_inst|subsys_periph|rst_controller|alt_rst_sync_uq1|'
+                                             'altera_reset_synchronizer_int_chain_out')),
+)

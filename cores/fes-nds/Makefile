@@ -3,7 +3,8 @@ VERILATOR ?= verilator
 CROSS ?= arm-none-eabi-
 JOBS ?= 4
 YOSYS ?= yosys
-FES_ROOT ?= ../../../../../
+# Assembled under sources/misteross or checked out under out/dev/fes-nds.
+FES_ROOT ?= $(if $(wildcard fes/core.toml),../../../..,../../../../..)
 RUNTIME := $(abspath $(FES_ROOT)/sources/libmister-runtime)
 IMAGE_HEADERS := $(addprefix $(RUNTIME)/src/native/,de25_nds_image.hpp de25_nds_bootstrap.hpp generated/fes_de25_nds_loader.hpp)
 ARM := $(FES_ROOT)/sources/misteross/cores/fes-common/rtl/arm/fes_arm.sv

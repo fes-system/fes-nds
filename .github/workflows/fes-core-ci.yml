@@ -1,0 +1,14 @@
+name: FES core CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  fes:
+    uses: fes-system/fes/.github/workflows/core-ci.yml@22876a73e2c71475ebe6a530ad3fdd86b2b293b5
+    with:
+      tools_ref: 22876a73e2c71475ebe6a530ad3fdd86b2b293b5

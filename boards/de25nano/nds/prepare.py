@@ -8,9 +8,13 @@ import re
 import subprocess
 import sys
 
-import component
-import emif
-import physical
+if __package__:
+    from . import assembly, component, emif, physical
+else:
+    import assembly
+    import component
+    import emif
+    import physical
 
 QUARTUS_NEEDS_VENDOR = "de25"
 HERE = Path(__file__).resolve().parent
@@ -101,7 +105,7 @@ def configure(fes, archive, output, machine, display, hps, audio, ddr, ramtest, 
     sdc.write_text(physical.constraints((board / "pc386/pc386-clocks.sdc").read_text()))
     extra, memory = stage_memory(archive, board, project, hps, ddr, ramtest)
     qsf = project / "golden_top.qsf"
-    text = physical.board_qsf(qsf.read_text(), audio)
+    text = machine.seeded_qsf(physical.board_qsf(qsf.read_text(), audio), identity.get("seed", 1))
     if re.search(r"(?m)^\s*set_global_assignment -name VERILOG_MACRO\s", text):
         raise ValueError("unexpected upstream macro")
     qsf.write_text(text + "\nset_global_assignment -name VERILOG_MACRO QUARTUS=1\n"
@@ -119,7 +123,8 @@ def configure(fes, archive, output, machine, display, hps, audio, ddr, ramtest, 
             "control_offset": machine.window_offset(sources), "bridge": dict(machine.WINDOW_BRIDGE),
             "max_additional_latency": machine.WINDOW_MAX_ADDITIONAL_LATENCY}}
     inputs[machine.RECORD] = record
-    inputs["scanout"].update(build_identity_scheme="standard-board-integration-source-profile",
+    scheme = assembly.CANONICAL if "build_record_sha256" in identity else assembly.DIAGNOSTIC
+    inputs["scanout"].update(build_identity_scheme=scheme,
                              compiled_top_sha256=digest(top), rendered_integration_sha256=digest(script))
     if not identity.get("family_revision"):
         inputs["source_classification"] = "working-copy-diagnostic"
@@ -131,7 +136,30 @@ def configure(fes, archive, output, machine, display, hps, audio, ddr, ramtest, 
     return inputs
 
 
-def prepare(fes, archive, output, *, scratch=False):
+def diagnostic_id(identity):
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:32]
+
+
+def verify_identity(fes, root, inputs, selected, package_build_id):
+    """Match the generated receipt to its caller, including the producer's original record."""
+    identity = selected["identity"]
+    if package_build_id is None:
+        scheme, expected = assembly.DIAGNOSTIC, diagnostic_id(identity)
+        if "build_record_sha256" in identity:
+            raise ValueError("package preparation requires its producer ID")
+    else:
+        scheme, expected = assembly.CANONICAL, package_build_id
+        if (inputs["source_classification"] != "committed" or
+                assembly.select(fes, root, revision(fes), expected, identity["seed"]) != identity):
+            raise ValueError("DS assembly changed after preparation")
+    if (selected["core"] != "fes.nds" or selected["model"] != "nds"
+            or inputs["scanout"]["build_identity_scheme"] != scheme or inputs["scanout"]["build_id"] != expected
+            or selected["build_id"] != expected or inputs["fes_revision"] != identity["fes_revision"]):
+        raise ValueError("DS identity does not match the selected board profile")
+
+
+def prepare(fes, archive, output, *, scratch=False, assembled_revision=None, package_build_id=None, seed=1):
+    """The CLI prepares a diagnostic. Only a native assembly may supply a producer record."""
     sys.path.insert(0, str(fes / "sources/misteross"))
     from boards.de25nano.scanout import build as scanout
     from boards.de25nano.machine import board as machine
@@ -140,25 +168,37 @@ def prepare(fes, archive, output, *, scratch=False):
     from boards.de25nano.ramtest import build as ramtest
 
     fes_rev = revision(fes)
-    family_rev = None if scratch else revision(FAMILY)
-    selected = component.fileset(fes, CORE)
-    sources = {name: digest(path) for name, (_, path) in selected.items()}
-    for name in ("component.py", "emif.py", "physical.py", "prepare.py", "nds_emif.sv",
-                 "fes_de25_nds.sv", "fes_de25_nds_hw.tcl"):
-        sources[name] = digest(HERE / name)
-    identity = {"fes_revision": fes_rev, "family_revision": family_rev, "source_sha256": sources}
-    build_id = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:32]
-    output.mkdir()
-    (output / "OWNER").write_text("owner: fes-nds / DE25\npurpose: diagnostic GHRD\nwhen: after report extraction\n")
+    if package_build_id is not None or assembled_revision is not None:
+        if scratch or assembled_revision != fes_rev or package_build_id is None:
+            raise ValueError("DS producer must name the clean assembled checkout and its build ID")
+        identity = assembly.select(fes, output, fes_rev, package_build_id, seed)
+        build_id = package_build_id
+        target = output  # shared reviewers read build-inputs.json in its parent
+    else:
+        if type(seed) is not int or seed != 1:
+            raise ValueError("standalone DS board uses seed 1")
+        family_rev = None if scratch else revision(FAMILY)
+        selected = component.fileset(fes, CORE)
+        sources = {name: digest(path) for name, (_, path) in selected.items()}
+        sources["pc386/derive.py"] = digest(fes / component.SHELL / "pc386/derive.py")
+        for name in ("assembly.py", "component.py", "emif.py", "physical.py", "prepare.py", "nds_emif.sv",
+                     "fes_de25_nds.sv", "fes_de25_nds_hw.tcl"):
+            sources[name] = digest(HERE / name)
+        identity = {"fes_revision": fes_rev, "family_revision": family_rev, "source_sha256": sources}
+        build_id = diagnostic_id(identity)
+        output.mkdir()
+        (output / "OWNER").write_text("owner: fes-nds / DE25\npurpose: diagnostic GHRD\nwhen: after report extraction\n")
+        target = output / "board"
     root, combined, hps, display = scanout.prepare(
-        archive, output / "board", fes_rev, hps_first=True, linux_dma=True,
+        archive, target, fes_rev, hps_first=True, linux_dma=True,
         package_build_id=build_id, window=True, minimal_scanout=True)
     inputs = configure(fes, archive, root, machine, display, hps, audio, ddr, ramtest, build_id, identity)
+    verify_identity(fes, root, inputs, inputs[machine.RECORD], package_build_id)
     if not scanout.timed_reset_release(inputs):
         raise ValueError("expected managed same-clock reset checks")
     scanout.verify_hdmi_inputs(root / "combined/hps/project", inputs, hps)
     ddr.verify(root, hps, machine.sha, machine.RECORD)
-    print(f"Prepared DS diagnostic {build_id} from FES {fes_rev}, DS {family_rev or 'working copy'}")
+    print(f"Prepared DS board {build_id} from {fes_rev}, DS {identity['family_revision'] or 'working copy'}")
     return root, scanout, combined, hps, display, machine, ddr
 
 

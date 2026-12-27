@@ -4,7 +4,7 @@
 FPGA-side LPDDR4 AXI port and the shared FES capture path. The session
 tests use two modeled memories. The [board diagnostic](#board-diagnostic)
 places the session in the FES HPS-first design for Platform Designer.
-Physical calibration, timing, host launch and a sealed package remain open.
+Physical calibration, host launch and a sealed package remain open.
 
 ## Board diagnostic
 
@@ -84,6 +84,27 @@ setup paths and arrival points, the four FIFO reset chains and their
 loads, and the I2S clocks and paths. A missing query fails the job.
 The standard timing check still runs against the original project.
 None of these observations can approve a finding for packaging.
+
+## Native package
+
+The [family recipe](../../../fes/core.toml) selects the DE25 computer
+producer and Quartus Pro 26.3. Assemble the family into the pinned FES
+checkout using [native_core.py](https://github.com/fes-system/fes/blob/main/docs/native-core-repos.md#assembly)
+before selecting `fes.nds` for `de25-nano`. The standalone diagnostic
+cannot supply the package build ID. The producer uses the assembled
+revision, original family commit, recorded inputs and fitter seed, checks
+the generated project before and after compilation and exports the
+HPS-first Linux core phase. The format-2 package contains no guest card,
+BIOS or firmware. The host supplies the selected card at launch.
+
+The diagnostic on family `56c76c7` with FES `7ce2b4b67` passed all 111
+reported numerical timing checks at seed 1. The lowest setup slack was
+0.006 ns on the 100 MHz clock. It used 40,799 ALMs, 351 M20Ks and 62 DSP
+blocks. Eleven groups of Design Assistant findings remain in the raw
+report. The package build must repeat timing and run all source-bound
+reviews on its own fitted database, including the four FIFO reset chains,
+the Bank B calibration path, stereo clocks and the shared scanout. Kit
+acceptance requires the resulting sealed artifact and verified restore.
 
 ## Running a session
 
@@ -219,7 +240,7 @@ python3 -B boards/de25nano/nds/test_native.py "$FES_ROOT" cores/fes-nds "$OUTPUT
 The test drives the RTL through the FES GP, display and DE25 MMIO drivers.
 The [original dual-CPU guest](sim/keys.S) reports inputs through shared
 memory. The session starts with stale backing data and uses the
-[streaming loader](https://github.com/fes-system/fes/blob/7ce2b4b67659aa538a20e9d60d57ff70d6e97003/sources/libmister-runtime/src/native/de25_nds_stream.hpp) to initialize and
+[streaming loader](https://github.com/fes-system/fes/blob/22876a73e2c71475ebe6a530ad3fdd86b2b293b5/sources/libmister-runtime/src/native/de25_nds_stream.hpp) to initialize and
 read back both images, including an unaligned card tail. A second boot
 supplies a saved cartridge image. The test checks rejected identities,
 pause, stop, release, regrant and loss of the transport reset epoch.

@@ -32,12 +32,14 @@ stereo response to a touch. No physical board is required to run the tests.
 The [DE25 board diagnostic](boards/de25nano/nds/README.md#board-diagnostic)
 stages the HPS-first project with Bank B memory, a scanout endpoint and
 stereo audio. The standalone tests use a simulated memory controller
-and a synthetic Platform Designer graph.
+and a synthetic Platform Designer graph. The [native recipe](fes/core.toml)
+builds a DE25 Linux computer from the assembled sources. Package admission,
+runtime launch and board acceptance are still in development.
 
 ## Run locally
 
 Install the tools on Debian 13. Point `FES_ROOT` at a FES checkout containing
-the [shared processor](https://github.com/fes-system/fes/tree/7ce2b4b67659aa538a20e9d60d57ff70d6e97003/sources/misteross/cores/fes-common/rtl/arm).
+the [shared processor](https://github.com/fes-system/fes/tree/22876a73e2c71475ebe6a530ad3fdd86b2b293b5/sources/misteross/cores/fes-common/rtl/arm).
 For a standalone build, the following commands fetch the revision used by CI
 from the repository root.
 
@@ -47,8 +49,8 @@ export FES_ROOT="$PWD/build/fes"
 mkdir -p build
 printf 'owner: fes-nds local build\npurpose: shared CPU dependency\nwhen: after simulation\n' > build/OWNER
 git init "$FES_ROOT"
-git -C "$FES_ROOT" sparse-checkout set sources/misteross/cores/fes-common/rtl/arm sources/misteross/cores/fes-common/generated sources/misteross/boards/de25nano sources/libmister-runtime/src/native/generated sources/libmister-runtime/tools
-git -C "$FES_ROOT" fetch --filter=blob:none --depth=1 https://github.com/fes-system/fes 7ce2b4b67659aa538a20e9d60d57ff70d6e97003
+git -C "$FES_ROOT" sparse-checkout set sources/misteross/cores/fes-common sources/misteross/boards/de25nano sources/libmister-runtime/src/native sources/libmister-runtime/tools
+git -C "$FES_ROOT" fetch --filter=blob:none --depth=1 https://github.com/fes-system/fes 22876a73e2c71475ebe6a530ad3fdd86b2b293b5
 git -C "$FES_ROOT" checkout --detach FETCH_HEAD
 cd cores/fes-nds
 make machine
@@ -74,16 +76,30 @@ frame boundaries. On a busy host a single frame can take several seconds.
 
 ## Headless checks
 
-Run these in `cores/fes-nds`. The tests use no vendor files.
+The [family workflow](https://github.com/fes-system/fes/blob/main/docs/native-core-repos.md)
+assembles this repository at the FES revision pinned in `fes/core.toml`.
+In the assembled tree, run these checks from `sources/misteross`.
 
 ```sh
-make test diagnostic synth
+python3 -m unittest -v tests.test_nds_identity
+make sim-fes-nds sim-fes-nds-native
+```
+
+The second target runs the [native driver simulation](boards/de25nano/nds/README.md#native-driver-simulation)
+in a temporary directory. Both simulation targets run again in nightly CI
+once the family is pinned.
+
+For standalone checks, run these in `cores/fes-nds`. The tests use no vendor files.
+
+```sh
+make test diagnostic synth board-guest
 build/machine/Vnds_machine build/cube.nds --frames 3 --capture build/sample.ppm
 ```
 
 - `test` lints the complete machine and checks the loader, peripherals, memory arbitration, audio, video, backup devices and offline Wi-Fi registers.
 - `diagnostic` builds seven images and checks guest results on both CPUs. It writes the three raw 256 × 384 PPM captures under `build/`.
 - `synth` runs generic Yosys hierarchy, memory and structural checks. This check gives no board fit or timing evidence.
+- `board-guest` boots Beacon through the board transport, loader and display path.
 
 ## Scripted controls
 
