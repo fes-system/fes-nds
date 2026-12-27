@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // DS dual-panel video. CPU reads of video memory take two enabled cycles.
+// Each bus enable is separated by at least one free edge for the bank reply.
 // Keep the request stable through ce && ready. GX writes also stall when full.
 module nds_video (
     input  logic         clk, reset, ce,
@@ -39,7 +40,7 @@ module nds_video (
     logic [11:0][31:0] result;
     logic [8:0][11:0][31:0] bank_data;
     logic [8:0][31:0] cpu_data;
-    logic [31:0] vram_data;
+    logic [31:0] vram_data, vram_q, vram7_q;
     // Only the VRAM banks share an address mux. Engine and GX registers
     // are always addressed from port 0 and are disabled during ARM7 grants.
     wire [31:0] shared_addr = arm7 ? addr7 : addr;
@@ -61,12 +62,12 @@ module nds_video (
     assign ready = (!mem_read || wait_read) && gx_ready;
     // ARM7 can read VRAMSTAT and the two VRAM banks C and D. The other
     // banks and the ARM9 register mux cannot drive an ARM7 response.
-    assign rdata7 = addr7[31:24] == 8'h06 ? cpu_data[2] | cpu_data[3] : {30'd0,vramstat};
+    assign rdata7 = addr7[31:24] == 8'h06 ? vram7_q : {30'd0,vramstat};
     always_comb begin
         rdata = engine_read[0] | engine_read[1];
         if (gx_sel) rdata = gx_data;
         if (cap_sel) rdata = cap_control;
-        if (vram) rdata = vram_data;
+        if (vram) rdata = vram_q;
         if (power_sel) rdata = {16'd0, a_upper, 5'd0, powered[1], 5'd0, gx_power, powered[0], lcd_on};
         if (config_a) rdata = banks[3:0];
         if (config_e) rdata = {8'd0, banks[6:4]};
@@ -133,6 +134,10 @@ module nds_video (
     logic [1:0][31:0] bg_q, texture_q;
     always_ff @(posedge clk) begin
         if (!ce) begin
+            // VRAM reads always have an address enable before the reply.
+            // Separate bank selection from CPU fetch decode on this edge.
+            vram_q <= vram_data;
+            vram7_q <= cpu_data[2] | cpu_data[3];
             bg_q <= result[1:0];
             texture_q <= result[10:9];
         end

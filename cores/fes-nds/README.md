@@ -123,7 +123,10 @@ low five bits are red. The runner captures both panels before scaling.
 [nds_video](rtl/nds_video.sv) connects nine retained VRAM banks, two engines,
 palette RAM, OAM, capture and the main display FIFO. CPU memory reads stall
 for a synchronous response. The two ports arbitrate before the VRAM
-banks. ARM7 reads only banks C and D and the VRAM and WRAM status bits.
+banks. The free master edge after a VRAM address registers the combined
+bank data for the next bus enable. This separates bank selection from CPU
+instruction decode. ARM7 reads only banks C and D and the VRAM and WRAM
+status bits.
 ARM9 alone addresses the display engine and GX registers. The bus test
 checks both replies under contention and across a stalled VRAM read.
 

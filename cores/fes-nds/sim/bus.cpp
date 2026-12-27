@@ -428,6 +428,19 @@ static void video_ports(Bus& b) {
           "ARM9 WRAMCNT after VRAM reply");
     check(b.step({ime}, {wramstat}) == 3 && b.result == (uint64_t(0x201) << 32),
           "parallel nonvideo and video replies");
+
+    // Bank A in LCDC mode belongs to ARM9. Alternate an instruction
+    // fetch there with ARM7 reading C, pausing between address and data.
+    const Access fetch{0x06800000, 0, 0, true};
+    b.access(arm9, fetch.addr, ~pattern, 15);
+    check(!b.step(fetch), "early ARM9 VRAM fetch reply");
+    for (int i = 0; i < 5; ++i) b.step(fetch, {vram}, true, false);
+    check(b.step(fetch, {vram}) == 1 && uint32_t(b.result) == ~pattern,
+          "paused ARM9 VRAM fetch");
+    check(!b.step({}, {vram}), "early ARM7 VRAM reply after fetch");
+    for (int i = 0; i < 3; ++i) b.step({}, {vram}, true, false);
+    check(b.step({}, {vram}) == 2 && b.result >> 32 == pattern,
+          "paused ARM7 VRAM read after fetch");
 }
 
 static void halt(Bus& b) {
