@@ -94,6 +94,10 @@ BASES = (
     _tension('nds-stop', _SESSION + re.escape('port|stopping~') + _BLOCK_INPUT),
     _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-5]|2[124-6])\]~|LessThan_0~(?:[1-6]|[13]xsyn)_)' +
              _BLOCK_INPUT),
+    # Low counter bits feed comparator stages 1 and 4 through block
+    # inputs. Only the copy of bit 3 has a DUPLICATE suffix here.
+    _tension('nds-enable-low', _SESSION + r'fraction\[(?:[24679]\]~|3\]~DUPLICATE_)' +
+             _BLOCK_INPUT),
     _tension('nds-enable-copy', _SESSION + r'fraction\[1[25]\]~DUPLICATE_' + _BLOCK_INPUT),
     # C4 copies of these two bits feed both adders and the tick comparator.
     # The independent Bank B review times their reset release in every model.
