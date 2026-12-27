@@ -1,6 +1,6 @@
 # Original DS machine
 
-[nds_machine](rtl/nds_machine.sv) instantiates two [shared FES processors](https://github.com/fes-system/fes/blob/03fbb660464f919a3ece3de3143eff9e8205b030/sources/misteross/cores/fes-common/rtl/arm/README.md).
+[nds_machine](rtl/nds_machine.sv) instantiates two [shared FES processors](https://github.com/fes-system/fes/blob/03566a8f406b72e7c8e60d23f86090cf4e278557/sources/misteross/cores/fes-common/rtl/arm/README.md).
 Port 0 runs the ARMv5TE subset for ARM9. Port 1 runs ARMv4T for ARM7. All
 RAM mapping, clock enables, arbitration, device state and rendering belong to
 this family. Register definitions follow the published [GBATEK hardware descriptions](https://mgba-emu.github.io/gbatek/#ds-technical-data).
@@ -11,7 +11,7 @@ The models still need comparison with a physical DS.
 The [loader](sim/image.h) checks file extents, instruction alignment, destination
 bounds, RAM mirrors, overlaps and entry points before running a program. It
 copies both segments and the header, initializes shared boot records, and
-starts the processors in separate [original stubs](https://github.com/fes-system/fes/blob/03fbb660464f919a3ece3de3143eff9e8205b030/sources/libmister-runtime/src/native/de25_nds_bootstrap.S).
+starts the processors in separate [original stubs](https://github.com/fes-system/fes/blob/03566a8f406b72e7c8e60d23f86090cf4e278557/sources/libmister-runtime/src/native/de25_nds_bootstrap.S).
 The stubs set up banked stacks, power the display engines and configure ARM9
 TCM, then branch to the two entries.
 Images must contain directly executable ARM or Thumb code. Software using BIOS
@@ -279,7 +279,7 @@ remain open. Textured shadows need further comparison.
 
 ## DE25 integration
 
-The [DE25 memory budget](https://github.com/fes-system/fes/blob/03fbb660464f919a3ece3de3143eff9e8205b030/sources/misteross/boards/de25nano/dreamcast/README.md#L435)
+The [DE25 memory budget](https://github.com/fes-system/fes/blob/03566a8f406b72e7c8e60d23f86090cf4e278557/sources/misteross/boards/de25nano/dreamcast/README.md#L435)
 is 358 M20Ks before shell use. The DS has 656 KiB of VRAM alone. Main RAM,
 WRAM, BIOS, card, save and firmware are external interfaces here.
 The [Bank B bridge](backing.md) and [host loader](loader.md) connect
