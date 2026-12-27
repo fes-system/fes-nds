@@ -174,7 +174,10 @@ applies.
 | [Wi-Fi](rtl/nds_wifi.sv) | Local register access, BB/RF control, 8 KiB memory, power, clock and compare IRQ | Offline idle state only. No radio or host network. |
 
 The FIFO bench drives 10,000 seeded transaction pairs. The arithmetic bench
-checks 4,096 divider and square root inputs. The [bus test](sim/bus.cpp)
+checks 4,096 divider and square root inputs. It also restarts each unit on
+its final busy cycle and checks that the results are available when an
+ARM9 timer and ARM7 SPI request simultaneous interrupts. Neither calculator
+raises a completion interrupt. The [bus test](sim/bus.cpp)
 injects memory waits and checks independent CPU requests, remaps, priority,
 DMA reload and wake. [Probe](diagnostic/probe.md) exercises the same paths
 from guest code.
