@@ -9,6 +9,6 @@ permissions:
 
 jobs:
   fes:
-    uses: fes-system/fes/.github/workflows/core-ci.yml@f6dc2ed201930f4e2ac2e20528620ed28d846d23
+    uses: fes-system/fes/.github/workflows/core-ci.yml@8da71eb326f3d1dbfa7705d10cca4b487b430a29
     with:
-      tools_ref: f6dc2ed201930f4e2ac2e20528620ed28d846d23
+      tools_ref: 8da71eb326f3d1dbfa7705d10cca4b487b430a29

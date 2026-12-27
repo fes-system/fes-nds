@@ -12,9 +12,11 @@ from boards.de25nano.scanout.machine_findings import E, advisory
 TABLE = 'boards/de25nano/nds/signoff_bases.py'
 TOGGLE_ASSIGNMENT = ()
 SOURCES = {
+    'cores/fes-nds/rtl/nds_loader.sv': '89dc4f863f304a85a99381125a0590a642ab0e32691299d1b0bd2fd1d1a8bf98',
+    'cores/fes-nds/rtl/nds_machine.sv': '595ed57a062a907e09bceabf58e848884713b30ffa2efda84e0954979d9e390e',
     'boards/de25nano/nds/nds_session.sv': '6deec5758a9db94d6f2d00af44ba810d2bbbe306dbcc27443aac6155bb88d7b4',
     'boards/de25nano/nds/nds_emif.sv': '0d2c8f8247717b0905730f8e57a86cfc7579883797e9ebf7c8d3b6ea60a1de95',
-    'boards/de25nano/nds/fes_de25_nds.sv': '5b7ab6341dabcd1c56441eab3f33472495b2b6c80eca94b2791318e80c63abee',
+    'boards/de25nano/nds/fes_de25_nds.sv': '1d1d94d0a0dd9dd84573cd159daeaee5b6c4c45b54b68a7caa1e925f9c3a6d8d',
     'boards/de25nano/nds/physical.py': '7cc59cb3167ef21e505a5f0678f3925b6b062ac09ef287d30dc238c4a37a6a1c',
     'boards/de25nano/nds/emif.py': '8b9096b9d6b00999790a0eeaebc821381cf9a265c05ce6fa6674a119839bbaef',
 }
@@ -66,6 +68,10 @@ BASES = (
     _tension('nds-guest', _GUEST + r'(?:backing|machine\|(?:bus|cpu\[[01]\]\.processor))\|' + _REGISTER),
     # nds_machine divides the guest enable into bus phases.
     _tension('nds-phase', _GUEST + re.escape('machine|phase') + _COPY),
+    # Block inputs for the synchronous backing reset and final Bank B
+    # reset synchronizer. The port loads require separate timing checks.
+    _tension('nds-backing-reset', _LOADER + re.escape('backing_reset~0_') + _BLOCK_INPUT),
+    _tension('nds-port-reset', re.escape('fpga_ddr|bank|port_reset|sync_regs[1]~') + _BLOCK_INPUT),
     _tension('nds-loader', _LOADER +
              r'(?:running|memory_fault|state\.IDLE|firmware_present|rom_bytes\[(?:[2-9]|[12]\d)\]|save_kind\[[0-2]\]|'
              r'i155[12]|Mux_5)(?:~[A-Za-z0-9_.]+)?'),
@@ -75,8 +81,9 @@ BASES = (
     # Block inputs for the host STOP latch and the session's fractional
     # tick accumulator and comparison. Coordinates vary between placements.
     _tension('nds-stop', _SESSION + re.escape('port|stopping~') + _BLOCK_INPUT),
-    _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-2]|2[26])\]~|LessThan_0~(?:[3-6]|3xsyn)_)' +
+    _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-5]|2[246])\]~|LessThan_0~(?:[3-6]|3xsyn)_)' +
              _BLOCK_INPUT),
+    _tension('nds-enable-copy', _SESSION + re.escape('fraction[12]~DUPLICATE_') + _BLOCK_INPUT),
     # Retiming moves bits 13 and 14 to R6 and bit 15 to R4. Only
     # these three copies of the 27-bit accumulator were observed.
     _tension('nds-fraction', _SESSION + r'fraction\[(?:1[34]\]~R6|15\]~R4)_' + _SITE),

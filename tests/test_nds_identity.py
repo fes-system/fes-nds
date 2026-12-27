@@ -27,15 +27,25 @@ class NdsIdentityTest(unittest.TestCase):
         bases = machine_findings.bases("fes.nds").BASES
         prefix = "soc_inst|subsys_periph|fes_scanout|fes_scanout|session|"
 
-        def review(node):
+        def review(node, root=prefix):
             report = ("; TMC-20602 - Endpoint tension ; Low ; 1 ;\n"
                       "Status: Failed\n; TMC-20602 - Endpoint tension ;\n"
-                      f"; Register Name ; Waived ;\n; {prefix}{node} ; ;\n")
+                      f"; Register Name ; Waived ;\n; {root}{node} ; ;\n")
             return machine_findings.review(report, "", bases)
 
         site = "BLOCK_INPUT_MUX_PASSTHROUGH_X113_Y22_N0_I3_dff"
+        bank = "fpga_ddr|bank|port_reset|"
+        result, = review("sync_regs[1]~" + site, bank)
+        self.assertEqual(result["violations"], 1)
+        for node in ("sync_regs[0]~" + site, "sync_regs[1]~DUPLICATE_" + site, "sync_regs[1]~" + site + "_q"):
+            with self.subTest(node=node), self.assertRaisesRegex(machine_findings.BuildError, "matches 0 bases"):
+                review(node, bank)
+
         phase = "loader|guest|machine|phase"
         for node in ("port|stopping~BLOCK_INPUT_MUX_PASSTHROUGH_X95_Y14_N0_I61_dff",
+                     "loader|backing_reset~0_" + site,
+                     "fraction[12]~DUPLICATE_" + site, "fraction[13]~" + site, "fraction[14]~" + site,
+                     "fraction[15]~" + site, "fraction[24]~" + site,
                      "LessThan_0~3_" + site, "LessThan_0~4_" + site,
                      "LessThan_0~6_BLOCK_INPUT_MUX_PASSTHROUGH_X113_Y22_N0_I61_dff",
                      "LessThan_0~5_BLOCK_INPUT_MUX_PASSTHROUGH_X108_Y17_N0_I57_dff",
@@ -52,6 +62,9 @@ class NdsIdentityTest(unittest.TestCase):
                      "loader|guest|machine|i19~" + site, "loader|guest|machine|i19",
                      "loader|guest|machine|i19~" + site + "~DUPLICATE",
                      "loader|guest|i19~" + site, "fraction[25]~" + site, "fraction[27]~" + site,
+                     "loader|guest|machine|bus_ce", "loader|guest|machine|bus_ce~" + site,
+                     "loader|backing_reset~1_" + site, "loader|guest|backing_reset~0_" + site,
+                     "fraction[13]~DUPLICATE_" + site, "fraction[16]~" + site,
                      "LessThan_0~7_" + site, "LessThan_1~4_" + site,
                      "LessThan_0~6_" + site.replace("_N0", ""),
                      "LessThan_0~4xsyn_" + site, "fraction[23]~" + site,
