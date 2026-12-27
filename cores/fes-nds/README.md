@@ -526,12 +526,15 @@ visible faces forward. A register or VRAM write during the scanline
 can therefore affect a different face even if the whole row finishes
 on time. The timing of mid-row writes has not been verified on a DS.
 
-With Z buffering, untextured
-format-zero modulation and decal faces can start the next fetch while
-their pixels are in flight. Each pixel carries its polygon ID, fog and
-shading flags. Even two dots at the same coordinate have three enables
-between draws, enough to commit the first pixel before the second reads
-it. Other faces hold their attributes for the 17-enable pipeline drain.
+With Z buffering, format-zero modulation and decal faces fetch the
+next triangle during setup. The current span retains its end column,
+edge flags, wireframe bit and fragment tags. Even a one-sample span
+leaves the following sorted index ready if its successor misses this
+row. Two dots at the same X can issue two enables apart. The first
+commits on the free edge after DRAW + 17, before the second reads the
+row at DRAW + 18. Other faces keep their 17-enable drain and separate
+fetch. As with skipped misses, a live register or VRAM change can now
+land on a different span.
 
 The last allowed sample enters the pipeline on line cycle 2104. Its row
 write commits on the free edge following cycle 2121, before the row can
@@ -542,14 +545,18 @@ final triangle. It checks every pixel on the first 24 rows, distinguishes
 an exact deadline from a miss by one column and verifies that triangle 513
 cannot corrupt the stored list. On the sampler path, 506 leading misses
 and five full-width spans leave room for 221 columns. The overlapping
-path handles 505 leading misses, six full spans and 49 columns. The bench
+path handles 505 leading misses, six full spans and 55 columns. The bench
 also puts a visible span first, so no misses can overlap the clear.
-A separate 512-dot test revisits one pixel and switches to a textured face before
-the two preceding translucent dots retire.
-[Overload](diagnostic/overload9.S) exercises
-both limits from ARM9. Run it with `--trace` to see which frame incurred the
-loss. Since rendering leads scanout by two lines, the first two deadlines
-of a new list fall in the preceding frame's vertical blank.
+A list of 512 full-height two-column triangles finishes on cycle 1792
+in every row, using one setup and two samples per triangle after clear.
+Same-X dot tests check a textured face both in front of and behind two
+translucent dots that have yet to retire.
+
+[Overload](diagnostic/overload9.S) exercises both limits from ARM9.
+Its 516 full-width wedges lose four triangles at submission. The 512
+stored wedges fit on row zero but run late on the other 191 rows.
+Run with `--trace` to see the first late row in the preceding frame's
+vertical blank, since rendering leads scanout by two lines.
 
 Clipping, projection, perspective, depth, lighting and color use fixed-point
 approximations. Each row keeps 15 bits of depth. For W we use the unsigned

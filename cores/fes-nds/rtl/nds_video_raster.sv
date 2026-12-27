@@ -63,7 +63,8 @@ module nds_video_raster (
     logic scaled, segment_q;
     wire segment = &polygon[168:167];
     logic [9:0] distance_to_c;
-    wire [2:0] outer_edges = {polygon[378:377],1'b1};
+    logic [1:0] edge_flags;
+    wire [2:0] outer_edges = {edge_flags,1'b1};
     logic [2:0][4:0] edge_coverage, full;
     logic [2:0][4:0][8:0] major, residue;
     logic [2:0][4:0][3:0] fraction_q;
@@ -136,7 +137,7 @@ module nds_video_raster (
             // The line weight opposite C is the distance from its
             // center sample to C along the major axis. Ignore the
             // duplicate endpoint. C gets the remaining weight.
-            wire [16:0] along = polygon[377] == 1'(n) ? {7'd0,distance_to_c} : 0;
+            wire [16:0] along = edge_flags[0] == 1'(n) ? {7'd0,distance_to_c} : 0;
             wire [16:0] area = segment_q ? along : delta[16:0];
             wire [41:0] fraction = area * inverse;
             assign weights[n] = scaled ? fraction[33:18] : fraction[25:10];
@@ -149,7 +150,7 @@ module nds_video_raster (
                 if (ce && state == SETUP && segment) begin
                     distance_to_c <= start[10] ? -start[9:0] : start[9:0];
                     decreasing <= start[10];
-                end else if (ce && state == DRAW && segment_q && polygon[378])
+                end else if (ce && state == DRAW && segment_q && edge_flags[1])
                     distance_to_c <= distance_to_c + (jump ? (decreasing ? -10'd16 : 10'd16) :
                                                             (decreasing ? -10'd2 : 10'd2));
             end
@@ -170,20 +171,32 @@ module nds_video_raster (
     // span visits x_min once unless it lies beyond the right edge.
     wire in_row = !x_min[8] && target >= y_min && (target < y_max || target == y_min);
     wire intersects = in_row && (face_mask || face_alpha > threshold);
-    logic dot_q, plain;
-    // Look up the next sorted index in parallel with FETCH. A triangle
-    // missing this row can load its successor directly on SETUP, and
-    // look up the index after that.
+    logic dot_q, wireframe_q;
+    logic [8:0] end_x;
+    logic [9:0] draw_tag;
+    // Format zero in modulation or decal returns the interpolated
+    // color. Linear Z has a fixed delay independent of sampler setup.
+    wire plain = !w_buffer && !polygon[369] && polygon[353:351] == 0;
+    // Match the polygon sorter: A3I5 and A5I3 are translucent
+    // polygons even where a texel is solid, except in decal mode.
+    wire alpha_texture = (polygon[353:351] == 1 || polygon[353:351] == 6) &&
+                         polygon[369:368] != 1;
+    wire filled = !(single_dot || segment || wireframe || face_shadow || alpha_texture);
     logic [8:0] position;
     // While clearing, walk only the leading geometric misses. Hold the
     // first possible hit so alpha, texture and stencil state are still
     // sampled at SETUP, never during the rear-plane reads.
-    wire skip = (state == SCAN && !in_row) || (state == SETUP && !intersects);
-    assign list_read = state == FETCH || skip;
+    // A miss or plain Z setup loads the next triangle immediately.
+    // Keep the following index ready throughout DRAW, including the
+    // one-sample case. No edge test drives the list RAM read enable.
+    wire advance = (state == SCAN && !in_row) ||
+                   (state == SETUP && (!intersects || plain));
+    wire prefetched = state == DRAW && draw_tag[8];
+    assign list_read = state == FETCH || advance;
     assign list_index = state == IDLE || state == WAIT_LIST ? 9'd0 :
-                        skip ? position + 9'd2 : position + 9'd1;
+                        advance || prefetched ? position + 9'd2 : position + 9'd1;
     wire last = {1'b0,position}+10'd1 == list_length;
-    wire span_end = next_x >= {1'b0,x_max} || |past_edge;
+    wire span_end = next_x >= {1'b0,end_x} || |past_edge;
     // The sample at 2104 can still reach the row at 2121, before the
     // read ports switch back to scanout at 2124. No further FETCH,
     // SETUP or DRAW is possible, but the pixel pipeline keeps running.
@@ -213,10 +226,12 @@ module nds_video_raster (
                 SETUP: begin
                     if (intersects) begin
                         state <= DRAW;
-                        // Format zero in modulation or decal mode always
-                        // returns the interpolated color and alpha. Z uses
-                        // a fixed delay independent of the sampler setup.
-                        plain <= !w_buffer && !polygon[369] && polygon[353:351] == 0;
+                        // The list output can change on this edge.
+                        // Retain every field still needed during DRAW.
+                        draw_tag <= {filled,plain,face_shadow,polygon[370],polygon[376:371]};
+                        end_x <= x_max;
+                        edge_flags <= polygon[378:377];
+                        wireframe_q <= wireframe;
                         dot_q <= single_dot;
                         x <= x_min;
                         segment_q <= segment;
@@ -232,13 +247,12 @@ module nds_video_raster (
                 end
                 DRAW: begin
                     x <= next_x[8:0];
-                    if (span_end && plain) begin
-                        // Even for two dots at the same X, FETCH and SETUP
-                        // separate their DRAWs by three enables. The first
-                        // commits on the free edge after DRAW+17, before
-                        // the second reads the row at DRAW+3+16.
+                    if (span_end && draw_tag[8]) begin
+                        // SETUP separates the closest same-X DRAWs by
+                        // two enables. The first commits on the free edge
+                        // after DRAW+17, before the next read at DRAW+18.
                         position <= position + 1'b1;
-                        state <= last ? IDLE : FETCH;
+                        state <= last ? IDLE : SETUP;
                     end else if (span_end) begin
                         // Hold sampler and stencil state until retirement.
                         drain <= 16;
@@ -273,17 +287,12 @@ module nds_video_raster (
     // Carry face state from DRAW alongside valid_1, valid_2 and pipe_valid.
     // Any later polygon, including a shadow or texture, can be in SETUP.
     logic [LATENCY+1:0][9:0] tags;
-    // Match the polygon sorter: A3I5 and A5I3 are translucent
-    // polygons even where a texel is solid, except in decal mode.
-    wire alpha_texture = (polygon[353:351] == 1 || polygon[353:351] == 6) &&
-                         polygon[369:368] != 1;
-    wire filled = !(dot_q || segment_q || wireframe || face_shadow || alpha_texture);
     // The tightest exterior edge limits coverage at a corner. The
     // estimate arrives four enables after the corresponding DRAW.
     wire [4:0] ab = edge_coverage[0] < edge_coverage[1] ? edge_coverage[0] : edge_coverage[1];
     logic [LATENCY-4:0][4:0] factors;
     always_ff @(posedge clk) if (ce) begin
-        tags <= {tags[LATENCY:0],filled,plain,face_shadow,polygon[370],polygon[376:371]};
+        tags <= {tags[LATENCY:0],draw_tag};
         factors <= {factors[LATENCY-5:0],ab < edge_coverage[2] ? ab : edge_coverage[2]};
     end
     wire [9:0] tag = tags[LATENCY+1];
@@ -374,7 +383,7 @@ module nds_video_raster (
             valid_2 <= 0;
         end else if (ce) begin
             valid_1 <= state == DRAW &&
-                       (dot_q || (segment_q ? &on_edge : &covered && (!wireframe || boundary)));
+                       (dot_q || (segment_q ? &on_edge : &covered && (!wireframe_q || boundary)));
             edge_1 <= dot_q || |on_edge;
             edge_2 <= edge_1;
             attrib_q <= attrib;

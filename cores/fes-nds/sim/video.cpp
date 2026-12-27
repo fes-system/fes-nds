@@ -788,11 +788,11 @@ static void raster_budget(Video& v) {
     // Reach DRAW 2104 exactly, then exceed it by one. With all misses
     // first, 255 fit during clear. A visible first span blocks that scan.
     // Sampler: (506-255) + 5*(2+256+17) + 2 + 221 = 1849.
-    // Plain Z: (505-255) + 6*(2+256) + 2 + 49 = 1849.
+    // Plain Z: (505-255) + 6*(1+256) + 2 + 55 = 1849.
     struct Budget { bool sampler, leading; unsigned misses, limit; };
     for (auto budget : {
-             Budget{true,true,506,221}, Budget{false,true,505,49},
-             Budget{true,false,507,240}, Budget{false,false,506,51}})
+             Budget{true,true,506,221}, Budget{false,true,505,55},
+             Budget{true,false,507,240}, Budget{false,false,506,56}})
     for (unsigned extra : {0u,1u}) {
         v.reset();
         v.write(power,0x820f);
@@ -828,7 +828,39 @@ static void raster_budget(Video& v) {
     }
 }
 
-static void overlapping_dots(Video& v) {
+static void narrow_spans(Video& v) {
+    // All 512 triangles intersect all 192 rows. Each takes one SETUP
+    // and two DRAWs. The closer green triangle must retire last.
+    v.reset();
+    v.write(power,0x820f);
+    v.write(io,0x10108);
+    v.write(pal,blue);
+    v.write(io+0x354,0x7fff);
+    v.write(io+0x580,0xbf010000); // 2 x 192, apex at (1,0)
+    v.write(io+0x4a4,0x1f00c0);
+    v.write(io+0x500,0);
+    v.write(io+0x480,red);
+    for (unsigned i=0; i<512; ++i) {
+        if (i==511) v.write(io+0x480,green);
+        for (auto xy : {0x10000000u,0xf000f000u,0xf0001000u}) {
+            v.write(io+0x48c,xy);
+            v.write(io+0x48c,i==511 ? 0 : 0x200);
+        }
+    }
+    v.write(io+0x504,0);
+    for (int i=0; i<6000; ++i) v.step();
+    v.expect(io+0x604,0x06000200);
+    v.write(io+0x540,0);
+    while (v.clock%2130) v.step();
+    v.clock=191*2130;
+    while (v.clock<261*2130) v.step();
+    v.frame("512 narrow spans",[](unsigned x,unsigned y) {
+        return x<2 && y>=96 ? green : blue;
+    });
+    v.expect(io+0x60,0);
+}
+
+static void overlapping_dots(Video& v,bool closer) {
     v.reset();
     v.write(power,0x820f);
     v.write(io,0x10108);
@@ -849,23 +881,25 @@ static void overlapping_dots(Video& v) {
         }
         v.write(io+0x504,0);
     };
-    // Every DRAW targets the same X, three enables apart. ID 7 writes
-    // depth and blends only once. The last polygon changes the sampler
-    // while those fragments are still in flight and must fail depth.
-    dots(509,0x031f0000,red,0x200);
+    // Plain dots revisit the same X two enables apart. ID 7 writes
+    // depth and blends only once. The final direct-texture dot changes
+    // sampler state while those fragments are in flight. Its black
+    // texel must darken that result only when it passes depth.
+    dots(closer ? 1 : 509,0x031f0000,red,0x200);
     dots(1,0x070f0810,green,0);
     dots(1,0x070f0000,blue,-0x200);
     v.write(io+0x4a8,7u<<26);
-    dots(1,0x080f0000,blue,0x100);
+    dots(1,0x080f0000,blue,closer ? -0x300 : 0x100);
     for (int i=0; i<6000; ++i) v.step();
-    v.expect(io+0x604,0x06000200);
+    v.expect(io+0x604,closer ? 0x000c0004 : 0x06000200);
     v.expect(io+0x60,9);
     v.write(io+0x540,0);
     while (v.clock%2130) v.step();
     v.clock=191*2130;
     while (v.clock<261*2130) v.step();
-    v.frame("overlapping dots",[](unsigned x,unsigned y) {
-        return x==16 && y==12 ? 15u | (15u<<5) : blue;
+    v.frame("overlapping dots",[=](unsigned x,unsigned y) {
+        unsigned intensity = closer ? 7u : 15u;
+        return x==16 && y==12 ? intensity | (intensity<<5) : blue;
     },14);
     v.expect(io+0x60,9);
 }
@@ -2417,7 +2451,8 @@ int main() try {
     layers(v);
     mosaic(v);
     box_test(v);
-    overlapping_dots(v);
+    for (bool closer : {false,true}) overlapping_dots(v,closer);
+    narrow_spans(v);
     raster_budget(v);
     geometry(v);
     lighting(v);
