@@ -492,7 +492,13 @@ cases. Exact DS stencil behavior on open volumes remains unverified.
 smooths covered edges of opaque filled faces. Four shift/subtract stages
 estimate coverage from the edge equation along the minor axis. The tightest
 exterior edge wins at a corner. Internal fan diagonals have no effect.
-A silhouette needs a deeper neighbor. Opaque samples use the inactive
+A silhouette needs a deeper neighbor. Ignore deeper filled, opaque
+neighbors with the same polygon ID so that a depth gradient along a
+joined surface does not expose the rear. The rear plane itself still
+qualifies even when the IDs match. This approximates a continuous
+surface when different opaque objects reuse an ID. The tests cover
+separate triangles, quads and strips with both windings and both depth
+gradients. Opaque samples use the inactive
 translucent ID field to store eligibility and a five-bit factor. One
 1024 × 20 synchronous memory holds the previous RGBA pixel across the
 four rows. Scanout applies the NITRO Table 6-20 blend before fog.

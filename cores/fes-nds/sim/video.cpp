@@ -1944,6 +1944,43 @@ static void antialias(Video& v) {
             return x==2*y ? 23u|(7u<<10) : red;
         },18);
     }
+    // The projected depth changes by 0x200 per column. A deeper
+    // sample on the same sloped surface must not expose the green
+    // rear along the shared diagonal, regardless of vertex winding.
+    for (int slope : {1,-1,0}) for (bool reverse : {false,true})
+        for (unsigned primitive : {0u,1u,2u}) {
+            scene();
+            v.write(io+0x4a4,0x1f00c0); // Same polygon ID as the rear.
+            v.write(io+0x500,primitive);
+            v.write(io+0x480,red);
+            auto vertex = [&](int x,int y) {
+                if (reverse) std::swap(x,y);
+                v.write(io+0x48c,(uint32_t((16-y)*256)<<16)|uint16_t((x-16)*256));
+                v.write(io+0x48c,uint16_t(slope*(x-16)*128));
+            };
+            if (primitive==2) {
+                vertex(32,0); vertex(32,32); vertex(0,0); vertex(0,32);
+            } else {
+                vertex(0,0); vertex(32,0); vertex(32,32);
+                if (!primitive) { vertex(0,0); vertex(32,32); }
+                vertex(0,32);
+            }
+            v.write(io+0x504,0);
+            draw();
+            for (bool aa : {false,true}) {
+                v.write(io+0x60,aa ? 16 : 0);
+                const auto label = "AA joined faces " + std::to_string(primitive) +
+                    (reverse ? " reversed" : "") + " slope " + std::to_string(slope) +
+                    (aa ? " enabled" : " disabled");
+                v.frame(label.c_str(),[=](unsigned x,unsigned y) {
+                    if (x>=32 || y>=32) return green;
+                    // Only the two endpoints also touch the rear.
+                    if (aa && primitive!=1 && x==y && (x==0 || x==31))
+                        return 15u|(15u<<5);
+                    return red;
+                },33);
+            }
+        }
     // Fan diagonals and translucent surfaces must never fade.
     scene();
     face(16,0x011f0000,blue,0,true);

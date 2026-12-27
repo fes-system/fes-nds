@@ -422,8 +422,10 @@ module nds_video_raster (
     // enabled center read (phase 0 or 4), the free master edges fetch
     // the left and right neighbors. Repeated idle edges keep the same
     // address during a pause. The row being built instead serves Z tests.
-    function automatic [20:0] metadata(input logic [49:0] unused_cell);
-        metadata = {unused_cell[41:36],unused_cell[34:20]};
+    function automatic [21:0] metadata(input logic [49:0] unused_cell);
+        // Only opaque filled faces carry bit 48 as a coverage flag.
+        // On a translucent sample the same bit belongs to its ID.
+        metadata = {!unused_cell[49] && unused_cell[48],unused_cell[41:36],unused_cell[34:20]};
     endfunction
     logic [8:0] sx;
     logic enabled_q;
@@ -502,7 +504,7 @@ module nds_video_raster (
         else if (ce && line_cycle == 2124 && target < 192)
             ready_rows[build] <= 1;
     end
-    logic [3:0][20:0] left;
+    logic [3:0][21:0] left;
     for (genvar n=0; n<4; n++) begin : g_line
         wire render = build == n && line_cycle < 2124;
         wire [7:0] fetch_x = render ? pipe_data[LATENCY-2][29:22] : display_x;
@@ -522,21 +524,22 @@ module nds_video_raster (
     wire [8:0] sy = line_cycle < 2124 ? line : line == 262 ? 9'd0 : line + 9'd1;
     wire [1:0] row = sy[1:0];
     wire [49:0] center = samples[row];
-    wire [20:0] border = metadata({8'd0,rear});
-    wire [3:0][20:0] neighbor = {
+    wire [21:0] border = metadata({8'd0,rear});
+    wire [3:0][21:0] neighbor = {
         sx == 0   ? border : left[row],
         sx == 255 ? border : metadata(taps[row]),
         sy == 0   ? border : metadata(samples[row-2'd1]),
         sy == 191 ? border : metadata(samples[row+2'd1])};
-    logic [3:0] farther, different;
+    logic [3:0] farther, different, exterior;
     for (genvar n=0; n<4; n++) begin : g_neighbor
         assign farther[n] = neighbor[n][14:0] > center[34:20];
         assign different[n] = neighbor[n][20:15] != center[41:36];
+        assign exterior[n] = !neighbor[n][21] || different[n];
     end
     assign mark = center[42] && !sx[8] && |(farther & different);
-    // Suppress seams between adjacent coplanar faces. A clear color
-    // with the same ID as the face still permits ordinary smoothing.
-    assign smooth_edge = center[42] && !sx[8] && !center[49] && center[48] && |farther;
+    // Ignore depth gradients within one opaque surface. A deeper
+    // rear plane still exposes an edge even when it shares the ID.
+    assign smooth_edge = center[42] && !sx[8] && !center[49] && center[48] && |(farther & exterior);
 
     // Retain the previous successful pixel, not a second depth buffer.
     // The building row cannot be visible. Only an opaque filled write
