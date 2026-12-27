@@ -499,6 +499,16 @@ phase 1 for BG0 and phase 5 for capture. Toon and highlight modes
 use the programmable color table. Pixel tests drive the registers and
 check raw colors, ordering, fog interpolation, silhouettes and shadows.
 
+[Edge marking](https://mgba-emu.github.io/gbatek/#4000330h33fh---edge_color---edge-colors-07-w)
+uses the original polygon's wireframe. For a fan of exactly two triangles
+that projects to an axis-aligned rectangle, both halves use the same
+four exterior sides. A transparent texel can expose the rear plane
+without turning the internal diagonal into an edge. Narrow wireframes
+retain side pixels even when the other triangle carries the closest
+side. The video bench checks both windings of a textured cutout, edge
+marking with and without antialiasing, and a narrow outline across a W
+depth boundary. Other fan shapes still approximate edges per triangle.
+
 For manually ordered shadow volumes, consecutive mask faces accumulate
 coverage. Switching from rendering back to a mask starts a fresh group.
 This boundary follows the polygon list even when the alpha test rejects
@@ -553,8 +563,10 @@ per triangle saves ten bits per entry, reducing the combined lists to
 
 Each of the two lists holds 512 triangles. A clipped fan still takes one
 entry per triangle. The sorter stripes polygon records across four
-256 × 37 MLAB banks. Each bank reads the front list and accepts writes
+256 × 38 MLAB banks. Each bank reads the front list and accepts writes
 to the back list. Two registered comparisons reduce four winners to one.
+The final store supplies a rectangle flag alongside the sort key. The
+512 × 10 index table carries that flag with each triangle in the fan.
 For G polygons and T triangles, sorting takes G × (ceil(G/4) + 3) + T
 enables after the swap. The worst case of 512 separate polygons takes
 67,584 enables. Even if VCOUNT skips nine of the 69 lines before the

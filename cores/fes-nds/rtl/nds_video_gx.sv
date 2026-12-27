@@ -85,7 +85,7 @@ module nds_video_gx (
     logic front, late;
     logic w_pending, w_build, w_front;
     logic [8:0] index, order_request;
-    logic sorting, list_read;
+    logic sorting, list_read, ordered_rectangle, rectangle;
     (* ramstyle = "M20K, no_rw_check" *) logic [379:0] lists [0:1023];
     logic [379:0] triangle;
     logic [31:0][14:0] toon_table;
@@ -106,6 +106,7 @@ module nds_video_gx (
     nds_video_raster raster (
         .clk, .reset, .ce, .line, .line_cycle, .phase, .read_x,
         .list_length(sorting ? 10'd0 : front_length), .list_index(order_request), .list_read, .polygon(triangle),
+        .rectangle,
         .w_buffer(w_front),
         .clear_image(ctrl[14]), .image_offset,
         .rear({clear_color[29:24],clear_color[15],clear_depth,clear_color[20:16],clear_color[14:0]}),
@@ -219,14 +220,33 @@ module nds_video_gx (
     wire [8:0] y0 = a[38:30], y1 = b[38:30], y2 = c[38:30];
     wire [8:0] low = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
     wire [8:0] high = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+    // For a two-triangle fan ABC, ACD, remember which way the
+    // first pair of sides runs. The other half must complete the
+    // opposite corner. Work from registered screen XY, independent
+    // of W, orientation and the original primitive type.
+    logic first_half, vertical_first, horizontal_first, rectangular;
+    always_ff @(posedge clk) if (ce) begin
+        if (clip_valid && state == IDLE) first_half <= clip_first;
+        if (state == AREA) begin
+            vertical_first <= first_half && a[47:39] == b[47:39] && b[38:30] == c[38:30];
+            horizontal_first <= first_half && a[38:30] == b[38:30] && b[47:39] == c[47:39];
+            rectangular <= !first_half && counted && !clipping &&
+                ((vertical_first && a[38:30] == c[38:30] && b[47:39] == c[47:39]) ||
+                 (horizontal_first && a[47:39] == c[47:39] && b[38:30] == c[38:30]));
+        end
+    end
     nds_video_fx_order order_ram (
         .clk, .reset, .ce, .front, .store, .swap(state == SWAP && vblank),
         .translucent, .manual, .polygons(polygons[9:0]), .length,
+        .rectangle(rectangular), .ordered_rectangle,
         .top_y, .bottom_y, .first_index, .request(order_request), .index, .busy(sorting)
     );
     always_ff @(posedge clk) begin
         if (ce) begin
-            if (list_read) triangle <= lists[{front,index}];
+            if (list_read) begin
+                triangle <= lists[{front,index}];
+                rectangle <= ordered_rectangle;
+            end
             if (store)
                 lists[{!front,length[8:0]}] <= {magnitude >= 256,fan_edges,attr[29:24],attr[15],attr[5:4],
                     pal_base,texture[29:0],w_exp,

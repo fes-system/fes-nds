@@ -1629,6 +1629,22 @@ static void w_buffer(Video& v) {
     v.write(io+0x354,0x7000);
     v.frame("flat W at rear",[](unsigned,unsigned) { return blue; },16);
     v.expect(io+0x60,0);
+
+    // Both halves of this narrow rectangle include samples whose
+    // nearest exterior edge belongs to the other triangle. W varies
+    // from 1 to 4, crossing 2 after the third column.
+    projection(4096);
+    v.write(io+0x580,0xb907ae04); // X 4..7, Y 6..17
+    v.write(io+0x4a4,0xc0); // wireframe
+    quad(red,4096,16384);
+    swap(1,2);
+    for (unsigned limit : {0x7fffu,16u}) {
+        v.write(io+0x354,limit);
+        v.frame("narrow W wireframe",[=](unsigned x,unsigned y) {
+            if (x<4 || x>7 || y<6 || y>17 || (limit==16 && x==7)) return blue;
+            return x==4 || x==7 || y==6 || y==17 ? red : blue;
+        },19);
+    }
 }
 
 static void geometry(Video& v) {
@@ -2501,6 +2517,42 @@ static void effects(Video& v) {
         bool frame = x<32 && y<24 && (x==0 || x==31 || y==0 || y==23);
         return frame ? red : blue;
     },26);
+
+    // A cutout exposes the deeper rear inside one opaque quad. Only
+    // the four external edges can receive ink, whichever diagonal the
+    // fan uses. Map an 8-texel row to 32 columns, with texels 3/4 clear.
+    for (bool mirror : {false,true}) {
+        scene();
+        v.write(banks,0x80);
+        for (unsigned i=0; i<8; i+=2) {
+            unsigned left = i==4 ? 0 : 0x8000|red;
+            unsigned right = i==2 ? 0 : 0x8000|red;
+            v.write(lcdc+2*i,left|(right<<16));
+        }
+        v.write(banks,0x83);
+        v.write(io+0x350,0x1f0000|green);
+        v.write(io+0x330,blue<<16,12);
+        v.write(io+0x4a8,7u<<26);
+        v.write(io+0x4a4,0x091f00c0);
+        v.write(io+0x500,1);
+        v.write(io+0x480,0x7fff);
+        auto corner = [&](int x,int y) {
+            if (mirror) x=32-x;
+            v.write(io+0x488,x*4);
+            vertex(x,y,0x4000);
+        };
+        corner(0,0); corner(0,24); corner(32,24); corner(32,0);
+        v.write(io+0x504,0);
+        draw(1);
+        for (unsigned mode : {1u,0x21u,0x31u}) {
+            v.write(io+0x60,mode);
+            v.frame("quad cutout edge",[=](unsigned x,unsigned y) {
+                if (y>=24 || x>=32 || (x>=12 && x<20)) return green;
+                if (!(mode&32) || (x && x!=31 && y && y!=23)) return red;
+                return mode&16 ? (15u<<5)|(15u<<10) : blue;
+            },26);
+        }
+    }
 
     // Fill every list entry in descending LCD row order. Allow a real
     // VBlank to sort all 512 polygons, then verify every index by color.

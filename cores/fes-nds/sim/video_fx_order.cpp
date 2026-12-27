@@ -56,6 +56,8 @@ int main() {
             d.first_index = i;
             d.store = 1;
             for (unsigned j=0; j<n; ++j) {
+                // Only the last store can identify a two-triangle rectangle.
+                d.rectangle = n==2 && j==1;
                 d.length = i++;
                 d.top_y = top;
                 d.bottom_y = bottom;
@@ -79,6 +81,7 @@ int main() {
                 d.polygons = cycles;
                 d.first_index = d.length = cycles-1;
                 d.translucent = 0;
+                d.rectangle = 0;
                 d.top_y = d.bottom_y = 127-((cycles-1)&127);
             }
             if (!(rng()%19)) step(false);
@@ -94,6 +97,8 @@ int main() {
                 d.request = position++;
                 step();
                 if (d.index != f.first+i) throw std::runtime_error("incorrect triangle order");
+                if (d.ordered_rectangle != (f.count==2))
+                    throw std::runtime_error("rectangle flag lost across fan or leaked to next polygon");
                 ++indices;
             }
         }
@@ -130,7 +135,7 @@ int main() {
             step();
             d.request = q^511;
             for (unsigned j=requests()%4; j>0; --j) step(false);
-            if (d.index!=127-q/4+(q%4)*128)
+            if (d.index!=127-q/4+(q%4)*128 || d.ordered_rectangle)
                 throw std::runtime_error("concurrent bank order or paused read");
         }
     };

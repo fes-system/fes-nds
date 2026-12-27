@@ -13,6 +13,7 @@ module nds_video_raster (
     output logic [8:0] list_index,
     output logic list_read,
     input  logic [379:0] polygon,
+    input  logic rectangle,
     input  logic w_buffer,
     input  logic texturing, highlight,
     input  logic [31:0][14:0] toon_table,
@@ -163,7 +164,13 @@ module nds_video_raster (
     wire face_shadow = polygon[369:368] == 3;
     wire face_mask = face_shadow && polygon[376:371] == 0;
     wire wireframe = polygon[173:169] == 0;
-    wire boundary = |(on_edge & outer_edges);
+    // Both halves of a rectangle have the same bounds. A center on
+    // the diagonal can touch a side carried by the other half. Use
+    // the shared perimeter for both wireframes and edge marking.
+    logic rect_q, horizontal, first_column;
+    logic [8:0] right_column;
+    wire perimeter = horizontal || first_column || x == right_column;
+    wire boundary = rect_q ? perimeter : |(on_edge & outer_edges);
     wire [4:0] face_alpha = wireframe ? 31 : polygon[173:169];
     // Nonzero areas have a nonzero reciprocal. A dot occupies its
     // single projected coordinate and still uses normal fragment tests.
@@ -237,6 +244,10 @@ module nds_video_raster (
                         draw_tag <= {filled,plain,face_shadow,polygon[370],polygon[376:371]};
                         drain <= overlap ? 12 : 16;
                         end_x <= x_max;
+                        rect_q <= rectangle;
+                        horizontal <= target == y_min || target + 9'd1 == y_max;
+                        first_column <= 1;
+                        right_column <= x_max - 9'd1;
                         edge_flags <= polygon[378:377];
                         wireframe_q <= wireframe;
                         dot_q <= single_dot;
@@ -254,6 +265,7 @@ module nds_video_raster (
                 end
                 DRAW: begin
                     x <= next_x[8:0];
+                    first_column <= 0;
                     // For a Z texture, count its DRAWs toward the
                     // SETUP+15 material transfer. At least one DRAIN
                     // and a FETCH remain, so the last S/T use at
@@ -394,7 +406,7 @@ module nds_video_raster (
         end else if (ce) begin
             valid_1 <= state == DRAW &&
                        (dot_q || (segment_q ? &on_edge : &covered && (!wireframe_q || boundary)));
-            edge_1 <= dot_q || |on_edge;
+            edge_1 <= dot_q || (rect_q ? perimeter : |on_edge);
             edge_2 <= edge_1;
             attrib_q <= attrib;
             weight_q <= {third_weight,weights};

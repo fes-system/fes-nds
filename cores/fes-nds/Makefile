@@ -239,8 +239,8 @@ MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
 	$(call RAM_CHECK,nds_video_gx,1,M20K,380,1024) \
 	$(call RAM_CHECK,nds_video_matrix,1,MLAB,64,512) \
 	select -assert-count 5 nds_video_fx_order/t:$$mem_v2; \
-	$(call RAM_CHECK,nds_video_fx_order,4,MLAB,37,256) \
-	$(call RAM_CHECK,nds_video_fx_order,1,MLAB,9,512) \
+	$(call RAM_CHECK,nds_video_fx_order,4,MLAB,38,256) \
+	$(call RAM_CHECK,nds_video_fx_order,1,MLAB,10,512) \
 	$(call RAM_CHECK,nds_video_palette,1,MLAB,32,256) \
 	select -assert-count 36 *nds_video_bank*/t:*nds_video_bank_ram*; \
 	select -assert-count 8 *nds_video_bank_ram*/t:$$mem_v2; \

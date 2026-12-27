@@ -463,8 +463,10 @@ A5EB013BB23BE4SCS at 100 MHz gave the following estimates.
 | Module-level arrays | 1,825 | 275 | 512 × 9 and two 512 × 37 |
 
 Check the synthesis RAM summary when changing this module. The Yosys
-memory checks passed on both versions. The complete board still needs
-its own fit and timing checks.
+memory checks passed on both versions. The current sorter divides the
+groups across four banks to finish during a shortened VBlank. Both the
+groups and the indices carry a bit to mark rectangular fans. These
+changes need their own fit and timing checks.
 
 | Storage | Depth × width | Instances | Requested memory |
 | --- | ---: | ---: | --- |
@@ -473,8 +475,8 @@ its own fit and timing checks.
 | Wi-Fi RAM | 2048 × 16 | 2 | M20K |
 | GX command queue | 256 × 40 | 1 | MLAB |
 | Modelview stack | 512 × 64 | 1 | MLAB |
-| Even and odd polygon groups | 512 × 37 | 2 | MLAB |
-| Sorted triangle indices | 512 × 9 | 1 | MLAB |
+| Polygon groups | 256 × 38 | 4 | MLAB |
+| Sorted triangle indices and rectangle flags | 512 × 10 | 1 | MLAB |
 | Raster rows | 256 × 50 | 4 | MLAB |
 | Antialiasing background samples | 1024 × 20 | 1 | M20K |
 | Backup chip page buffer | 256 × 8 | 1 | MLAB |
