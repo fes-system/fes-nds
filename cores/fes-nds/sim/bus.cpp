@@ -485,6 +485,8 @@ static void display(Bus& b) {
         b.ram(i*2) = color(i) | color(i+1) << 16;
     b.access(arm9, 0x04000304, 0x820f, 3);
     b.access(arm9, 0x04000000, 3 << 16, 15);
+    b.access(arm9, 0x04000240, 0x80, 1); // A as LCDC
+    b.access(arm9, 0x04000064, 0xa2300000, 15); // Capture the same FIFO into A
     b.setup(arm9, 3, main_ram, 0x04000068);
     b.access(arm9, dma(3)+8, enable | words | repeat | fixed_dest | (4u << 27) | 4, 15);
     while (b.cycle < frame-25) {
@@ -494,7 +496,11 @@ static void display(Bus& b) {
     b.until(frame);
     unsigned samples = 0;
     while (b.cycle < frame + 192*2130) {
-        b.step({}, {}, b.cycle % 9 != 0);
+        // Hold the first read at byte 32 through cycle 99. The FIFO
+        // empties at x15 and the next word arrives on x16 (cycle 101).
+        bool stall = b.cycle >= frame+94 && b.cycle < frame+100;
+        b.step({}, {}, !stall && b.cycle % 9 != 0);
+        if (stall) check(b.waiting && b.held.addr == 32, "missed FIFO refill stall");
         if (!b.d.pixel_valid) continue;
         check(b.d.pixel_y*256u + b.d.pixel_x == samples, "FIFO scan order");
         check(b.d.top_rgb == color(samples), "display FIFO pixel mismatch");
@@ -502,6 +508,9 @@ static void display(Bus& b) {
     }
     check(samples == 256*192, "short display FIFO frame");
     check(!(b.access(arm9, dma(3)+8) & enable), "display DMA still active at VBlank");
+    const Access pair{0x06800020};
+    check(!b.step(pair) && b.step(pair) == 1 &&
+          (b.result & 0x7fff7fff) == b.ram(32), "FIFO capture lost refill pair");
 }
 
 static void sound_reads(Bus& b) {
