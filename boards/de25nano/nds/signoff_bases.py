@@ -95,6 +95,15 @@ BASES = (
     # The fitted loader STOP term drives i1551~3 or i1552~1xsyn via
     # a system-clock block input distinct from the host STOP latch.
     _tension('nds-loader-stop', _LOADER + re.escape('stop~1_') + _BLOCK_INPUT),
+    # These three retimed inputs meet at i1562~1xsyn with running
+    # and STOP. Its only outputs drive the two memory_fault copies.
+    # Pin each generated name to its fitted site. The Bank B review
+    # checks setup and hold for all three port reset loads.
+    _tension('nds-loader-fault-r12', _LOADER + re.escape('i1561~4_R12_X83_Y10_N0_I0_dff')),
+    _tension('nds-loader-fault-0', _LOADER +
+             re.escape('i1562~0_BLOCK_INPUT_MUX_PASSTHROUGH_X94_Y26_N0_I56_dff')),
+    _tension('nds-loader-fault-1', _LOADER +
+             re.escape('i1562~1_BLOCK_INPUT_MUX_PASSTHROUGH_X94_Y26_N0_I60_dff')),
     _tension('nds-stop-c4', _SESSION + re.escape('port|stopping~C4_') + _SITE),
     _tension('nds-stop', _SESSION + re.escape('port|stopping~') + _BLOCK_INPUT),
     _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-5]|2[0-6])\]~|LessThan_0~(?:[1-6]|[13]xsyn)_)' +
