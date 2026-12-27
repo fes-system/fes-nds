@@ -40,7 +40,7 @@ module nds_io (
     logic gx_irq, video_hit, video_ready, video_owner, video_locked, round_robin;
     logic [1:0] video_req, aux_hit;
     logic [1:0][31:0] aux_data, aux_events;
-    logic [31:0] video_data;
+    logic [1:0][31:0] video_data;
 
     nds_lcd lcd (
         .clk, .reset, .ce, .write_stat, .byte_en, .wdata(low_data),
@@ -83,9 +83,10 @@ module nds_io (
     end
     nds_video video (
         .clk, .reset, .ce, .line_cycle, .line,
-        .valid(|video_req), .arm7(chosen), .addr(addr[chosen]),
+        .valid(|video_req), .arm7(chosen), .addr(addr[0]), .addr7(addr[1]),
         .wdata(wdata[chosen]), .wstrb(wstrb[chosen]),
-        .gx_irq, .gx_request, .display_req, .display_first, .hit(video_hit), .ready(video_ready), .rdata(video_data),
+        .gx_irq, .gx_request, .display_req, .display_first, .hit(video_hit), .ready(video_ready),
+        .rdata(video_data[0]), .rdata7(video_data[1]),
         .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb
     );
     nds_ipc ipc (
@@ -174,8 +175,9 @@ module nds_io (
                 IE: rdata[i] = enable;
                 FLAGS: rdata[i] = pending;
                 default: begin
-                    hit[i] = aux_hit[i] || (chosen == i && video_hit);
-                    rdata[i] = aux_hit[i] ? aux_data[i] : video_data;
+                    // Both ARM7 video address ranges are fully decoded.
+                    hit[i] = aux_hit[i] || (chosen == i && (i == 1 ? video_req[i] : video_hit));
+                    rdata[i] = aux_hit[i] ? aux_data[i] : video_data[i];
                     if (i == 0 && a == 32'h04000244) rdata[i][31:24] = {6'd0, wramcnt};
                     if (i == 1 && a == 32'h04000240) rdata[i][15:8] = {6'd0, wramcnt};
                 end

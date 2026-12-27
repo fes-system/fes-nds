@@ -151,8 +151,16 @@ module nds_video_obj #(
     wire [16:0] sx = rot_x[24:8] + {10'd0,width_px[7:1]};
     wire [16:0] sy = rot_y[24:8] + {10'd0,height_px[7:1]};
     wire inside_obj = !affine || (sx < {9'd0,width_px} && sy < {9'd0,height_px});
-    wire [5:0] x = affine ? sx[5:0] : attr[28] ? width_px[5:0]-1'b1-u[5:0] : u[5:0];
-    wire [5:0] y = affine ? sy[5:0] : attr[29] ? height_px[5:0]-1'b1-v[5:0] : v[5:0];
+    // Sprite coordinates change only on ce. Register them on the free
+    // edge to separate affine rotation from tile address generation.
+    // The bank and texel metadata still sample together on the next ce.
+    logic [5:0] x, y;
+    always_ff @(posedge clk) begin
+        if (!ce) begin
+            x <= affine ? sx[5:0] : attr[28] ? width_px[5:0]-1'b1-u[5:0] : u[5:0];
+            y <= affine ? sy[5:0] : attr[29] ? height_px[5:0]-1'b1-v[5:0] : v[5:0];
+        end
+    end
 
     wire [9:0] name = attr[41:32];
     // In 2D mode 8bpp tiles occupy aligned pairs of 32-byte slots.

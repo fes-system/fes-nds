@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // DS dual-panel video. CPU reads of video memory take two enabled cycles.
+// Each bus enable is separated by at least one free edge for the bank reply.
 // Keep the request stable through ce && ready. GX writes also stall when full.
 module nds_video (
     input  logic         clk, reset, ce,
     input  logic [11:0]  line_cycle,
     input  logic [8:0]   line,
     input  logic         valid, arm7,
-    input  logic [31:0]  addr, wdata,
+    input  logic [31:0]  addr, addr7, wdata,
     input  logic [3:0]   wstrb,
     output logic         hit, ready, gx_irq, gx_request, display_req, display_first,
-    output logic [31:0]  rdata,
+    output logic [31:0]  rdata, rdata7,
     output logic         pixel_valid,
     output logic [7:0]   pixel_x, pixel_y,
     output logic [14:0]  top_rgb, bottom_rgb
@@ -39,30 +40,36 @@ module nds_video (
     logic [11:0][31:0] result;
     logic [8:0][11:0][31:0] bank_data;
     logic [8:0][31:0] cpu_data;
-    logic [31:0] vram_data;
-    wire vram = addr[31:24] == 8'h06;
+    logic [31:0] vram_data, vram_q, vram7_q;
+    // Only the VRAM banks share an address mux. Engine and GX registers
+    // are always addressed from port 0 and are disabled during ARM7 grants.
+    wire [31:0] shared_addr = arm7 ? addr7 : addr;
+    wire vram = shared_addr[31:24] == 8'h06;
     wire pal = !arm7 && addr[31:24] == 8'h05;
     wire oam = !arm7 && addr[31:24] == 8'h07;
     wire mem_read = valid && !reset && (vram || pal || oam) && wstrb == 0;
-    wire write = ce && !reset && valid && addr[1:0] == 0 && |wstrb;
+    wire write = ce && !reset && valid && shared_addr[1:0] == 0 && |wstrb;
     wire [1:0] half_en = {&wstrb[3:2], &wstrb[1:0]};
-    wire config_a = addr == 32'h0400_0240;
+    wire config_a = shared_addr == 32'h0400_0240;
     wire config_e = !arm7 && addr == 32'h0400_0244;
     wire config_h = !arm7 && addr == 32'h0400_0248;
     wire power_sel = !arm7 && addr == 32'h0400_0304;
     wire [1:0] vramstat = {(banks[3] & 8'h87) == 8'h82, (banks[2] & 8'h87) == 8'h82};
 
-    assign hit = valid && !reset && addr[1:0] == 0 &&
+    assign hit = valid && !reset && shared_addr[1:0] == 0 &&
                  (vram || pal || oam || cap_sel || fifo_sel || power_sel || config_a || config_e ||
                   config_h || gx_sel || |engine_hit);
     assign ready = (!mem_read || wait_read) && gx_ready;
+    // ARM7 can read VRAMSTAT and the two VRAM banks C and D. The other
+    // banks and the ARM9 register mux cannot drive an ARM7 response.
+    assign rdata7 = addr7[31:24] == 8'h06 ? vram7_q : {30'd0,vramstat};
     always_comb begin
         rdata = engine_read[0] | engine_read[1];
         if (gx_sel) rdata = gx_data;
         if (cap_sel) rdata = cap_control;
-        if (vram) rdata = vram_data;
+        if (vram) rdata = vram_q;
         if (power_sel) rdata = {16'd0, a_upper, 5'd0, powered[1], 5'd0, gx_power, powered[0], lcd_on};
-        if (config_a) rdata = arm7 ? {30'd0, vramstat} : banks[3:0];
+        if (config_a) rdata = banks[3:0];
         if (config_e) rdata = {8'd0, banks[6:4]};
         if (config_h) rdata = {16'd0, banks[8:7]};
     end
@@ -102,8 +109,8 @@ module nds_video (
     for (genvar b = 0; b < 9; b++) begin : g_bank
         nds_video_bank #(.ID(b)) bank (
             .clk, .ce(ce && !reset), .control({banks[b][7], banks[b][4:0]}),
-            .arm7, .cpu_access(vram && valid && addr[1:0] == 0),
-            .addr(addr[23:2]), .wdata, .half_en, .rdata(cpu_data[b]),
+            .arm7, .cpu_access(vram && valid && shared_addr[1:0] == 0),
+            .addr(shared_addr[23:2]), .wdata, .half_en, .rdata(cpu_data[b]),
             .fetch, .result(bank_data[b]), .capture, .compressed, .dest, .sample
         );
     end
@@ -118,6 +125,22 @@ module nds_video (
         // Only E, F and G can drive the GX texture palette. Keep the
         // unrelated large A-D memories off the interpolation path.
         result[11] = bank_data[4][11] | bank_data[5][11] | bank_data[6][11];
+    end
+
+    // Tile maps, texture indices and block descriptors can select the
+    // next VRAM address. Register the combined bank replies on the free
+    // edge between bus enables. Keep palette data on its direct path, as
+    // the texture sampler processes it on this same free edge.
+    logic [1:0][31:0] bg_q, texture_q;
+    always_ff @(posedge clk) begin
+        if (!ce) begin
+            // VRAM reads always have an address enable before the reply.
+            // Separate bank selection from CPU fetch decode on this edge.
+            vram_q <= vram_data;
+            vram7_q <= cpu_data[2] | cpu_data[3];
+            bg_q <= result[1:0];
+            texture_q <= result[10:9];
+        end
     end
 
     logic [2:0] phase;
@@ -139,7 +162,7 @@ module nds_video (
         .write, .addr(addr[11:2]), .wdata, .wstrb, .ready(gx_ready),
         .irq(gx_irq), .request(gx_request), .rdata(gx_data), .line, .line_cycle, .phase,
         .read_x(phase == 0 ? gx_scroll[0]+{1'b0,ahead} : {1'b0,dot}),
-        .compressed, .tex_addr(fetch[11:9]), .tex_data(result[11:9]), .pixel(gx_pixel)
+        .compressed, .tex_addr(fetch[11:9]), .tex_data({result[11],texture_q}), .pixel(gx_pixel)
     );
     nds_video_capture capture_unit (
         .clk, .reset, .ce, .line_cycle, .line, .dot, .draw(visible && phase == 5),
@@ -176,7 +199,7 @@ module nds_video (
             .pal(pal && addr[10] == i), .oam(oam && addr[10] == i),
             .addr(addr[9:2]), .write, .wstrb, .half_en, .wdata,
             .hit(engine_hit[i]), .rdata(engine_read[i]),
-            .bg_addr(fetch[i]), .bg_data(result[i]),
+            .bg_addr(fetch[i]), .bg_data(bg_q[i]),
             .obj_addr(fetch[2+i]), .obj_data(result[2+i]),
             .ext_bg_addr(fetch[5+i]), .ext_bg_data(result[5+i]),
             .ext_obj_addr(fetch[7+i]), .ext_obj_data(result[7+i])

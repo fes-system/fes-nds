@@ -406,6 +406,43 @@ static void wireless(Bus& b) {
           b.ram(12) == b.ram(0), "Wi-Fi DMA channel selection");
 }
 
+static void video_ports(Bus& b) {
+    constexpr uint32_t vram = 0x06000000, pattern = 0xa127d038;
+    b.reset();
+    // C is mapped to ARM7. VRAMCNT and VRAMSTAT share an address but
+    // have different meanings. The last ARM9 write gives ARM7 priority.
+    b.access(arm9, wramstat, 0x00820080, 15);
+    check(b.step({wramstat}, {wramstat}) == 2 && b.result >> 32 == 0x301,
+          "ARM7 VRAMSTAT and WRAMSTAT");
+    check(b.step({wramstat}) == 1 && uint32_t(b.result) == 0x00820080,
+          "ARM9 VRAMCNT after contention");
+
+    b.access(arm7, vram, pattern, 15);
+    b.access(arm9, wramcnt, 2u << 24, 8);
+    // Keep an unrelated ARM9 video register addressed throughout the
+    // ARM7 address and data cycles. Neither waiting port can take its value.
+    check(!b.step({wramcnt}, {vram}), "early ARM7 VRAM reply");
+    check(b.step({wramcnt}, {vram}) == 2 && b.result >> 32 == pattern,
+          "locked ARM7 VRAM read");
+    check(b.step({wramcnt}) == 1 && uint32_t(b.result) == 2u << 24,
+          "ARM9 WRAMCNT after VRAM reply");
+    check(b.step({ime}, {wramstat}) == 3 && b.result == (uint64_t(0x201) << 32),
+          "parallel nonvideo and video replies");
+
+    // Bank A in LCDC mode belongs to ARM9. Alternate an instruction
+    // fetch there with ARM7 reading C, pausing between address and data.
+    const Access fetch{0x06800000, 0, 0, true};
+    b.access(arm9, fetch.addr, ~pattern, 15);
+    check(!b.step(fetch), "early ARM9 VRAM fetch reply");
+    for (int i = 0; i < 5; ++i) b.step(fetch, {vram}, true, false);
+    check(b.step(fetch, {vram}) == 1 && uint32_t(b.result) == ~pattern,
+          "paused ARM9 VRAM fetch");
+    check(!b.step({}, {vram}), "early ARM7 VRAM reply after fetch");
+    for (int i = 0; i < 3; ++i) b.step({}, {vram}, true, false);
+    check(b.step({}, {vram}) == 2 && b.result >> 32 == pattern,
+          "paused ARM7 VRAM read after fetch");
+}
+
 static void halt(Bus& b) {
     b.reset();
     b.access(arm7, 0x04000130, 0x40010000, 12);
@@ -425,6 +462,7 @@ int main() {
     try {
         Bus b;
         maps(b);
+        video_ports(b);
         contention(b);
         swaps(b);
         immediate(b);

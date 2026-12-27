@@ -101,11 +101,17 @@ module nds_backing (
     assign mem_ready = ready && dest == RAM;
     assign rom_ready = ready && dest == ROM;
     assign save_ready = ready && dest == SAVE;
-    wire [127:0] payload = current ? row[127:0] : other;
-    wire [31:0] hit_word = payload[{request_addr[3:2],5'd0}+:32];
-    assign mem_rdata = done ? reply : hit_word;
-    assign rom_rdata = done ? reply : open_bus ? 32'hffffffff : hit_word;
-    assign save_rdata = done ? reply[7:0] : payload[{request_addr[3:0],3'd0}+:8];
+
+    // On a ready RAM hit, the selected word always comes from mem_addr.
+    // Keep the ROM/save arbitration mux off the CPU fetch data path.
+    // The card ports can share one word selector and extract a byte for save.
+    wire [255:0] line_data = {other,row[127:0]};
+    wire [2:0] ram_word = {row_half ^ mem_addr[4],mem_addr[3:2]};
+    wire [2:0] card_word = {!current,request_addr[3:2]};
+    wire [31:0] card_data = line_data[{card_word,5'd0}+:32];
+    assign mem_rdata = done ? reply : line_data[{ram_word,5'd0}+:32];
+    assign rom_rdata = done ? reply : open_bus ? 32'hffffffff : card_data;
+    assign save_rdata = done ? reply[7:0] : card_data[{request_addr[1:0],3'd0}+:8];
 
     // A new winner may hit this set but need the unsampled half. Wait for
     // that row without issuing a redundant AXI read or rotating the grant.

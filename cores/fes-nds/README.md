@@ -1,6 +1,6 @@
 # Original DS machine
 
-[nds_machine](rtl/nds_machine.sv) instantiates two [shared FES processors](https://github.com/fes-system/fes/blob/915868c4125dc00390d7b8dc4ab6faa2459ce199/sources/misteross/cores/fes-common/rtl/arm/README.md).
+[nds_machine](rtl/nds_machine.sv) instantiates two [shared FES processors](https://github.com/fes-system/fes/blob/fdd48f11688e8d00552dddbad100da95b1be1384/sources/misteross/cores/fes-common/rtl/arm/README.md).
 Port 0 runs the ARMv5TE subset for ARM9. Port 1 runs ARMv4T for ARM7. All
 RAM mapping, clock enables, arbitration, device state and rendering belong to
 this family. Register definitions follow the published [GBATEK hardware descriptions](https://mgba-emu.github.io/gbatek/#ds-technical-data).
@@ -122,7 +122,15 @@ low five bits are red. The runner captures both panels before scaling.
 
 [nds_video](rtl/nds_video.sv) connects nine retained VRAM banks, two engines,
 palette RAM, OAM, capture and the main display FIFO. CPU memory reads stall
-for a synchronous response. Display layers include text, affine, bitmap,
+for a synchronous response. The two ports arbitrate before the VRAM
+banks. The free master edge after a VRAM address registers the combined
+bank data for the next bus enable. This separates bank selection from CPU
+instruction decode. ARM7 reads only banks C and D and the VRAM and WRAM
+status bits.
+ARM9 alone addresses the display engine and GX registers. The bus test
+checks both replies under contention and across a stalled VRAM read.
+
+Display layers include text, affine, bitmap,
 regular and affine objects, windows, priority, BG and OBJ mosaic, effects
 and master brightness. Display DMA supplies four words per eight pixels,
 starting on the next frame and stopping at VBlank. The bus bench verifies
@@ -148,8 +156,10 @@ checks both response times and all four write masks.
 
 The [background engine](rtl/nds_video_bg.sv) registers the scrolled or
 affine coordinates between bus enables. This separates coordinate
-multiplication from bitmap and tile address selection. Map data still
-arrives from the previous fetch on the enabled edge.
+multiplication from bitmap and tile address selection. Backgrounds and
+textures latch the combined VRAM replies on that same free edge. A map
+or texture index can then select the next fetch without a combinational
+path between banks. The video bench checks a map in B selecting tiles in D.
 
 Each sprite engine shares one RAM between its current scanline
 and the one under construction. OAM fetches concurrent with a CPU write
@@ -166,13 +176,32 @@ box through the transform and clip stages without adding them to the
 polygon list. Tests include a box that encloses the entire view volume
 and one that intersects it without a corner inside.
 
-The [matrix unit](rtl/nds_video_matrix.sv) stores one position and one
-direction element per word in a 512 × 64 memory. Saving a modelview
+The [matrix unit](rtl/nds_video_matrix.sv) streams one word per enabled
+cycle into an inactive slot. Each projection and texture matrix has
+three slots so a saved matrix can survive repeated updates to the active
+one. Position, direction and clip each alternate between two slots.
+Reset selects identity matrices. Short loads supply the missing fourth
+column from identity, independent of the previous slot contents.
+
+Thirteen arrays request MLAB storage. Four 32 × 32 arrays hold projection,
+texture and direction rows. Four 16 × 32 arrays hold position and clip
+rows. Four more 16 × 32 arrays provide the transposed position copy and
+multiply operand. Each of these twelve arrays has one clocked write and
+one clocked read. The preceding bus enable fetches the next row or column.
+At a matrix change, that read selects the first entries of the new slot.
+A separate 64 × 32 array keeps one clocked write and an asynchronous
+read so the CPU still sees the active slots on the same MMIO access.
+
+The modelview stack keeps one position and one direction element per
+word in a single-port 512 × 64 memory. Saving a modelview
 slot takes 16 enabled cycles after command acceptance. Restoring it takes
 16 cycles to read the pair and 16 to recompute the clip matrix. The
 registers publish the new clip and direction matrices together. The
 [stack test](sim/video_matrix.cpp) checks distinct position and direction
-values, mode changes, stack errors, readback while busy and paused clocks.
+values, mode changes, short forms, saved slots under repeated updates,
+stack errors, readback while busy and paused clocks. Reset retains stored
+words. An interrupted save can leave a partly updated modelview slot.
+Only restore a slot whose latest save completed.
 
 The machine leaves at least one free master clock between bus enables.
 On that edge the matrix unit registers the low 44 bits of each signed
@@ -191,14 +220,21 @@ the FIFO, six quads, two projections and their raw pixel coverage.
 Only banks E through G can drive the texture palette. The sampler
 registers each expanded channel after palette selection and compressed
 interpolation on the free edge. A pause holds that palette result.
-Modulation, decal and blending consume the saved channels on the
-original enabled edge.
+Modulation and decal consume the saved channels on the original enabled
+edge. The rasterizer latches the shaded source, destination and blend
+controls together. It blends and writes the row once on the next free
+edge, even during a pause. A test changes a toon entry at that boundary
+and checks the colors on both sides of the change.
 
 [Polygon sorting](rtl/nds_video_fx_order.sv) keeps clipped fans together,
 draws opaque groups first and supports automatic or manual translucent
 ordering. The rasterizer applies depth and polygon-ID tests, translucent
 blending, wireframe and shadow masks. Four rolling rows supply neighbors
-for [edge marking and fog](rtl/nds_video_fx.sv). Toon and highlight modes
+for [edge marking and fog](rtl/nds_video_fx.sv). On the first free edge
+after a center read, the depth selects both fog densities and the
+interpolation fraction. A pause holds these values while the row port
+reads the right neighbor. Edge marking and fog blending still finish on
+phase 1 for BG0 and phase 5 for capture. Toon and highlight modes
 use the programmable color table. Pixel tests drive the registers and
 check raw colors, ordering, fog interpolation, silhouettes and shadows.
 
@@ -216,8 +252,9 @@ The [rasterizer](rtl/nds_video_raster.sv) evaluates the three edge functions
 at the center of each sample. It advances eight columns when an increasing
 edge is still negative eight columns ahead. It ends the span when a failed
 edge cannot recover. All three interpolation weights use the same new X.
-The last allowed sample enters the pipeline on line cycle 2104 and writes
-the row on cycle 2121.
+The last allowed sample enters the pipeline on line cycle 2104. Its row
+write commits on the free edge following cycle 2121, before the row can
+return to scanout at 2124.
 
 The [video bench](sim/video.cpp) places 20 full-width wedges ahead of a
 final triangle. It checks every pixel on the first 24 rows, distinguishes
@@ -233,7 +270,7 @@ remain open. Textured shadows need further comparison.
 
 ## DE25 integration
 
-The [DE25 memory budget](https://github.com/fes-system/fes/blob/915868c4125dc00390d7b8dc4ab6faa2459ce199/sources/misteross/boards/de25nano/dreamcast/README.md#L435)
+The [DE25 memory budget](https://github.com/fes-system/fes/blob/fdd48f11688e8d00552dddbad100da95b1be1384/sources/misteross/boards/de25nano/dreamcast/README.md#L435)
 is 358 M20Ks before shell use. The DS has 656 KiB of VRAM alone. Main RAM,
 WRAM, BIOS, card, save and firmware are external interfaces here.
 The [Bank B bridge](backing.md) and [host loader](loader.md) connect

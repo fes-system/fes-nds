@@ -156,7 +156,12 @@ MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
 	select -assert-count 2 *nds_video_engine*/t:nds_video_palette; \
 	select -assert-count 6 *nds_video_obj*/t:$$mem_v2; \
 	select -assert-count 1 nds_video_fifo/t:$$mem_v2; \
-	select -assert-count 1 nds_video_matrix/t:$$mem_v2; \
+	select -assert-count 1 nds_video_matrix/t:$$mem_v2 nds_video_matrix/r:WIDTH=64 %i nds_video_matrix/r:SIZE=512 %i; \
+	select -assert-count 12 nds_video_matrix/t:*nds_video_matrix_ram*; \
+	select -assert-count 2 *nds_video_matrix_ram*/t:$$mem_v2 *nds_video_matrix_ram*/a:ramstyle=MLAB*no_rw_check %i \
+		*nds_video_matrix_ram*/r:RD_PORTS=1 %i *nds_video_matrix_ram*/r:WR_PORTS=1 %i \
+		*nds_video_matrix_ram*/r:RD_CLK_ENABLE>0 %i; \
+	select -assert-count 1 nds_video_matrix/t:$$mem_v2 nds_video_matrix/a:ramstyle=MLAB*no_rw_check %i; \
 	select -assert-count 3 nds_wifi/t:$$mem_v2; \
 	select -assert-count 2 nds_tcm/t:$$mem_v2; \
 	select -assert-count 2 nds_ipc/t:$$mem_v2; \

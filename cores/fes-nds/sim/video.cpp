@@ -35,13 +35,13 @@ struct Video {
     void reset() {
         dut.reset = 1;
         dut.valid = dut.arm7 = 0;
-        dut.addr = dut.wdata = dut.wstrb = 0;
+        dut.addr = dut.addr7 = dut.wdata = dut.wstrb = 0;
         step(false);
         clock = 0;
         dut.reset = 0;
     }
     void write(uint32_t addr, uint32_t value, uint8_t mask = 15, bool arm7 = false) {
-        dut.addr = addr;
+        (arm7 ? dut.addr7 : dut.addr) = addr;
         dut.wdata = value;
         dut.wstrb = mask;
         dut.arm7 = arm7;
@@ -57,7 +57,7 @@ struct Video {
     }
     void expect(uint32_t addr, uint32_t expected, bool arm7 = false) {
         dut.arm7 = arm7;
-        dut.addr = addr;
+        (arm7 ? dut.addr7 : dut.addr) = addr;
         dut.wstrb = 0;
         dut.valid = 1;
         bool memory = addr >= pal;
@@ -68,9 +68,10 @@ struct Video {
         }
         step(false);
         check(dut.hit && dut.ready, "unacknowledged read");
-        if (dut.rdata != expected)
+        auto data = arm7 ? dut.rdata7 : dut.rdata;
+        if (data != expected)
             throw std::runtime_error("read " + std::to_string(addr) + " got " +
-                std::to_string(dut.rdata) + " expected " + std::to_string(expected));
+                std::to_string(data) + " expected " + std::to_string(expected));
         step();
         dut.valid = 0;
     }
@@ -233,6 +234,25 @@ static void capture(Video& v) {
     v.write(io,0x30000);
     for (unsigned i = 0; i < 8; i+=2) v.write(io+0x68,i + ((i+1)<<16));
     v.frame("main display FIFO",[](unsigned x,unsigned){return x<8 ? x : 0;},1);
+}
+
+static void cross_bank_text(Video& v) {
+    // BG2 issues the character fetch one bus tick after its map fetch.
+    // The map in B alternates tile numbers 16 and 32 in D, exercising
+    // both halves of each map word across ordinary and paused ticks.
+    v.reset();
+    v.write(power,0x8203);
+    v.write(banks,0x99008900);
+    v.write(io,0x16010400); // screen base 2, character base 6
+    v.write(io+12,0x80);
+    v.write(pal,red<<16);
+    v.write(pal+4,green);
+    for (unsigned i=0; i<64; i+=4) {
+        v.write(bg+0x20000+i,0x00200010);
+        v.write(bg+0x60000+16*64+i,0x01010101);
+        v.write(bg+0x60000+32*64+i,0x02020202);
+    }
+    v.frame("B map to D tiles",[](unsigned x,unsigned){return x&8 ? green : red;},8);
 }
 
 static void layers(Video& v) {
@@ -948,6 +968,40 @@ static void effects(Video& v) {
         },26);
     }
 
+    // A single translucent toon triangle covers all 32 pixels of row 0.
+    // DRAW starts at 258. Change entry zero on the edge that resolves
+    // column 15, then pause before the next pixel. The pending blend must
+    // retain the old toon color and the blue destination exactly once.
+    scene();
+    v.write(io+0x60,8);
+    v.write(io+0x350,0x1f0000|blue);
+    v.write(io+0x380,red);
+    v.write(io+0x4a4,0x010f00e0);
+    v.write(io+0x500,0);
+    v.write(io+0x480,0);
+    vertex(0,0,0x4000); vertex(32,0,0x4000); vertex(16,24,0x4000);
+    v.write(io+0x504,0);
+    for (int i=0; i<500; ++i) v.step();
+    v.expect(io+0x604,0x00030001);
+    v.write(io+0x540,0);
+    while (v.clock%2130) v.step();
+    v.clock=191*2130;
+    while (v.clock<192*2130) v.step();
+    v.clock=261*2130;
+    while (v.clock%2130 < 258+15+17) v.step();
+    v.write(io+0x380,green);
+    for (int i=0; i<11; ++i) v.step(false);
+    while (v.clock) v.step();
+    unsigned dots=0;
+    for (int i=0; i<2130; ++i) {
+        v.step();
+        if (!v.dut.pixel_valid) continue;
+        unsigned expected = dots>=32 ? blue : (15u<<10) | (dots<16 ? 15u : 15u<<5);
+        check(v.dut.pixel_x==dots && v.dut.top_rgb==expected, "toon update during blend");
+        ++dots;
+    }
+    check(dots==256,"toon blend pixel count");
+
     // Eight depth bands. Test both sides of the density curve, the
     // clamped ends, the rear plane flag and an opaque fog-disabled face.
     scene();
@@ -970,6 +1024,22 @@ static void effects(Video& v) {
         unsigned d = density[x/4];
         return (63*(128-d)/256) | ((63*d/256)<<5);
     },26);
+
+    // Change the low density for x=15 on its center read, pause through
+    // the right-neighbor fetch, then restore it on the consuming edge.
+    // The neighbor x=16 has a different depth and must use the restore.
+    v.clock=261*2130;
+    while (v.clock) v.step();
+    while (v.clock<6*14) v.step();
+    v.write(io+0x360,0,2);
+    for (int i=0; i<11; ++i) v.step(false);
+    v.write(io+0x360,0x6000,2);
+    for (unsigned d : {96u,0u,80u}) {
+        do v.step(); while (!v.dut.pixel_valid);
+        unsigned want = (63*(128-d)/256) | ((63*d/256)<<5);
+        check(v.dut.top_rgb==want,"fog center read, density write and pause");
+    }
+
     v.write(io+0x60,0x2c0);
     v.write(io+0x358,0,4); // full fog makes the underlying BG visible
     v.frame("fog alpha only",[](unsigned x,unsigned y) {
@@ -1499,6 +1569,7 @@ int main() try {
     memory(v);
     framebuffer(v);
     capture(v);
+    cross_bank_text(v);
     layers(v);
     mosaic(v);
     box_test(v);
