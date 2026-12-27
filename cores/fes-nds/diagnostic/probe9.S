@@ -229,6 +229,26 @@ check_block:
     cmp r3, #0
     bne fail9
 
+    @ The plain B7 stream wraps inside a 4 KiB page. Read one byte
+    @ from the end of the page and three from the start using PIO.
+    mov r0, #0x8000
+    str r0, [r8, #0x1a0]         @ disable completion IRQ
+    ldr r0, =0x0f0100b7
+    str r0, [r8, #0x1a8]
+    mov r0, #0xff
+    str r0, [r8, #0x1ac]         @ byte address 0x10fff
+    ldr r0, =0xa7000000
+    str r0, [r8, #0x1a4]
+wait_wrap:
+    ldr r0, [r8, #0x1a4]
+    tst r0, #0x800000
+    beq wait_wrap
+    ldr r0, =0x04100010
+    ldr r0, [r0]
+    ldr r1, =0xed0000a9
+    cmp r0, r1
+    bne fail9
+
     mov r12, #5
     str r12, [r4]
     mov r0, #0x00820000
@@ -321,3 +341,7 @@ fail9:
     .word 0x91ed0000 + index
     .set index, index + 1
 .endr
+@ Last byte of the same 4 KiB page, followed by a different word.
+.org 0xcffc
+    .word 0xa9443322
+    .word 0x88776655

@@ -24,7 +24,15 @@ bus. Every request has an aligned byte address. Four write strobes select
 little-endian byte lanes. Zero strobes select a full word read. CPU and DMA
 clients retain requests through waits. The master completes transfers at
 a rising edge with `bus_ce && mem_valid && mem_ready`. ROM and save use the
-same handshake with their respective signals. ROM reads are aligned words.
+same handshake with their respective signals. ROM backing reads are aligned
+words. A plain [B7 read](https://mgba-emu.github.io/gbatek/#ds-cartridge-protocol)
+may start on any byte and wraps within its initial 4 KiB page. For
+unaligned reads, the first backing word primes a three-byte buffer.
+Each following word completes one guest word and replaces the buffer.
+This costs one extra backing read per command. The card bench stalls
+each beat on both CPU ports and checks all four alignments for 4-byte,
+512-byte and 16 KiB transfers. SanDisk-specific alignment is unmodeled.
+
 Backup accesses are bytes. Firmware uses a separate read-only byte port.
 
 The shared CPU is multicycle. Instruction and data accesses outside the

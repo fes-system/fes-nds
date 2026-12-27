@@ -96,6 +96,12 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
     logic [12:0] words;
     logic [31:0] word_data;
     logic [7:0] command;
+    // B7 is byte addressed. Keep the high three bytes of the last
+    // aligned backing word, so a stream needs only one extra read.
+    logic [1:0] byte_offset;
+    logic [23:0] trailing;
+    logic prime;
+    wire [9:0] next_word = rom_addr[11:2] + 1'b1;
     wire [2:0] block_size = next_control[26:24];
     wire read_rom = command == 8'hb7 || command == 8'h00;
     wire chip_id = command == 8'hb8 || command == 8'h90;
@@ -113,6 +119,9 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
             command_lo <= 0;
             command_hi <= 0;
             command <= 0;
+            byte_offset <= 0;
+            trailing <= 0;
+            prime <= 0;
             word_data <= 0;
             rom_addr <= 0;
             active <= 0;
@@ -130,6 +139,8 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
                     if (be[3] && data[31] && aux[15] && !aux[13] && !data[30]) begin
                         active <= 1;
                         command <= command_lo[7:0];
+                        byte_offset <= command_lo[7:0] == 8'hb7 ? command_hi[1:0] : 0;
+                        prime <= command_lo[7:0] == 8'hb7 && |command_hi[1:0];
                         rom_addr <= {command_lo[15:8], command_lo[23:16],
                                      command_lo[31:24],command_hi[7:2],2'b00};
                         case (block_size)
@@ -148,11 +159,26 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
                 else if (consume) begin
                     drq <= 0;
                     words <= words - 1'b1;
-                    rom_addr <= rom_addr + 4;
+                    if (command == 8'hb7) rom_addr[11:2] <= next_word;
+                    else rom_addr <= rom_addr + 4;
                     delay_count <= slow ? 7'd31 : 7'd19;
                 end else if (!drq && words != 0 && (!read_rom || rom_ready)) begin
-                    word_data <= read_rom ? rom_rdata : chip_id ? 32'h00001fc2 : 32'hffffffff;
-                    drq <= 1;
+                    if (!read_rom) word_data <= chip_id ? 32'h00001fc2 : 32'hffffffff;
+                    else begin
+                        trailing <= rom_rdata[31:8];
+                        case (byte_offset)
+                            1: word_data <= {rom_rdata[7:0], trailing};
+                            2: word_data <= {rom_rdata[15:0], trailing[23:8]};
+                            3: word_data <= {rom_rdata[23:0], trailing[23:16]};
+                            default: word_data <= rom_rdata;
+                        endcase
+                    end
+                    // Both the priming read and subsequent words wrap
+                    // in the original 4 KiB page. Only DATA consumes a word.
+                    if (prime) begin
+                        rom_addr[11:2] <= next_word;
+                        prime <= 0;
+                    end else drq <= 1;
                 end
                 if (complete) active <= 0;
             end

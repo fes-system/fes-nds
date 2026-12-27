@@ -21,7 +21,7 @@ struct Bench {
     Vnds_card d;
     uint64_t events;
     std::array<uint8_t,1048576> save;
-    unsigned reads, writes, rtc_edges;
+    unsigned reads, save_reads, writes, rtc_edges;
     int cpu;
     bool stall_save;
 
@@ -41,16 +41,18 @@ struct Bench {
         events |= d.events;
         if (d.events & (1ULL << 39)) ++rtc_edges;
         if (ce && d.rom_ready && d.rom_valid) ++reads;
-        if (ce && d.save_ready && d.save_valid && d.save_write) {
-            save[d.save_addr] = d.save_wdata;
-            ++writes;
+        if (ce && d.save_ready && d.save_valid) {
+            if (d.save_write) {
+                save[d.save_addr] = d.save_wdata;
+                ++writes;
+            } else ++save_reads;
         }
         d.clk = 1;
         d.eval();
         return value;
     }
     void reset() {
-        cpu = reads = writes = rtc_edges = 0;
+        cpu = reads = save_reads = writes = rtc_edges = 0;
         events = 0;
         d.save_kind = 0;
         d.sleep_tick = 0;
@@ -222,6 +224,54 @@ static void gamecard(Bench &b) {
     b.events = 0;
     for (unsigned n=0; n<100; ++n) b.step();
     check(!b.d.dma_req && b.events == (1ULL<<51),"zero-size transfer");
+}
+
+// Check address and little-endian lanes independently of the RTL
+// shifter. Pause the bus on each backend beat, including the first
+// two reads needed for an unaligned word.
+static void plain_blocks(Bench &b) {
+    constexpr uint32_t page = 0x01234000;
+    auto byte = [](unsigned a) {
+        return uint8_t(((a & ~3u) ^ 0x729f0213) >> (8*(a & 3)));
+    };
+    for (unsigned offset : {0u,1u,2u,3u}) {
+        for (unsigned count : {1u,128u,4096u}) {
+            b.reset();
+            b.step(EXMEM,offset & 1 ? 0x0800 : 0,2);
+            b.cpu = offset & 1;
+            b.step(AUX,0xc000,3);
+            b.step(CMD,0x4f2301b7,15);
+            b.step(CMD+4,0xfc+offset,1);
+            b.step(CTRL,0xa0000000 | ((count == 1 ? 7 : count == 128 ? 1 : 6) << 24),15);
+            for (unsigned i=0; i<count; ++i) {
+                for (int n=0; !b.d.dma_req && n<100; ++n) {
+                    if (b.d.rom_valid) {
+                        auto expected = page + ((0xffc + 4*b.reads) & 0xfff);
+                        check(b.d.rom_addr == expected,"B7 backing beat crossed a page");
+                        b.d.rom_ready = 0;
+                        b.step();
+                        b.d.rom_ready = 1;
+                        b.step(0,0,0,false);
+                        check(b.d.rom_valid && !b.d.dma_req && b.d.rom_addr == expected,
+                              "lost or accepted a stalled B7 read");
+                    }
+                    b.step();
+                }
+                check(b.d.dma_req == (1 << b.cpu) && !b.events,"early IRQ or missing B7 DRQ");
+                uint32_t value = 0;
+                for (unsigned j=0; j<4; ++j) {
+                    auto a = page + ((0xffc + offset + i*4 + j) & 0xfff);
+                    value |= uint32_t(byte(a)) << (8*j);
+                }
+                check(b.step(DATA,0,0,false) == value && b.d.dma_req,
+                      "B7 data misaligned or consumed without CE");
+                check(b.step(DATA) == value && !b.d.dma_req,"B7 stream or wrap mismatch");
+            }
+            check(b.events == (1ULL << (19+32*b.cpu)) && !(b.step(CTRL)&0x80800000),
+                  "wrong B7 completion");
+            check(b.reads == count + (offset != 0),"B7 did not reuse the trailing bytes");
+        }
+    }
 }
 
 static void eeprom(Bench &b) {
@@ -401,6 +451,38 @@ static void flash_identity(Bench& b) {
         b.reset();
         b.d.save_kind = kind;
         id(true);
+    }
+}
+
+// A 24-bit READ packet on a 16-bit EEPROM returns the first byte
+// during the low address transfer. Count that extra backend read even
+// on an erased chip, where all returned data bytes look identical.
+static void flash_reads(Bench& b) {
+    for (unsigned kind : {0,3,4,5}) {
+        b.reset();
+        b.d.save_kind = kind;
+        b.step(EXMEM,0x0800,2);
+        b.cpu = 1;
+        const unsigned size = kind ? 1u << (15+kind) : 65536;
+        auto read_block = [&](unsigned base) {
+            unsigned before = b.save_reads;
+            b.spi(3,true);
+            b.spi(base>>16,true);
+            b.spi(base>>8,true);
+            auto low = b.spi(base,true);
+            if (!kind) check(low == b.save[base >> 8],"EEPROM first data byte");
+            unsigned start = kind ? base : (base >> 8)+1;
+            for (unsigned i=0; i<256; ++i)
+                check(b.spi(0,i<255,i==127) == b.save[(start+i) % size],
+                      "ARM7 READ address, chip wrap or byte order");
+            check(b.status() == 0,"READ did not release chip select");
+            check(b.save_reads-before == (kind ? 256 : 257) && !b.writes,
+                  "READ address width or repeated storage request");
+        };
+        read_block(0);
+        for (unsigned a=0; a<size; ++a)
+            b.save[a] = (a ^ (a >> 8) ^ (a >> 16)) & 255;
+        for (unsigned base : {0xff80u,0x10700u,size-128,0u}) read_block(base);
     }
 }
 
@@ -638,14 +720,16 @@ static void clock_output(Bench& b) {
 int main() {
     Bench bench;
     gamecard(bench);
+    plain_blocks(bench);
     eeprom(bench);
     eeprom_pages(bench);
     stalled_finish(bench);
     flash_identity(bench);
+    flash_reads(bench);
     backup_types(bench);
     calendar(bench);
     alarms(bench);
     clock_output(bench);
     system_sleep(bench);
-    std::puts("nds_card PASS: EXMEM, ROM stalls, DRQ, IRQ, EEPROM, flash ID, sleep, WIP and CS, RTC calendar, alarms and IRQ");
+    std::puts("nds_card PASS: EXMEM, ROM stalls, DRQ, IRQ, EEPROM, flash reads and ID, sleep, WIP and CS, RTC calendar, alarms and IRQ");
 }

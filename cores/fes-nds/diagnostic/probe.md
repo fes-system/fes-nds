@@ -4,7 +4,8 @@ Build `probe9.S` and `probe7.S` like the panel programs. Link their
 `.text` sections at `0x02000000` and `0x03800000`, respectively, then use
 `image.py` unchanged. The ARM9 section includes 128 consecutive little-endian
 words starting at `0x91ed0000`. Its section offset `0xc000` puts that block
-at file offset `0x10000`.
+at file offset `0x10000`. The last byte of the same 4 KiB page is
+`0xa9`. The next page starts with `0x55`.
 
 This fixture uses the ordinary direct-entry bootstrap and no vendor BIOS.
 The ARM7 low vector page is read-only. For this probe only, before running
@@ -43,7 +44,13 @@ VBlank interrupt enable bit.
 
 ARM9 uses repeated one-word card DMA to copy the block into main RAM at
 `0x02011000`, waits for the transfer-complete interrupt, and checks all
-128 words and the zero after them. It assigns VRAM C to ARM7 as work RAM
+128 words and the zero after them. ARM9 disables the card IRQ, issues
+a four-byte B7 read at `0x10fff` and polls for DRQ. The returned word
+must be `0xed0000a9`. Its last three bytes come from the start of the
+page. This catches alignment down, overrun into the next page, and
+premature DRQ when the first backing word arrives.
+
+It assigns VRAM C to ARM7 as work RAM
 and sends the buffer address by IPC. ARM7 copies eight words into private
 RAM at `0x03801000` with immediate DMA and checks them after the DMA
 interrupt. It also writes `0x55cc7fa5` to `0x06000000` and uses two byte
