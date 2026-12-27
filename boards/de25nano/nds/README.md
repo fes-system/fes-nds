@@ -419,7 +419,12 @@ polygon groups into registers instead. Keep these assignments explicit.
 | Palette | 256 × 32 | 2 | MLAB |
 
 The cache has no lookups during a response or the second write of a
-refill. The stack alternates reads and writes. List writers use the bank
+refill. Idle cycles between consecutive ARM9 fetches retain the last
+sampled rows. A firmware miss, AXI transaction or reset invalidates that
+sample before the next lookup. Masked writes still wait for the AXI
+response before updating the resident bytes.
+
+The stack alternates reads and writes. List writers use the bank
 opposite the reader. A palette collision selects the saved old word,
 and the queue forwards an incoming command on a collision.
 `make synth` checks the requested memory types, dimensions and synchronous

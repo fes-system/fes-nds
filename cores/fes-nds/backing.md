@@ -52,6 +52,14 @@ without losing a bus slot. If a new arbitration winner hits the same set
 but needs a half that has yet to be sampled, it waits one more lookup.
 The grant stays in place and the bridge issues no extra AXI transaction.
 
+Sampled rows stay valid across idle clocks. An ARM9 execute tick can
+immediately precede a bus tick, leaving no intervening clock to sample
+the next fetch address. A matching read can then complete on that bus
+tick. A conflicting tag in the sampled set can also start a miss one
+lookup earlier. The normal arbitration, tag and half checks still apply.
+Reset, a firmware miss or an outstanding AXI transfer invalidates the
+sample before the next lookup. A write always waits for its AXI response.
+
 Firmware has its own 32-byte buffer because the SPI byte port cannot wait
 locally. A miss pauses the entire guest through `firmware_ready`. Keep the
 bridge and AXI clock running during that pause. The bridge can fetch a
@@ -87,10 +95,11 @@ a pending write.
 Run `make build/backing/Vnds_backing && build/backing/Vnds_backing` in
 `cores/fes-nds`. The [standalone test](sim/backing.cpp) uses two sparse
 software memories and checks masked writes, colliding tags, a hot instruction
-stream, card bounds, simultaneous firmware and RAM requests, independent
-AXI stalls, half changes during arbitration, reset between fill rows or
-write handshakes, errors and 12,288 seeded mixed transfers. The cache and
-bridge have no dependency on generated EMIF files.
+stream, fetches after idle gaps, card bounds, simultaneous firmware and
+RAM requests, independent AXI stalls, half changes during arbitration,
+reset between fill rows or write handshakes, errors and 12,288 seeded
+mixed transfers. The cache and bridge have no dependency on generated
+EMIF files.
 
 These are functional tests. Real-time throughput, cache conflict rates for
 guest workloads, FPGA resource use and board timing still need measurement.

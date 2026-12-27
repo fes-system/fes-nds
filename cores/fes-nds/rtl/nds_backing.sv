@@ -87,7 +87,8 @@ module nds_backing (
     logic [127:0] other;
     logic [7:0] row_index;
     logic row_present, sampled, row_half, paired, deposit;
-    wire lookup = firmware_ready && state == IDLE && !done && any_request;
+    wire can_lookup = firmware_ready && drained;
+    wire lookup = can_lookup && any_request;
     wire indexed = sampled && row_index == set_index;
     wire hit = indexed && row_present && row[144:128] == request_addr[29:13];
     // While accepting a hot read, sample its neighbour and retain the
@@ -173,7 +174,10 @@ module nds_backing (
             present <= 0;
             sampled <= 0;
         end else begin
-            sampled <= lookup;
+            // An ARM9 execute cycle can leave no lookup clock before
+            // the next fetch. Keep these rows through idle gaps only.
+            // Every AXI transaction clears sampled before a new lookup.
+            sampled <= can_lookup && (sampled || any_request);
             if (deposit) present[held_index] <= 1;
         end
     end
