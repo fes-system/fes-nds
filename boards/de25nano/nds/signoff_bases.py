@@ -98,7 +98,9 @@ BASES = (
     # Only bits 3, 5 and 9 also use duplicated block inputs.
     _tension('nds-enable-low', _SESSION + r'fraction\[(?:[2-9]\]~|[359]\]~DUPLICATE_)' +
              _BLOCK_INPUT),
-    _tension('nds-enable-copy', _SESSION + r'fraction\[1[25]\]~DUPLICATE_' + _BLOCK_INPUT),
+    # Both block inputs on the duplicate of bit 25 take the same
+    # accumulator output and feed the comparator or the adder.
+    _tension('nds-enable-copy', _SESSION + r'fraction\[(?:1[25]|25)\]~DUPLICATE_' + _BLOCK_INPUT),
     # C4 copies of these two bits feed both adders and the tick comparator.
     # The independent Bank B review times their reset release in every model.
     _tension('nds-fraction-c4', _SESSION + r'fraction\[(?:14|21)\]~C4_' + _SITE),
