@@ -82,6 +82,13 @@ def fileset(fes, core):
     return selected
 
 
+def pcm_storage(content):
+    # The 64 x 128 PCM2 buffer costs four M20Ks on this board. Keep the
+    # shared writer and both banks intact, changing only the DS RAM hint.
+    bank = b'(* ramstyle = "M20K, no_rw_check" *) reg [127:0] data [0:63];'
+    return replace_once(content, bank, bank.replace(b"M20K", b"MLAB"))
+
+
 def stage_component(fes, core, local):
     files = fileset(fes, core)
     board = fes / SHELL
@@ -93,6 +100,8 @@ def stage_component(fes, core, local):
         content = path.read_bytes()
         if name == "fes_de25_computer_transport.v":
             content = transport(content)[0]
+        if name == "fes_de25_pcm_capture.v":
+            content = pcm_storage(content)
         if name == "fes_hps_ddr_guard.v":
             derive = runpy.run_path(str(board / "pc386/derive.py"))
             content = derive["retarget_window_guard"](content)[0]

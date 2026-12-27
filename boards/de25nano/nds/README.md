@@ -400,6 +400,14 @@ At 1024 words per block and 20 bits per word, the two lists together
 are expected to use 19 M20Ks. That leaves very little margin.
 Validate both memory placement and timing on a fresh board fit.
 
+The DS board component requests MLABs for the shared PCM2 writer's
+64 × 128-bit buffer. The full board at `8629e2f` used 42,589 ALMs and
+all 358 M20Ks, including four for this buffer. That fit missed 100 MHz
+setup by 0.016 ns. The amplifier can shift either sample into the low six bits,
+so the capture path must keep all 16 bits per channel. The component
+test checks that staging changes only the RAM hint. The standalone
+session uses the original shared source.
+
 The full board also needs the Bank B, scanout and host bridge memories.
 On the first board trial Quartus implemented the Wi-Fi banks and GX
 command queue in registers. After placing those in M20Ks and MLABs
