@@ -148,8 +148,10 @@ checks both response times and all four write masks.
 
 The [background engine](rtl/nds_video_bg.sv) registers the scrolled or
 affine coordinates between bus enables. This separates coordinate
-multiplication from bitmap and tile address selection. Map data still
-arrives from the previous fetch on the enabled edge.
+multiplication from bitmap and tile address selection. Backgrounds and
+textures latch the combined VRAM replies on that same free edge. A map
+or texture index can then select the next fetch without a combinational
+path between banks. The video bench checks a map in B selecting tiles in D.
 
 Each sprite engine shares one RAM between its current scanline
 and the one under construction. OAM fetches concurrent with a CPU write
@@ -191,8 +193,11 @@ the FIFO, six quads, two projections and their raw pixel coverage.
 Only banks E through G can drive the texture palette. The sampler
 registers each expanded channel after palette selection and compressed
 interpolation on the free edge. A pause holds that palette result.
-Modulation, decal and blending consume the saved channels on the
-original enabled edge.
+Modulation and decal consume the saved channels on the original enabled
+edge. The rasterizer latches the shaded source, destination and blend
+controls together. It blends and writes the row once on the next free
+edge, even during a pause. A test changes a toon entry at that boundary
+and checks the colors on both sides of the change.
 
 [Polygon sorting](rtl/nds_video_fx_order.sv) keeps clipped fans together,
 draws opaque groups first and supports automatic or manual translucent
@@ -216,8 +221,9 @@ The [rasterizer](rtl/nds_video_raster.sv) evaluates the three edge functions
 at the center of each sample. It advances eight columns when an increasing
 edge is still negative eight columns ahead. It ends the span when a failed
 edge cannot recover. All three interpolation weights use the same new X.
-The last allowed sample enters the pipeline on line cycle 2104 and writes
-the row on cycle 2121.
+The last allowed sample enters the pipeline on line cycle 2104. Its row
+write commits on the free edge following cycle 2121, before the row can
+return to scanout at 2124.
 
 The [video bench](sim/video.cpp) places 20 full-width wedges ahead of a
 final triangle. It checks every pixel on the first 24 rows, distinguishes

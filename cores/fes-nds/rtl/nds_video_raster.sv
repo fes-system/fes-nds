@@ -238,17 +238,12 @@ module nds_video_raster (
     wire shadow_pass = !shadow || (!mask && stencil[address] && prior[41:36] != id);
     wire mix_on = blend && old_alpha != 0 && translucent;
     wire [4:0] new_alpha = mix_on && old_alpha > opacity ? old_alpha : opacity;
-    logic [14:0] mixed;
     for (genvar n=0; n<15; n+=5) begin : g_color
         wire [20:0] c = attrib_q[0][n+:5]*weight_q[0] +
                         attrib_q[1][n+:5]*weight_q[1] +
                         attrib_q[2][n+:5]*weight_q[2] + 21'd16384;
         always_ff @(posedge clk) if (ce) color[n+:5] <= c[19:15];
-        wire [5:0] src = {shaded_rgb[n+:5],|shaded_rgb[n+:5]};
-        wire [5:0] dst = {prior[n+:5],|prior[n+:5]};
-        wire [10:0] amount = src*({6'd0,opacity}+1'b1) + dst*(11'd31-{6'd0,opacity});
-        assign mixed[n+:5] = mix_on ? amount[10:6] : shaded_rgb[n+:5];
-        wire unused = &{1'b0,c,amount};
+        wire unused = &{1'b0,c};
     end
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -290,21 +285,46 @@ module nds_video_raster (
     wire consuming = phase == 1 || phase == 5;
     wire [7:0] display_x = ce ? read_x[7:0] :
                            consuming ? sx[7:0]+8'd1 : read_x[7:0]-8'd1;
-    // Merge clear and fragment writes before the RAM so each row has
-    // a single write address and a single write enable.
+    // Split texture shading from blending. Capture the old pixel and
+    // all controls on ce, then commit exactly once on the next master
+    // edge, even during a pause. The build row holds its read port on
+    // that edge. The final possible fragment at 2121 still commits
+    // before the row switches back to scanout at 2124.
     wire clear_row = line_cycle < 256;
     wire paint = pipe_valid[LATENCY-1] && depth_pass &&
                  opacity > threshold && !duplicate && shadow_pass;
-    wire [7:0] write_x = clear_row ? line_cycle[7:0] : address;
-    wire [49:0] write_data = clear_row ? {8'd0,rear} :
-        {translucent,id,outline,fog,preserve && translucent ? old_z : new_z,new_alpha,mixed};
+    logic [7:0] write_x;
+    logic [34:0] meta_q;
+    logic [14:0] source_q, dest_q;
+    logic [4:0] opacity_q;
+    logic mix_q;
+    always_ff @(posedge clk) begin
+        write_x <= clear_row ? line_cycle[7:0] : address;
+        meta_q <= clear_row ? {8'd0,rear[41:15]} :
+            {translucent,id,outline,fog,preserve && translucent ? old_z : new_z,new_alpha};
+        source_q <= clear_row ? rear[14:0] : shaded_rgb;
+        dest_q <= prior[14:0];
+        opacity_q <= opacity;
+        mix_q <= !clear_row && mix_on;
+    end
+    wire [49:0] write_data;
+    assign write_data[49:15] = meta_q;
+    for (genvar n=0; n<15; n+=5) begin : g_blend
+        wire [5:0] src = {source_q[n+:5],|source_q[n+:5]};
+        wire [5:0] dst = {dest_q[n+:5],|dest_q[n+:5]};
+        wire [10:0] amount = src*({6'd0,opacity_q}+1'b1) + dst*(11'd31-{6'd0,opacity_q});
+        assign write_data[n+:5] = mix_q ? amount[10:6] : source_q[n+:5];
+        wire unused = &{1'b0,amount[5:0]};
+    end
     logic [3:0][20:0] left;
     for (genvar n=0; n<4; n++) begin : g_line
         wire render = build == n && line_cycle < 2124;
         wire [7:0] fetch_x = render ? pipe_data[LATENCY-2][44:37] : display_x;
+        logic pending = 0;
+        always_ff @(posedge clk) pending <= ce && build == n && (clear_row || paint);
         nds_video_raster_row storage (
             .clk, .read_en(ce || !render), .read_x(fetch_x), .q(taps[n]),
-            .write_en(ce && build == n && (clear_row || paint)),
+            .write_en(pending),
             .write_x, .data(write_data)
         );
         always_ff @(posedge clk) begin

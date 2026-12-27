@@ -235,6 +235,25 @@ static void capture(Video& v) {
     v.frame("main display FIFO",[](unsigned x,unsigned){return x<8 ? x : 0;},1);
 }
 
+static void cross_bank_text(Video& v) {
+    // BG2 issues the character fetch one bus tick after its map fetch.
+    // The map in B alternates tile numbers 16 and 32 in D, exercising
+    // both halves of each map word across ordinary and paused ticks.
+    v.reset();
+    v.write(power,0x8203);
+    v.write(banks,0x99008900);
+    v.write(io,0x16010400); // screen base 2, character base 6
+    v.write(io+12,0x80);
+    v.write(pal,red<<16);
+    v.write(pal+4,green);
+    for (unsigned i=0; i<64; i+=4) {
+        v.write(bg+0x20000+i,0x00200010);
+        v.write(bg+0x60000+16*64+i,0x01010101);
+        v.write(bg+0x60000+32*64+i,0x02020202);
+    }
+    v.frame("B map to D tiles",[](unsigned x,unsigned){return x&8 ? green : red;},8);
+}
+
 static void layers(Video& v) {
     v.reset();
     v.write(power,0x8203);
@@ -948,6 +967,40 @@ static void effects(Video& v) {
         },26);
     }
 
+    // A single translucent toon triangle covers all 32 pixels of row 0.
+    // DRAW starts at 258. Change entry zero on the edge that resolves
+    // column 15, then pause before the next pixel. The pending blend must
+    // retain the old toon color and the blue destination exactly once.
+    scene();
+    v.write(io+0x60,8);
+    v.write(io+0x350,0x1f0000|blue);
+    v.write(io+0x380,red);
+    v.write(io+0x4a4,0x010f00e0);
+    v.write(io+0x500,0);
+    v.write(io+0x480,0);
+    vertex(0,0,0x4000); vertex(32,0,0x4000); vertex(16,24,0x4000);
+    v.write(io+0x504,0);
+    for (int i=0; i<500; ++i) v.step();
+    v.expect(io+0x604,0x00030001);
+    v.write(io+0x540,0);
+    while (v.clock%2130) v.step();
+    v.clock=191*2130;
+    while (v.clock<192*2130) v.step();
+    v.clock=261*2130;
+    while (v.clock%2130 < 258+15+17) v.step();
+    v.write(io+0x380,green);
+    for (int i=0; i<11; ++i) v.step(false);
+    while (v.clock) v.step();
+    unsigned dots=0;
+    for (int i=0; i<2130; ++i) {
+        v.step();
+        if (!v.dut.pixel_valid) continue;
+        unsigned expected = dots>=32 ? blue : (15u<<10) | (dots<16 ? 15u : 15u<<5);
+        check(v.dut.pixel_x==dots && v.dut.top_rgb==expected, "toon update during blend");
+        ++dots;
+    }
+    check(dots==256,"toon blend pixel count");
+
     // Eight depth bands. Test both sides of the density curve, the
     // clamped ends, the rear plane flag and an opaque fog-disabled face.
     scene();
@@ -1499,6 +1552,7 @@ int main() try {
     memory(v);
     framebuffer(v);
     capture(v);
+    cross_bank_text(v);
     layers(v);
     mosaic(v);
     box_test(v);

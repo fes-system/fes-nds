@@ -184,8 +184,11 @@ the lease to collect [setup paths](setup_paths.tcl). The tab-separated
 `output_files/nds_session.setup_paths.rpt` lists negative slack for up to
 4,096 endpoints per setup corner, one path per destination. This sample
 helps find other slow units when the standard report shows ten bits of
-one word. Use the standard STA report for the total failing count. The
-trial still fails.
+one word. For a retimed path, look up its data row in
+`output_files/nds_session.setup_points.rpt`. The first path is row 1 and
+numbering continues across corners. Each row there gives one named arrival
+point in traversal order with its type and location. Use the standard STA
+report for the total failing count. The trial still fails.
 
 The original fitter reached its one-hour limit after a 37 minute, 49 second
 routing stage and before producing a final database. The internal trial now

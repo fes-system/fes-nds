@@ -120,6 +120,18 @@ module nds_video (
         result[11] = bank_data[4][11] | bank_data[5][11] | bank_data[6][11];
     end
 
+    // Tile maps, texture indices and block descriptors can select the
+    // next VRAM address. Register the combined bank replies on the free
+    // edge between bus enables. Keep palette data on its direct path, as
+    // the texture sampler processes it on this same free edge.
+    logic [1:0][31:0] bg_q, texture_q;
+    always_ff @(posedge clk) begin
+        if (!ce) begin
+            bg_q <= result[1:0];
+            texture_q <= result[10:9];
+        end
+    end
+
     logic [2:0] phase;
     logic [7:0] dot;
     wire visible = line < 192 && line_cycle < 1536;
@@ -139,7 +151,7 @@ module nds_video (
         .write, .addr(addr[11:2]), .wdata, .wstrb, .ready(gx_ready),
         .irq(gx_irq), .request(gx_request), .rdata(gx_data), .line, .line_cycle, .phase,
         .read_x(phase == 0 ? gx_scroll[0]+{1'b0,ahead} : {1'b0,dot}),
-        .compressed, .tex_addr(fetch[11:9]), .tex_data(result[11:9]), .pixel(gx_pixel)
+        .compressed, .tex_addr(fetch[11:9]), .tex_data({result[11],texture_q}), .pixel(gx_pixel)
     );
     nds_video_capture capture_unit (
         .clk, .reset, .ce, .line_cycle, .line, .dot, .draw(visible && phase == 5),
@@ -176,7 +188,7 @@ module nds_video (
             .pal(pal && addr[10] == i), .oam(oam && addr[10] == i),
             .addr(addr[9:2]), .write, .wstrb, .half_en, .wdata,
             .hit(engine_hit[i]), .rdata(engine_read[i]),
-            .bg_addr(fetch[i]), .bg_data(result[i]),
+            .bg_addr(fetch[i]), .bg_data(bg_q[i]),
             .obj_addr(fetch[2+i]), .obj_data(result[2+i]),
             .ext_bg_addr(fetch[5+i]), .ext_bg_data(result[5+i]),
             .ext_obj_addr(fetch[7+i]), .ext_obj_data(result[7+i])
