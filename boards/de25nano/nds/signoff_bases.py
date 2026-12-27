@@ -85,7 +85,7 @@ BASES = (
     # Bank B checks setup and hold on each synchronous reset load.
     _tension('nds-stop-c4', _SESSION + re.escape('port|stopping~C4_') + _SITE),
     _tension('nds-stop', _SESSION + re.escape('port|stopping~') + _BLOCK_INPUT),
-    _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-5]|2[1246])\]~|LessThan_0~(?:1|[3-6]|3xsyn)_)' +
+    _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-5]|2[1246])\]~|LessThan_0~(?:[1-6]|3xsyn)_)' +
              _BLOCK_INPUT),
     _tension('nds-enable-copy', _SESSION + r'fraction\[1[25]\]~DUPLICATE_' + _BLOCK_INPUT),
     # C4 copies of these two bits feed both adders and the tick comparator.
