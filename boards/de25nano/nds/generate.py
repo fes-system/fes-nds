@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 import graph
+import observations
 from prepare import digest, prepare, write_json
 
 QUARTUS_NEEDS_VENDOR = "de25"
@@ -61,6 +62,9 @@ def fit_board(root, tool, scanout, hps, display, machine, ddr):
         "hardware_acceptance": False, "artifact_sha256": digest(artifact),
         "generation_sha256": digest(directory / "generation.json"), "timing": timing,
     })
+    with machine.quartus_lease():
+        observations.collect(directory, tool, scanout.HERE)
+    check()
     if not timing["package_timing_admission"]:
         raise ValueError("DS board blocked by timing or signoff findings")
 

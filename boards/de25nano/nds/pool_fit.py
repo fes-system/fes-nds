@@ -50,9 +50,13 @@ def board(driver, fes, output, package, *, compile_board=False):
     for src in reports.glob("*.summary"):
         shutil.copyfile(src, package / src.name)
     receipts = [parent / name for name in ("inputs.json", "generation.json", "build.json", "timing.json")]
-    for src in (*parent.glob("*.log"), *receipts, *reports.glob("*.rpt")):
-        if src.is_file():
-            with src.open("rb") as source, gzip.open(package / (src.name + ".gz"), "wb", 1) as target:
+    selected = [(src, src.name) for src in (*parent.glob("*.log"), *receipts, *reports.glob("*.rpt"))]
+    for query in ("setup_paths", "bridge_reset", "audio_clocks"):
+        selected.extend((src, query + "-" + src.name) for src in (parent / "observations" / query).glob("*")
+                        if src.suffix in (".tsv", ".rpt"))
+    for src, name in selected:
+        if src.is_file() and not src.is_symlink():
+            with src.open("rb") as source, gzip.open(package / (name + ".gz"), "wb", 1) as target:
                 shutil.copyfileobj(source, target)
     (package / "exit-code").write_text(f"{job.returncode}\n")
     return job.returncode

@@ -77,6 +77,14 @@ signoff finding fails the job. The result directory holds diagnostic
 reports and receipts only. A successful fit still needs a production
 build, independent validation, sealing and kit acceptance.
 
+After a completed fit the diagnostic runs three read-only STA queries on
+a copy of the project. Look for the `setup_paths-`, `bridge_reset-` and
+`audio_clocks-` reports in the returned directory. These show failing
+setup paths and arrival points, the four FIFO reset chains and their
+loads, and the I2S clocks and paths. A missing query fails the job.
+The standard timing check still runs against the original project.
+None of these observations can approve a finding for packaging.
+
 ## Running a session
 
 1. Reset both endpoints of the Bank B connection with `axi_reset` and
