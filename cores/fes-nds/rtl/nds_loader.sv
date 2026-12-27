@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Single-clock stopped-machine loader. Host controls and memory windows
 // are documented in loader.md. The host supplies a validated direct image.
+`include "generated/fes_de25_nds_loader.vh"
 module nds_loader (
-    input  logic clk, reset, axi_reset, ce, memory_ready,
+    input  logic clk, reset, axi_reset, ce, memory_ready, execution_hold,
     input  logic host_read, host_write, host_stop,
     input  logic [31:0] host_address, host_writedata,
     input  logic [3:0] host_byteenable,
@@ -34,7 +35,6 @@ module nds_loader (
     input  logic [255:0] axi_rdata,
     output logic axi_bready, axi_rready
 );
-    localparam logic [31:0] LOAD=32'h4c4f4144, RUN=32'h52554e21;
     localparam logic [2:0] IDLE=0, READ_ADDR=1, READ_DATA=2, WRITE=3, WRITE_RESP=4;
     logic [2:0] state;
     logic loading, firmware_present, guest_drained, guest_fault, save_erasing;
@@ -45,10 +45,12 @@ module nds_loader (
     wire active = state != IDLE;
     wire request = host_read || host_write || host_stop;
     wire control = !active && host_write && !host_read && &host_byteenable;
-    wire command = control && host_address == 8;
+    wire command = control && host_address == `FES_DE25_NDS_LOADER_CMD_OFFSET;
     // The host port presents exactly one request type. A running guest
     // must lose its first enable on STOP, even if the reply needs to wait.
-    wire stop = !active && host_stop;
+    // FES Execution Hold can arrive independently of the loader. Stop
+    // through the normal drain path without cancelling a staged image.
+    wire stop = !active && (host_stop || (execution_hold && running));
     wire hold = reset || axi_reset || !memory_ready;
     // Revoke new transfers and enables immediately. The registered run
     // bit resets the guest on the following edge, before STOP replies.
@@ -112,15 +114,24 @@ module nds_loader (
             default: ;
         endcase
     end
-    wire can_write = loading && |host_byteenable && !(|(host_byteenable & ~lanes)) &&
+    // A word-only host may fill the unused bytes of the last card word
+    // with ff. Partial writes must still select only in-range lanes.
+    wire [3:0] ff_lanes = {&host_writedata[31:24], &host_writedata[23:16],
+                           &host_writedata[15:8], &host_writedata[7:0]};
+    wire padded_word = &host_byteenable && &(lanes | ff_lanes);
+    wire can_write = loading && |host_byteenable &&
+                     (!(|(host_byteenable & ~lanes)) || padded_word) &&
                      (!card || card_offset == progress);
     wire start = stopped && window && (host_read != host_write) && (host_read || can_write);
-    wire configure_size = control && host_address == 12 &&
-                          host_writedata >= 512 && host_writedata <= 32'h20000000;
-    wire configure_media = control && host_address == 16 &&
+    wire configure_size = control && host_address == `FES_DE25_NDS_LOADER_CARD_BYTES_OFFSET &&
+                          host_writedata >= `FES_DE25_NDS_LOADER_CARD_MIN_BYTES &&
+                          host_writedata <= `FES_DE25_NDS_LOADER_CARD_MAX_BYTES;
+    wire configure_media = control && host_address == `FES_DE25_NDS_LOADER_MEDIA_OFFSET &&
                            host_writedata[31:4] == 0 && host_writedata[2:0] <= 5;
-    wire begin_load = stopped && command && host_writedata == LOAD && rom_bytes != 0;
-    wire launch = loaded && command && host_writedata == RUN;
+    wire begin_load = stopped && command && rom_bytes != 0 &&
+                      host_writedata == `FES_DE25_NDS_LOADER_CMD_LOAD;
+    wire launch = loaded && !execution_hold && command &&
+                  host_writedata == `FES_DE25_NDS_LOADER_CMD_RUN;
 
     // The host can withdraw a request on reset. Never let a later transfer
     // consume its reply, or release AW/W early if only one channel fired.
@@ -128,6 +139,8 @@ module nds_loader (
     logic [31:0] saved_data;
     logic [3:0] saved_be, saved_lanes;
     logic write, aw_pending, w_pending, abandoned, bad_read;
+    // Keep the original host mask for request identity during AXI stalls.
+    wire [3:0] write_lanes = saved_be & saved_lanes;
     wire same = host_address == {2'b01,saved_addr} && host_read != host_write &&
                 write == host_write && (!write || (saved_data == host_writedata &&
                 saved_be == host_byteenable));
@@ -140,7 +153,7 @@ module nds_loader (
     assign axi_awvalid = active ? !axi_reset && state == WRITE && aw_pending : g_awvalid;
     assign axi_wvalid = active ? !axi_reset && state == WRITE && w_pending : g_wvalid;
     assign axi_wdata = active ? {8{saved_data}} : g_wdata;
-    assign axi_wstrb = active ? {28'd0,saved_be} << {saved_addr[4:2],2'd0} : g_wstrb;
+    assign axi_wstrb = active ? {28'd0,write_lanes} << {saved_addr[4:2],2'd0} : g_wstrb;
     assign axi_bready = active ? !axi_reset && state == WRITE_RESP : g_bready;
     assign axi_rready = active ? !axi_reset && state == READ_DATA : g_rready;
     wire take_r = active && axi_rready && axi_rvalid;
@@ -190,11 +203,13 @@ module nds_loader (
     always_comb begin
         reg_read_ok = host_read && !host_write;
         case (host_address)
-            0: reg_value = 32'h4e445331;
-            4: reg_value = {26'd0,loading,drained,loaded,memory_fault,running,memory_ready};
-            12: reg_value = {2'd0,rom_bytes};
-            16: reg_value = {28'd0,firmware_present,save_kind};
-            20: reg_value = {2'd0,progress};
+            `FES_DE25_NDS_LOADER_ID_OFFSET: reg_value = `FES_DE25_NDS_LOADER_ID;
+            `FES_DE25_NDS_LOADER_VERSION_OFFSET: reg_value = `FES_DE25_NDS_LOADER_VERSION;
+            `FES_DE25_NDS_LOADER_STATUS_OFFSET:
+                reg_value = {26'd0,loading,drained,loaded,memory_fault,running,memory_ready};
+            `FES_DE25_NDS_LOADER_CARD_BYTES_OFFSET: reg_value = {2'd0,rom_bytes};
+            `FES_DE25_NDS_LOADER_MEDIA_OFFSET: reg_value = {28'd0,firmware_present,save_kind};
+            `FES_DE25_NDS_LOADER_PROGRESS_OFFSET: reg_value = {2'd0,progress};
             default: begin reg_read_ok = 0; reg_value = '1; end
         endcase
     end
@@ -237,17 +252,18 @@ module nds_loader (
                 (!memory_ready && (running || !guest_drained || active))) memory_fault <= 1;
         end
         if (hold || begin_load || config_write || stop || guest_fault || launch ||
-            reject || (accept && error && (active || (host_write && host_address != 8)))) begin
+            reject || (accept && error &&
+                       (active || (host_write && host_address != `FES_DE25_NDS_LOADER_CMD_OFFSET)))) begin
             loading <= begin_load;
             progress <= 0;
             covered <= 0;
             boot_bytes <= 0;
         end else if (finish && write && !failed) begin
             if (saved_addr[29]) begin
-                if ((covered | saved_be) == saved_lanes) begin
+                if ((covered | write_lanes) == saved_lanes) begin
                     progress <= saved_lanes == 15 ? progress + 30'd4 : rom_bytes;
                     covered <= 0;
-                end else covered <= covered | saved_be;
+                end else covered <= covered | write_lanes;
             end
             case (saved_addr)
                 'h3ff900: boot_bytes[3:0]   <= boot_bytes[3:0] | saved_be;

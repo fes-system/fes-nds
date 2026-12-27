@@ -80,7 +80,7 @@ module nds_video_gx (
     logic front, late;
     logic [7:0] index, order_request;
     logic sorting;
-    logic [389:0] lists [0:511];
+    (* ramstyle = "M20K, no_rw_check" *) logic [389:0] lists [0:511];
     logic [389:0] triangle;
     logic [31:0][14:0] toon_table;
     logic [14:0] center_z;

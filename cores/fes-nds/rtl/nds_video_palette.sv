@@ -9,7 +9,7 @@ module nds_video_palette (
     input  logic [1:0] half_en,
     output logic [31:0] cpu_data, pixel_data
 );
-    (* ramstyle = "M20K, no_rw_check" *) logic [31:0] palette [0:255];
+    (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] palette [0:255];
     logic pending = 0;
     logic [7:0] cpu, pixel;
     logic [31:0] data, q, held;

@@ -71,16 +71,13 @@ struct Machine {
             flash = read_file(system+"/firmware.bin", 0x40000);
             image.profile(flash);
         }
-        constexpr unsigned capacities[] = {65536, 512, 8192, 262144, 524288, 1048576};
         if (!backup.empty() && std::filesystem::exists(backup)) {
             save = read_file(backup, 1048576);
             check(!capacity || save.size() == capacity, "backup size mismatch");
             capacity = save.size();
         }
         if (!capacity) capacity = 65536;
-        auto kind = std::find(std::begin(capacities), std::end(capacities), capacity);
-        check(kind != std::end(capacities), "unsupported backup size");
-        dut.save_kind = kind - std::begin(capacities);
+        dut.save_kind = nds::save_kind(capacity);
         if (save.empty()) save.resize(capacity, 0xff);
         dut.entry = Image::start;
         dut.mic_sample = 0;

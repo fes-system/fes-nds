@@ -1,5 +1,15 @@
 # Stopped-machine loader
 
+[LaunchImage](https://github.com/fes-system/fes/blob/255ec1fac4b275a27eae399b6b1db1dfb7700f1a/sources/libmister-runtime/src/native/de25_nds_stream.hpp) shares the [boot layout](https://github.com/fes-system/fes/blob/255ec1fac4b275a27eae399b6b1db1dfb7700f1a/sources/libmister-runtime/src/native/de25_nds_image.hpp) with
+the simulator. The caller supplies an immutable card file, save capacity
+and optional system files. It reads the card in blocks up to 16 KiB and
+writes every mapped range, including unused RAM and erased backup bytes.
+It then reads the same ranges back, checks the loader cursor and confirms
+that the image is complete. A failed stage must not be followed by RUN.
+The caller owns the deadline, window grant, start, stop and persistent
+save file. The [native driver test](../../boards/de25nano/nds/README.md#native-driver-simulation)
+exercises this path using software models for both external memories.
+
 [nds_loader](rtl/nds_loader.sv) wraps [nds_system](rtl/nds_system.sv). A
 single 32-bit host port stages and verifies an image in FPGA-side LPDDR4
 Bank B while both CPUs are held in reset. After launch the guest owns AXI.
@@ -7,8 +17,11 @@ Stop the machine to read back RAM or save data. Stopping resets both CPUs,
 so a later launch starts a new session.
 
 The host follows the single-word Avalon convention of the
-[FES DE25 Dreamcast loader](https://github.com/fes-system/fes/blob/fdd48f11688e8d00552dddbad100da95b1be1384/sources/misteross/boards/de25nano/dreamcast/fes_dreamcast_loader.sv).
-The register and memory layout below belongs to this family.
+[FES DE25 Dreamcast loader](https://github.com/fes-system/fes/blob/255ec1fac4b275a27eae399b6b1db1dfb7700f1a/sources/misteross/boards/de25nano/dreamcast/fes_dreamcast_loader.sv).
+The DS host port uses the generated FES fabric contract
+`fes.fabric.de25-nds-loader` 1.0 at peripheral offset `0x10800`. Confirm
+both the ID and version before any writes. Reading the version has no
+command side effects. These registers grant no GP capability.
 
 ## Host contract
 
@@ -24,12 +37,14 @@ A successful store has received its AXI write response at that edge.
 The following cycle carries `host_error` and, for reads,
 `host_readdatavalid` with `host_readdata`. Failed reads return all ones.
 Use full-word control writes. Memory writes accept any nonempty subset of
-in-range lanes.
+in-range lanes. The last card word also accepts a full write with `ff`
+padding as described below.
 
 | Address | Access | Meaning |
 | --- | --- | --- |
 | `00` | R | ID `4e445331` (NDS1) |
 | `04` | R | Bits 0 to 5 are memory ready, running, memory fault, loaded, drained and staging |
+| `08` | R | Version `00010000` (major 1 in bits 31 to 16, minor 0 in bits 15 to 0) |
 | `08` | W | `4c4f4144` (LOAD), `52554e21` (RUN!), `53544f50` (STOP) |
 | `0c` | R/W | Card size in bytes, 512 to 536870912 inclusive |
 | `10` | R/W | Bits 2 to 0 select the [save chip](rtl/nds_card_backup.sv), bit 3 selects supplied firmware. Write zero to the remaining bits. |
@@ -54,13 +69,17 @@ These are the only host windows. Unmapped and unaligned accesses fail.
    media, then write LOAD. Each configuration write cancels prior staging.
 2. Validate the file as in [Image](sim/image.h). The host supplies the
    initialized RAM image including both executable ranges, the header,
-   startup records and the original [bootstrap](diagnostic/bootstrap.S)
+   startup records and the original [bootstrap](https://github.com/fes-system/fes/blob/255ec1fac4b275a27eae399b6b1db1dfb7700f1a/sources/libmister-runtime/src/native/de25_nds_bootstrap.S)
    at RAM offsets `3ff900` and `3ffa00`. Initialize unused RAM, BIOS,
    firmware and save bytes as required. LOAD does not erase memory.
 3. Upload the card in ascending aligned word order starting at `60000000`.
    Multiple byte masks may complete one word. The cursor advances only
-   after every required lane has succeeded. Use just the valid lanes of a
-   partial final word. Its remaining bytes read as `ff`. RAM and other
+   after every required lane has succeeded. For a partial final word,
+   select only the valid lanes or write all four lanes with each unused
+   high byte set to `ff`. For example, if the final word holds just the
+   bytes `12 34`, write `ffff3412`. Only the two low bytes reach memory.
+   Padding reads as `ff` and does not count toward progress. Other writes
+   crossing the end of the card invalidate the upload. RAM and other
    regions can be staged in any order.
 4. Verify the staged data by readback and check loaded before writing RUN!.
    The loader checks completion of the card and all four bytes of each
@@ -108,8 +127,9 @@ successful host save and stage it again with the next LOAD.
 
 Run `make build/loader/Vnds_loader build/probe.nds` then
 `build/loader/Vnds_loader build/probe.nds` in `cores/fes-nds`.
-The [test](sim/loader.cpp) checks staging bounds, partial masks, early
-launch rejection, canceled reads, split writes, response errors and
+The [test](sim/loader.cpp) checks staging bounds, partial masks, padding
+and AXI strobes for each final word length, early launch rejection,
+canceled reads, split writes, response errors and
 reset during the first guest instruction fetch. It interrupts later
 instruction reads with calibration loss, a joint AXI reset and a response
 error, checking both CPU addresses through reset. It exercises completed and

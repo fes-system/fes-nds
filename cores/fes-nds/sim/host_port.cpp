@@ -134,13 +134,13 @@ struct Test {
         reset();
         constexpr uint32_t base=0x40000000;
         for (unsigned i=0; i<=0x14; i+=4)
-            forward({i,Read},i,base,i,i==8);
+            forward({i,Read},i,base,i);
         forward({8,Write,0x53544f50},8,base,40);
         for (unsigned lanes=1; lanes<15; ++lanes)
             forward({8,Write,0x53544f50,lanes},8,base,1,true);
         for (unsigned bit=0; bit<32; ++bit)
             forward({8,Write,0x53544f50u^(1u<<bit)},8,base,1,true);
-        forward({8,Read,0x53544f50},8,base,1,true);
+        forward({8,Read,0x53544f50},8,base,1);
         forward({0x1c,Write,0x53544f50},base,base+4,2);
         local({0x18,Write,base});
         local({8,Both,0x53544f50},true);

@@ -6,16 +6,85 @@ import io
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 from contextlib import redirect_stderr
 import unittest
 from unittest.mock import patch
 
-from pool_fit import fit
+import observations
+from pool_fit import board, fit
 from resources import check_slacks, stage_source, virtual_pins
 
 
 class Characterization(unittest.TestCase):
+    def test_fitted_queries_are_isolated(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "OWNER").write_text(
+                "owner: fes-nds / test_resources.py\npurpose: timing queries\nwhen: after test\n")
+            project = root / "project"
+            project.mkdir()
+            (project / "database").write_text("fitted")
+            calls = []
+
+            def run(args, *, cwd, **options):
+                self.assertEqual(cwd, root / "observations/project")
+                self.assertEqual(args[0], root / "quartus_sta")
+                self.assertEqual(args[3], cwd)
+                calls.append(args[2].stem)
+                (cwd / "database").write_text("used")
+                self.assertEqual(args[4], root / "observations" / calls[-1])
+                self.assertEqual(args[5:], [observations.AUDIO_MASTER] if calls[-1] == "audio_clocks" else [])
+                return subprocess.CompletedProcess(args, int(calls[-1] == "bridge_reset"))
+
+            with patch("observations.subprocess.run", side_effect=run):
+                with self.assertRaisesRegex(ValueError, "bridge_reset"):
+                    observations.collect(root, root / "quartus_sh", root / "scanout")
+            self.assertEqual(calls, ["setup_paths", "bridge_reset", "audio_clocks"])
+            self.assertEqual((project / "database").read_text(), "fitted")
+
+    def test_board_report_scope(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "OWNER").write_text(
+                "owner: fes-nds / test_resources.py\npurpose: board reports\nwhen: after test\n")
+            output = path / "build"
+            parent = output / "board/combined/hps"
+            reports = parent / "project/output_files"
+            reports.mkdir(parents=True)
+            (reports / "golden_top.sta.summary").write_text("fixture slack")
+            (reports / "golden_top.tq.drc.signoff.rpt").write_text("fixture findings")
+            (reports / "golden_top.sof").write_text("never export")
+            (parent / "timing.json").write_text('{"package_timing_admission": false}')
+            (parent / "compile.log").write_text("failed")
+            (parent / "private.zip").write_text("never export")
+            for query in ("bridge_reset", "audio_clocks"):
+                folder = parent / "observations" / query
+                folder.mkdir(parents=True)
+                (folder / "paths.tsv").write_text(query)
+                (folder / "private.sof").write_text("artifact")
+            driver = path / "driver.py"
+            driver.write_text("import sys\nsys.exit(7 if '--compile' in sys.argv else 0)\n")
+            with patch.dict("os.environ", {"FES_DE25_VENDOR_ARCHIVE": str(path / "locked.zip")}):
+                self.assertEqual(board(driver, path, output, path), 0)
+                self.assertEqual(board(driver, path, output, path, compile_board=True), 7)
+            self.assertFalse(list(path.glob("*private*")))
+            for query in ("bridge_reset", "audio_clocks"):
+                with gzip.open(path / (query + "-paths.tsv.gz"), "rt") as log:
+                    self.assertEqual(log.read(), query)
+            self.assertEqual((path / "exit-code").read_text(), "7\n")
+            self.assertEqual((path / "golden_top.sta.summary").read_text(), "fixture slack")
+            with gzip.open(path / "golden_top.tq.drc.signoff.rpt.gz", "rt") as log:
+                self.assertEqual(log.read(), "fixture findings")
+            with gzip.open(path / "timing.json.gz", "rt") as log:
+                self.assertFalse(json.load(log)["package_timing_admission"])
+            self.assertEqual({p.name for p in path.glob("*.gz")},
+                             {"compile.log.gz", "golden_top.tq.drc.signoff.rpt.gz", "timing.json.gz",
+                              "bridge_reset-paths.tsv.gz", "audio_clocks-paths.tsv.gz"})
+            self.assertFalse((path / "private.zip").exists())
+            self.assertFalse((path / "golden_top.sof").exists())
+
     def test_pool_manifest(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)
@@ -54,23 +123,25 @@ class Characterization(unittest.TestCase):
             self.assertEqual((path / "trial.sta.summary").read_text(), "failure")
             self.assertEqual(gzip.decompress((path / "trial.fit.rpt.gz").read_bytes()), b"report")
 
-    def test_window_header(self):
+    def test_register_headers(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)
             (path / "OWNER").write_text(
                 "owner: fes-nds / test_resources.py\npurpose: header staging\nwhen: after test\n")
-            source = path / "shared-rtl/generated/fes_de25_hps_window.vh"
-            source.parent.mkdir(parents=True)
-            source.write_bytes(b"// window constants\n")
-            qsf, manifest = io.StringIO(), io.StringIO()
-            stage_source(source, path, qsf, manifest)
-            relative = "generated/fes_de25_hps_window.vh"
-            self.assertEqual((path / relative).read_bytes(), source.read_bytes())
-            self.assertEqual(qsf.getvalue(), "")
-            digest = hashlib.sha256(source.read_bytes()).hexdigest()
-            self.assertEqual(manifest.getvalue(), f"{digest} {relative}\n")
-            with self.assertRaises(ValueError):
+            folder = path / "shared-rtl/generated"
+            folder.mkdir(parents=True)
+            for name in ("fes_de25_hps_window.vh", "fes_de25_nds_loader.vh"):
+                source = folder / name
+                source.write_text(f"// {name} constants\n")
+                qsf, manifest = io.StringIO(), io.StringIO()
                 stage_source(source, path, qsf, manifest)
+                relative = "generated/" + name
+                self.assertEqual((path / relative).read_bytes(), source.read_bytes())
+                self.assertEqual(qsf.getvalue(), "")
+                digest = hashlib.sha256(source.read_bytes()).hexdigest()
+                self.assertEqual(manifest.getvalue(), f"{digest} {relative}\n")
+                with self.assertRaises(ValueError):
+                    stage_source(source, path, qsf, manifest)
             with self.assertRaises(ValueError):
                 stage_source(source.with_name("unexpected.vh"), path, qsf, manifest)
 

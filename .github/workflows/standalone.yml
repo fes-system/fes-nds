@@ -17,20 +17,22 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates git make g++ verilator \
-            python3 libsdl2-dev binutils-arm-none-eabi yosys
+            python3 libsdl2-dev binutils-arm-none-eabi yosys tcl
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Get the shared FES processor and display capture
+      - name: Get the shared processor, display capture and DS host code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: fes-system/fes
-          ref: fdd48f11688e8d00552dddbad100da95b1be1384
+          ref: 255ec1fac4b275a27eae399b6b1db1dfb7700f1a
           path: fes
           sparse-checkout: |
             sources/misteross/cores/fes-common/rtl/arm
-            sources/misteross/boards/de25nano/shared-rtl
-            sources/misteross/boards/de25nano/pc386
+            sources/misteross/cores/fes-common/generated
+            sources/misteross/boards/de25nano
+            sources/libmister-runtime/src/native/generated
+            sources/libmister-runtime/tools
           persist-credentials: false
       - name: Exercise standalone blocks, boot both processors and check generic synthesis
-        run: make -C cores/fes-nds FES_ROOT="$GITHUB_WORKSPACE/fes" test diagnostic synth
+        run: make -C cores/fes-nds FES_ROOT="$GITHUB_WORKSPACE/fes" test diagnostic synth board-guest

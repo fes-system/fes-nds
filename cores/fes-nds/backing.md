@@ -3,7 +3,7 @@
 [nds_backing](rtl/nds_backing.sv) connects the machine's RAM, card, save and
 firmware ports to one AXI4 manager. [nds_system](rtl/nds_system.sv) wires
 the clock enables and resets. The target is the
-[DE25 FPGA-side LPDDR4 Bank B user port](https://github.com/fes-system/fes/blob/fdd48f11688e8d00552dddbad100da95b1be1384/sources/misteross/boards/de25nano/mister_shell/fes_mister_lpddr_board.v#L65).
+[DE25 FPGA-side LPDDR4 Bank B user port](https://github.com/fes-system/fes/blob/255ec1fac4b275a27eae399b6b1db1dfb7700f1a/sources/misteross/boards/de25nano/mister_shell/fes_mister_lpddr_board.v#L65).
 The shell supplies the controller, calibration, loader and clock.
 
 ## Byte addresses
@@ -38,6 +38,12 @@ response and the high row on the next clock, while the reply is pending.
 Reset invalidates both rows even between those clocks. A successful write
 response updates only the selected bytes of the addressed row on a hit.
 Write misses leave the cache untouched.
+
+For RAM the bridge reconstructs the low line address from the registered
+set and tag. It compares the result directly with the RAM address in
+parallel with choosing between RAM, card and save requests. A hit can
+acknowledge a transfer only if RAM wins the slot, the selected row is
+valid and the required half is available.
 
 The bridge samples a candidate row on the intervening master clock and
 checks the set, tag and half again at acceptance. A hot read retains that

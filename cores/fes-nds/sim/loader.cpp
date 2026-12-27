@@ -23,6 +23,7 @@ struct Test {
     unsigned writes=0, reads=0, guest_cycles=0, card_reads=0;
 
     Test() {
+        d.execution_hold=0;
         d.host_read=d.host_write=d.host_stop=d.memory_ready=0;
         d.keys=d.pen_down=d.lid_closed=d.mic_sample=0;
         d.touch_x=d.touch_y=256;
@@ -119,6 +120,7 @@ struct Test {
 
     void edges() {
         check(read(0)==0x4e445331 && !(read(4)&1),"ID or calibration");
+        check(read(8)==0x00010000,"loader version before calibration");
         write(8,load,15,true);
         d.memory_ready=1;
         write(8,run,15,true);
@@ -144,6 +146,7 @@ struct Test {
         write(8,load);
         write(card,0x12345678,5);
         check(read(20)==0,"partial word advanced card");
+        check(read(8)==0x00010000,"loader version during LOAD");
         write(card,0xdeadbeef,10);
         check(read(20)==4 && read(card)==0xde34be78,"card lane tracking");
         for (unsigned i=4; i<512; i+=4) write(card+i,i);
@@ -195,6 +198,63 @@ struct Test {
         finish(true);
         check(d.memory_fault && d.drained,"malformed R failed to drain");
         check(guest_cycles==0,"guest ran during staging");
+    }
+
+    void tails() {
+        constexpr unsigned at=0x21c; // final word of a 32-byte AXI beat
+        constexpr uint32_t data=0x78563412;
+        auto prefix=[&] {
+            write(8,load);
+            for (unsigned i=0; i<at; i+=4) write(card+i,i);
+        };
+        for (unsigned n=1; n<=3; ++n) {
+            const unsigned lanes=(1u<<n)-1;
+            const uint32_t padding=0xffffffffu<<(8*n), padded=data|padding;
+            write(12,at+n);
+            prefix();
+            for (unsigned a : {0x3ff900,0x3ffa00,0x3ffe24,0x3ffe34}) write(mem+a,0);
+            request(card+at,true,padded);
+            check(!step() && !step(W) && w && !step(AW) && aw && !step(0) && !d.loaded,
+                  "padded word completed before B");
+            finish();
+            check(strobes==(lanes<<28) && d.loaded && read(20)==at+n &&
+                  read(card+at)==padded,"padded card tail");
+            write(card+at+4,0xffffffff,15,true);
+            check(!(read(4)&32) && read(20)==0,"accepted extra padded word");
+            // Widen the read window to see the untouched zero bytes.
+            write(12,at+4);
+            check(read(card+at)==(data&~padding),"padding reached backing storage");
+            write(12,at+n);
+
+            for (unsigned mask=1; mask<=lanes; ++mask) {
+                prefix();
+                write(card+at,data,mask);
+                check(strobes==(mask<<28) && read(20)==(mask==lanes ? at+n : at),
+                      "partial tail advanced incorrectly");
+                if (mask!=lanes) write(card+at,data,lanes^mask);
+                check(read(20)==at+n && read(card+at)==padded,"split card tail");
+            }
+            auto invalid=[&](uint32_t value, unsigned mask) {
+                prefix();
+                unsigned before=writes;
+                write(card+at,value,mask,true);
+                check(writes==before && read(20)==0 && !(read(4)&32),
+                      "bad tail reached AXI or retained staging");
+            };
+            for (unsigned bit=8*n; bit<32; ++bit) invalid(padded^(1u<<bit),15);
+            for (unsigned mask=0; mask<15; ++mask)
+                if (!mask || (mask&~lanes)) invalid(padded,mask);
+
+            // A changed host mask is still a withdrawal even when it
+            // would produce the same AXI strobes as the original word.
+            prefix();
+            request(card+at,true,padded);
+            check(!step() && !step(AW) && aw,"missing padded AW");
+            d.host_byteenable=lanes;
+            check(!step(W) && !step(B) && d.drained,"changed tail mask acknowledged");
+            finish(true);
+            check(!(read(4)&32) && read(20)==0,"changed tail mask retained staging");
+        }
     }
 
     void upload(const Image& image) {
@@ -351,7 +411,7 @@ struct Test {
         check(d.drained && !d.running && !d.memory_fault,"final stop");
         uint32_t arm9=read(mem+0x10000), arm7=read(mem+0x10004);
         check(arm9==0x39534150 && arm7==0x37534150,"guest signatures");
-        std::cout << "PASS host upload, bounds, split/reset drain, explicit launch, Probe ARM9=0x"
+        std::cout << "PASS host upload, padded card tails, bounds, split/reset drain, explicit launch, Probe ARM9=0x"
                   << std::hex << arm9 << " ARM7=0x" << arm7 << std::dec
                   << ", AXI reads=" << reads << " writes=" << writes << "\n";
     }
@@ -361,6 +421,7 @@ int main(int argc, char** argv) try {
     check(argc==2,"usage: Vnds_loader probe.nds");
     auto test=std::make_unique<Test>();
     test->edges();
+    test->tails();
     test->flash_stop(true,true);
     test->flash_stop(true);
     test->flash_stop(false);

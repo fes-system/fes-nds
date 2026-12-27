@@ -1,14 +1,22 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Supplement the standard STA summary after a failed internal trial.
+# Supplement the standard STA summary for the internal or board trial.
 # A single RAM word can occupy all ten entries in the default path report.
 load_package sta
-project_open nds_session
+if {![info exists quartus(args)] || [llength $quartus(args)] == 0} {
+    set top nds_session
+    set output output_files
+} else {
+    cd [lindex $quartus(args) 0]
+    set top golden_top
+    set output [lindex $quartus(args) 1]
+}
+project_open $top
 create_timing_netlist
 read_sdc
 update_timing_netlist
-set report [open output_files/nds_session.setup_paths.rpt w]
+set report [open [file join $output "$top.setup_paths.rpt"] w]
 puts $report "corner\tslack_ns\tfrom\tto"
-set points [open output_files/nds_session.setup_points.rpt w]
+set points [open [file join $output "$top.setup_points.rpt"] w]
 puts $points "path_row\ttype\tlocation\tnode"
 set row 0
 foreach_in_collection corner [get_available_operating_conditions -all] {

@@ -1,10 +1,89 @@
 # DS user logic for DE25
 
 [nds_session](nds_session.sv) connects the original DS machine to the
-FPGA-side LPDDR4 AXI port and the shared FES capture path. The current
-boundary is a simulation top with two modeled memories. It needs a board
-shell, clock and reset routing, calibrated physical memory, host software
-and a package producer before use on a kit.
+FPGA-side LPDDR4 AXI port and the shared FES capture path. The session
+tests use two modeled memories. The [board diagnostic](#board-diagnostic)
+places the session in the FES HPS-first design for Platform Designer.
+Physical calibration, timing, host launch and a sealed package remain open.
+
+## Board diagnostic
+
+[prepare.py](prepare.py) starts from FES managed scanout with the shared
+Linux DMA and capture window. The [component](fes_de25_nds.sv) runs the DS
+and both ends of the window bridge at 100 MHz. The scanner uses 74.25 MHz
+and the I²S clock comes from an audio PLL fed directly by CLOCK1_50. The
+Bank B controller keeps its own calibration and reset sequence. A fabric
+reset withdraws the capture grant without resetting the DRAM PHY.
+
+| Lightweight offset | Span in bytes | Consumer |
+| --- | ---: | --- |
+| 0x10200 | 256 | FES scanout guard |
+| 0x10300 | 32 | FES computer mailbox transport |
+| 0x10400 | 64 | FES HPS window control |
+| 0x10800 | 64 | DS loader and input (`fes.fabric.de25-nds-loader` 1.0) |
+
+The standard FES computer mailbox owns execution hold, keyboard,
+two controller snapshots and session display. The loader owns image
+upload, guest launch, local inputs and stopped readback. The standalone
+test uses a simulated HPS bridge. The DS-specific interface still needs
+runtime registration, media handling and persistent storage.
+
+The host must initialize the guest storage before RUN, grant capture
+memory, read complete FV56 frames and prepare scanout buffers. The
+existing CPU HDMI viewport is 960×720. Preserving both panel aspect
+ratios requires a DS presentation layout in the host.
+
+From the family root, exercise project staging against the locked
+Terasic archive without running Quartus. Use a new output directory
+and a clean full FES checkout. This also runs negative tests against
+the vendor top, pin assignments and constraints.
+
+```sh
+python3 -B boards/de25nano/nds/prepare.py --scratch --fes "$FES_ROOT" \
+  --vendor-archive "$FES_DE25_VENDOR_ARCHIVE" --output "$OUTPUT"
+```
+
+For pushed commits, run the following in `$FES_ROOT/sources/misteross`.
+Use a fresh `RESULTS` directory. Only pool hosts with the pinned archive
+are eligible. The worker verifies both checkouts and uses Quartus Pro 26.3.
+
+```sh
+set -e
+fes=$(git rev-parse HEAD)
+nds=$(git -C "$NDS_ROOT" rev-parse HEAD)
+worker=$(git -C "$NDS_ROOT" show "$nds:boards/de25nano/nds/pool_fit.py")
+python3 scripts/quartus_jobs.py remote --edition pro --host auto --commit "$fes" \
+  --needs-vendor de25 --label nds-board-graph --cap-minutes 90 --fetch "$RESULTS" -- \
+  python3 -B -c "$worker" "$fes" "$nds" board
+```
+
+[generate.py](generate.py) checks the selected sources, Bank B parameters,
+generated reset constraints, HDMI inputs, Linux DMA and the
+[elaborated graph](graph.py). Keep the returned logs and receipts local.
+The default generation stage stops before placement. Once the graph
+checks pass, the same worker can compile the full diagnostic. Reuse
+the variables above with a new results directory.
+
+```sh
+python3 scripts/quartus_jobs.py remote --edition pro --host auto --commit "$fes" \
+  --needs-vendor de25 --label nds-board-fit --cap-minutes 300 --fetch "$FIT_RESULTS" -- \
+  python3 -B -c "$worker" "$fes" "$nds" board-fit
+```
+
+The fit rechecks the generated project before and after compilation.
+It uses the FES DE25 machine timing and signoff report reader without
+carrying over any physical input reviews. A timing miss or an unreviewed
+signoff finding fails the job. The result directory holds diagnostic
+reports and receipts only. A successful fit still needs a production
+build, independent validation, sealing and kit acceptance.
+
+After a completed fit the diagnostic runs three read-only STA queries on
+a copy of the project. Look for the `setup_paths-`, `bridge_reset-` and
+`audio_clocks-` reports in the returned directory. These show failing
+setup paths and arrival points, the four FIFO reset chains and their
+loads, and the I2S clocks and paths. A missing query fails the job.
+The standard timing check still runs against the original project.
+None of these observations can approve a finding for packaging.
 
 ## Running a session
 
@@ -17,13 +96,14 @@ and a package producer before use on a kit.
    validates and stages RAM, card, boot records and any private files
    before issuing RUN. The memory layout is in [backing.md](../../../cores/fes-nds/backing.md).
 3. Use the [window registers](#capture-memory) to publish the FES HPS memory
-   grant while the guest is stopped. Wait for the synchronized grant before
-   issuing RUN. The guest waits for capture reset release. The clock accumulator
+   grant while the guest is stopped. Wait for the synchronized grant and
+   release the mailbox execution hold before issuing RUN. The guest waits for capture reset release. The clock accumulator
    schedules 67,027,964 master enables per 100 million user clocks.
    The external `pause` input and the host pause bit each freeze guest time
    while the two memory ports keep draining.
    A firmware buffer miss can delay guest execution.
-4. STOP resets the processors. Wait for both `drained` and `window_idle`
+4. STOP resets the processors. A mailbox hold during execution also
+   stops the machine. Releasing it alone cannot resume a stopped guest. Wait for both `drained` and `window_idle`
    before releasing the grant, changing its base or starting another
    session. Read the save region while stopped. The host owns persistence.
    Keep the grant stable up to and including the last write response.
@@ -65,7 +145,7 @@ relative to the slave. No physical HPS address has been allocated.
 
 | Offset | Access | Data |
 | --- | --- | --- |
-| `00–14` | Loader | ID, status, command, card length, media type and upload progress, at the same offsets as the loader |
+| `00–14` | Loader | ID, status, version (read) or command (write), card length, media type and upload progress, at the same offsets as the loader |
 | `18` | RW | Aligned loader memory cursor, initially `40000000` |
 | `1c` | RW | One loader memory word at the cursor |
 | `20` | RW | Active-high keys in bits 0–11, lid closed in bit 12, pause in bit 13 |
@@ -86,7 +166,9 @@ The low word reads the staging register, not the live serial RTC.
 
 Set the cursor to a loader memory address in `40000000–7ffffffc`. Each
 successful data transfer advances it by four bytes, including masked
-stores. To complete one word in multiple stores, set its address again.
+stores. A host that issues only 32-bit writes fills unused bytes in
+the last card word with `ff`. The loader discards those bytes. To complete
+one word in multiple stores, set its address again.
 After the final address the cursor reads `80000000` and further data
 accesses fail until it is set again. The loader still enforces the valid
 memory ranges, card upload order and stopped-state restrictions.
@@ -116,6 +198,33 @@ Pause supplies silence. Both streams use the shared HPS window guard,
 including response accounting during shutdown. The host and shell still
 need to implement the window grant and recovery protocol.
 
+## Board guest simulation
+
+Run `make -C cores/fes-nds FES_ROOT="$FES_ROOT" board-guest` from the family
+root to boot Beacon through the GP transport and loader. The harness
+models both memories and a host blit. It compares the paired raw capture
+with guest output, checks active scanout pixels and decodes I²S samples
+on the audio pins. The separate `emif` test exercises calibration and
+error handling with a simulated memory controller.
+
+## Native driver simulation
+
+Use a full FES checkout for this optional test, including libmister-runtime.
+From the family root, set `OUTPUT` to a new directory and run
+
+```sh
+python3 -B boards/de25nano/nds/test_native.py "$FES_ROOT" cores/fes-nds "$OUTPUT"
+```
+
+The test drives the RTL through the FES GP, display and DE25 MMIO drivers.
+The [original dual-CPU guest](sim/keys.S) reports inputs through shared
+memory. The session starts with stale backing data and uses the
+[streaming loader](https://github.com/fes-system/fes/blob/255ec1fac4b275a27eae399b6b1db1dfb7700f1a/sources/libmister-runtime/src/native/de25_nds_stream.hpp) to initialize and
+read back both images, including an unaligned card tail. A second boot
+supplies a saved cartridge image. The test checks rejected identities,
+pause, stop, release, regrant and loss of the transport reset epoch.
+It uses synthetic storage, a test descriptor and software memory models.
+
 ## Validation
 
 From `cores/fes-nds`, `make test diagnostic synth` includes the following
@@ -130,8 +239,12 @@ checks with a FES checkout selected as described in the [root README](../../../R
 - [Session](../../../cores/fes-nds/sim/session.cpp) stages five original test
   images through the host interface. The memory models insert waits,
   independent address and data acceptance and delayed responses. Probe
-  must return both pass words. Save must publish two green panels, write
-  exactly two EEPROM pages and return those bytes after STOP. Cube must
+  must return both pass words. Before the final Save launch, the bench
+  fills Bank B with stale bytes. It writes and reads back the complete RAM,
+  BIOS, firmware, EEPROM and card regions through the host registers. The
+  card ends with three bytes. The byte beyond it and the RAM hole must
+  remain unchanged. Save must publish two green panels, program exactly
+  two EEPROM pages and return the entire EEPROM through the host after STOP. Cube must
   rotate across three frames. Its third FV56 slot is compared pixel by
   pixel against the direct simulator's third raw capture after RGB565
   conversion and panel rearrangement. Panels must show A and pen followed
@@ -254,3 +367,26 @@ of each raster row in MLABs and request MLABs for the four sprite
 attribute arrays. The lower 40 bits of each raster row still use M20Ks.
 Retest placement and timing with the complete board before budgeting
 the remaining space for scanout and the host bridges.
+
+The full board also needs the Bank B, scanout and host bridge memories.
+On the first board trial Quartus implemented the Wi-Fi banks and GX
+command queue in registers. After placing those in M20Ks and MLABs
+respectively, the automatic allocator moved the cache, matrix stack and
+polygon groups into registers instead. Keep these assignments explicit.
+
+| Storage | Depth × width | Instances | Requested memory |
+| --- | ---: | ---: | --- |
+| Backing cache | 512 × 145 | 1 | M20K |
+| GX triangle lists | 512 × 390 | 1 | M20K |
+| Wi-Fi RAM | 2048 × 16 | 2 | M20K |
+| GX command queue | 256 × 40 | 1 | MLAB |
+| Modelview stack | 512 × 64 | 1 | MLAB |
+| Polygon groups | 512 × 35 | 1 | MLAB |
+| Palette | 256 × 32 | 2 | MLAB |
+
+The cache has no lookups during a response or the second write of a
+refill. The stack alternates reads and writes. List writers use the bank
+opposite the reader. A palette collision selects the saved old word,
+and the queue forwards an incoming command on a collision.
+`make synth` checks the requested memory types, dimensions and synchronous
+ports. Check actual mapping in the full board reports on every build.

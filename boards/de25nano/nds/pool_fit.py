@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Run the pushed DS internal timing experiment inside a FES Quartus pool job."""
+"""Run the pushed DS timing or board generation experiment inside a FES Quartus pool job."""
 import gzip
 import os
 from pathlib import Path
@@ -38,7 +38,33 @@ def fit(driver, fes, output, package):
     return status
 
 
-def main(fes_sha, nds_sha):
+def board(driver, fes, output, package, *, compile_board=False):
+    """Preserve diagnostics from a generation failure without copying the vendor tree."""
+    archive = Path(os.environ["FES_DE25_VENDOR_ARCHIVE"])
+    command = [sys.executable, "-B", driver, "--fes", fes, "--vendor-archive", archive, "--output", output]
+    if compile_board:
+        command.append("--compile")
+    job = subprocess.run(command)
+    parent = output / "board/combined/hps"
+    reports = parent / "project/output_files"
+    for src in reports.glob("*.summary"):
+        shutil.copyfile(src, package / src.name)
+    receipts = [parent / name for name in ("inputs.json", "generation.json", "build.json", "timing.json")]
+    selected = [(src, src.name) for src in (*parent.glob("*.log"), *receipts, *reports.glob("*.rpt"))]
+    for query in ("setup_paths", "bridge_reset", "audio_clocks"):
+        selected.extend((src, query + "-" + src.name) for src in (parent / "observations" / query).glob("*")
+                        if src.suffix in (".tsv", ".rpt"))
+    for src, name in selected:
+        if src.is_file() and not src.is_symlink():
+            with src.open("rb") as source, gzip.open(package / (name + ".gz"), "wb", 1) as target:
+                shutil.copyfileobj(source, target)
+    (package / "exit-code").write_text(f"{job.returncode}\n")
+    return job.returncode
+
+
+def main(fes_sha, nds_sha, mode="internal"):
+    if mode not in ("internal", "board", "board-fit"):
+        raise ValueError("expected internal, board or board-fit")
     if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (fes_sha, nds_sha)):
         raise ValueError("use full FES and DS commit IDs")
     run = Path(os.environ["FES_QUARTUS_RUN_DIR"]).resolve()
@@ -49,7 +75,7 @@ def main(fes_sha, nds_sha):
         if folder != run:
             folder.mkdir()
         with (folder / "OWNER").open("x") as owner:
-            owner.write("owner: fes-nds / DE25 pool\npurpose: internal timing trial\n"
+            owner.write("owner: fes-nds / DE25 pool\npurpose: DS diagnostic\n"
                         "when: after collecting the characterization reports\n")
     verify(fes, fes_sha)
     subprocess.run(["git", "init", "-q"], cwd=nds, check=True)
@@ -59,6 +85,10 @@ def main(fes_sha, nds_sha):
     subprocess.run(["git", "checkout", "-q", "--detach", "FETCH_HEAD"], cwd=nds, check=True)
     verify(nds, nds_sha)
     (package / "revisions").write_text(f"fes {fes_sha}\nfes-nds {nds_sha}\n")
+
+    if mode != "internal":
+        return board(nds / "boards/de25nano/nds/generate.py", fes, run / "generation", package,
+                     compile_board=mode == "board-fit")
 
     # The pool supplies FES_TOOLCHAIN_CACHE_ROOT even on hosts without Yosys on PATH.
     if not shutil.which("yosys"):

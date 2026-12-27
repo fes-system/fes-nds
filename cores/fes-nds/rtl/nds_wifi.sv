@@ -28,7 +28,8 @@ module nds_wifi (
     // Both ARM7 and its DMA controller change their requests only on
     // bus enables. Use the intervening edge for a synchronous read,
     // including the first read following a write to the same address.
-    logic [15:0] ram_lo [0:2047], ram_hi [0:2047];
+    (* ramstyle = "M20K, no_rw_check" *) logic [15:0] ram_lo [0:2047];
+    (* ramstyle = "M20K, no_rw_check" *) logic [15:0] ram_hi [0:2047];
     logic [15:0] lo_q, hi_q;
     wire lo = &wstrb[1:0], hi = &wstrb[3:2];
     always_ff @(posedge clk) begin
