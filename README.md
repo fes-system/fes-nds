@@ -115,9 +115,31 @@ build/machine/Vnds_machine build/cube.nds --frames 3 --capture build/sample.ppm
 ```
 
 - `test` lints the complete machine and checks the loader, peripherals, memory arbitration, audio, video, backup devices and offline Wi-Fi registers.
-- `diagnostic` builds fourteen images and checks guest results on both CPUs. It writes the three raw 256 × 384 PPM captures under `build/`.
+- `diagnostic` builds fifteen images, inspects all the headers and runs fourteen tests on the guest processors. It writes the three raw 256 × 384 PPM captures under `build/`.
 - `synth` runs generic Yosys hierarchy, memory and structural checks. This check gives no board fit or timing evidence.
 - `board-guest` boots Beacon through the board transport, loader and display path.
+
+### Optional BIOS checks
+
+[Services](cores/fes-nds/diagnostic/services9.S) exercises the installed
+[BIOS interrupt handlers](https://mgba-emu.github.io/gbatek/#ds-interrupts)
+on both CPUs. Unlike Probe, it leaves the interrupt vectors alone. It uses
+the normal callbacks at ARM9 DTCM + 0x3FFC and ARM7 address 0x0380FFFC.
+Each CPU calls division from ARM state and square root from Thumb state,
+waits for one VBlank interrupt in each state and verifies the callback
+counts and stack pointer after returning.
+
+From `cores/fes-nds`, point the optional check at a private directory with
+your `bios7.bin`, `bios9.bin` and `firmware.bin` as described under
+`--system` below.
+
+```sh
+NDS_SYSTEM_DIR="/path/to/system files" make check-system
+```
+
+The check boots `build/services.nds` twice, once with memory stalls.
+Both screens must be solid green on frame 3. This test exercises BIOS
+calls after direct entry. The normal CI run needs no system files.
 
 ## Scripted controls
 

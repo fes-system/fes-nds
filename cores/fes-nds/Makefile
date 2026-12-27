@@ -138,6 +138,15 @@ build/clock7.bin: diagnostic/clock9.S Makefile | build/OWNER
 	$(CROSS)as --defsym ARM7=1 -o build/clock7.o $<
 	$(CROSS)objcopy -O binary -j .text build/clock7.o $@
 
+build/services7.bin: diagnostic/services9.S Makefile | build/OWNER
+	$(CROSS)as --defsym ARM7=1 -o build/services7.o $<
+	$(CROSS)ld -Ttext=0x03800000 -o build/services7.elf build/services7.o
+	$(CROSS)objcopy -O binary -j .text build/services7.elf $@
+
+.PHONY: check-system
+check-system: $(SIM) build/services.nds
+	python3 -B sim/services.py $(SIM) build/services.nds
+
 .PHONY: check-bootstrap
 check-bootstrap:
 	python3 $(RUNTIME)/tools/de25_nds_bootstrap.py --cross "$(CROSS)"
@@ -159,7 +168,7 @@ $(SIM): $(RTL) $(ARM) $(LOADER_HEADER) sim/machine.cpp sim/panels.h sim/beacon.h
 		-CFLAGS "-std=c++17 -I$(RUNTIME)/src $(SDL_FLAGS)" -LDFLAGS "$(SDL_LIBS)" \
 		$(RTL) $(ARM) $(abspath sim/machine.cpp)
 
-machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/flash.nds build/clock.nds build/overload.nds build/gxdma.nds build/wdepth.nds build/kites.nds build/ribbons.nds build/lid.nds build/loopback.nds
+machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/flash.nds build/clock.nds build/overload.nds build/gxdma.nds build/wdepth.nds build/kites.nds build/ribbons.nds build/lid.nds build/loopback.nds build/services.nds
 
 # Boot through the actual computer transport and loader, with simulated
 # Bank B, HPS capture and scanout memories. The emif target models calibration.

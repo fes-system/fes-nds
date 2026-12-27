@@ -7,15 +7,18 @@ import sys
 import tempfile
 
 
-def run(simulator, rom):
+def run(simulator, rom, *, frames=2, stalls=True, system=None):
     with tempfile.TemporaryDirectory(prefix="guest-", dir=Path(rom).parent) as tmp:
         folder = Path(tmp)
         (folder / "OWNER").write_text(
             "owner: fes-nds / guest test\npurpose: raw LCD check\nwhen: after simulation\n")
         capture = folder / "panels.ppm"
-        result = subprocess.run([simulator, rom, "--frames", "2", "--stalls", "--trace",
-                                 "--capture", capture], stdout=subprocess.PIPE,
-                                text=True, timeout=150, check=True)
+        command = [simulator, rom, "--frames", str(frames), "--trace", "--capture", capture]
+        if stalls:
+            command.append("--stalls")
+        if system is not None:
+            command.extend(["--system", system])
+        result = subprocess.run(command, stdout=subprocess.PIPE, text=True, timeout=150, check=True)
         if "unmapped " in result.stdout:
             raise RuntimeError(f"unmapped access in {rom}")
         if capture.read_bytes() != b"P6\n256 384\n255\n" + bytes((0, 255, 0)) * (256 * 384):
