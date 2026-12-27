@@ -7,6 +7,11 @@ FES_ROOT ?= ../../../../../
 ARM := $(FES_ROOT)/sources/misteross/cores/fes-common/rtl/arm/fes_arm.sv
 RTL := $(wildcard rtl/*.sv)
 DE25 := $(FES_ROOT)/sources/misteross/boards/de25nano
+BOARD := ../../boards/de25nano/nds
+EMIF_BOARD := $(DE25)/mister_shell/fes_mister_lpddr_board.v
+EMIF := $(BOARD)/nds_emif.sv build/nds_emif_board.v \
+	$(DE25)/mister_shell/fes_mister_lpddr_calibration.v $(DE25)/hps/fes_de25_top_reset.v \
+	$(BOARD)/sim/fes_mister_emif_b.sv
 DISPLAY := ../../boards/de25nano/nds/nds_display.sv $(DE25)/shared-rtl/fes_de25_raw_capture_dyn.v
 GUARD := $(FES_ROOT)/sources/misteross/cores/fes-common/rtl/fes_hps_ddr_guard.v
 GUARD_RESET := -DFES_HPS_DDR_GUARD_RESET=1
@@ -26,7 +31,7 @@ SDL_FLAGS := $(shell sdl2-config --cflags 2>/dev/null)
 SDL_LIBS := $(shell sdl2-config --libs 2>/dev/null)
 
 .PHONY: test lint diagnostic synth machine
-test: lint build/host_port/Vnds_host_port build/bank/Vnds_video_bank build/geometry_fifo/Vnds_video_fifo build/display/Vnds_display build/controls build/image_test build/test/Vnds_io $(foreach b,$(BLOCKS),build/$(b)/Vnds_$(b))
+test: lint emif component build/host_port/Vnds_host_port build/bank/Vnds_video_bank build/geometry_fifo/Vnds_video_fifo build/display/Vnds_display build/controls build/image_test build/test/Vnds_io $(foreach b,$(BLOCKS),build/$(b)/Vnds_$(b))
 	python3 -B ../../boards/de25nano/nds/test_resources.py
 	build/host_port/Vnds_host_port
 	build/controls
@@ -36,6 +41,29 @@ test: lint build/host_port/Vnds_host_port build/bank/Vnds_video_bank build/geome
 	build/image_test
 	build/test/Vnds_io
 	$(foreach b,$(BLOCKS),build/$(b)/Vnds_$(b) && ) true
+
+.PHONY: emif
+emif: build/emif/Vnds_emif_tb build/emif_link/Vnds_emif_link_tb
+	python3 -B $(BOARD)/test_emif.py $(EMIF_BOARD)
+	build/emif/Vnds_emif_tb
+	build/emif_link/Vnds_emif_link_tb
+
+.PHONY: component
+component: build/fes_hps_ddr_guard.v
+	python3 -B $(BOARD)/test_component.py "$(FES_ROOT)" . build/component
+	python3 -B $(BOARD)/test_graph.py "$(FES_ROOT)" build
+
+build/nds_emif_board.v: $(BOARD)/emif.py $(EMIF_BOARD) Makefile | build/OWNER
+	python3 -B $< $(EMIF_BOARD) $@
+
+build/emif/Vnds_emif_tb: $(EMIF) $(BOARD)/sim/nds_emif_tb.sv Makefile | build/OWNER
+	$(VERILATOR) $(VFLAGS) -Wno-PINCONNECTEMPTY --binary --timing --timescale 1ns/1ps -j $(JOBS) \
+		--top-module nds_emif_tb --Mdir $(@D) $(EMIF) $(BOARD)/sim/nds_emif_tb.sv
+
+build/emif_link/Vnds_emif_link_tb: $(SESSION) $(WINDOW_HEADER) $(EMIF) $(BOARD)/sim/nds_emif_link_tb.sv sim/session.vlt Makefile | build/OWNER
+	$(VERILATOR) $(VFLAGS) -Wno-PINCONNECTEMPTY --binary --timing --timescale 1ns/1ps -j $(JOBS) \
+		--top-module nds_emif_link_tb --Mdir $(@D) $(WINDOW_INCLUDE) $(GUARD_RESET) sim/session.vlt \
+		$(SESSION) $(EMIF) $(BOARD)/sim/nds_emif_link_tb.sv
 
 build/host_port/Vnds_host_port: $(HOST_PORT) sim/host_port.cpp Makefile | build/OWNER
 	$(VERILATOR) $(VFLAGS) --top-module nds_host_port $(COMMON) --Mdir $(@D) \

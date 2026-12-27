@@ -24,7 +24,8 @@ A successful store has received its AXI write response at that edge.
 The following cycle carries `host_error` and, for reads,
 `host_readdatavalid` with `host_readdata`. Failed reads return all ones.
 Use full-word control writes. Memory writes accept any nonempty subset of
-in-range lanes.
+in-range lanes. The last card word also accepts a full write with `ff`
+padding as described below.
 
 | Address | Access | Meaning |
 | --- | --- | --- |
@@ -59,8 +60,12 @@ These are the only host windows. Unmapped and unaligned accesses fail.
    firmware and save bytes as required. LOAD does not erase memory.
 3. Upload the card in ascending aligned word order starting at `60000000`.
    Multiple byte masks may complete one word. The cursor advances only
-   after every required lane has succeeded. Use just the valid lanes of a
-   partial final word. Its remaining bytes read as `ff`. RAM and other
+   after every required lane has succeeded. For a partial final word,
+   select only the valid lanes or write all four lanes with each unused
+   high byte set to `ff`. For example, if the final word holds just the
+   bytes `12 34`, write `ffff3412`. Only the two low bytes reach memory.
+   Padding reads as `ff` and does not count toward progress. Other writes
+   crossing the end of the card invalidate the upload. RAM and other
    regions can be staged in any order.
 4. Verify the staged data by readback and check loaded before writing RUN!.
    The loader checks completion of the card and all four bytes of each
@@ -108,8 +113,9 @@ successful host save and stage it again with the next LOAD.
 
 Run `make build/loader/Vnds_loader build/probe.nds` then
 `build/loader/Vnds_loader build/probe.nds` in `cores/fes-nds`.
-The [test](sim/loader.cpp) checks staging bounds, partial masks, early
-launch rejection, canceled reads, split writes, response errors and
+The [test](sim/loader.cpp) checks staging bounds, partial masks, padding
+and AXI strobes for each final word length, early launch rejection,
+canceled reads, split writes, response errors and
 reset during the first guest instruction fetch. It interrupts later
 instruction reads with calibration loss, a joint AXI reset and a response
 error, checking both CPU addresses through reset. It exercises completed and

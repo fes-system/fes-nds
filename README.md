@@ -29,6 +29,11 @@ grants and releases capture memory, and recovers from a bridge reset.
 It checks both Cube screens against the direct run and verifies Beacon's
 stereo response to a touch. No physical board is required to run the tests.
 
+The [DE25 board diagnostic](boards/de25nano/nds/README.md#board-diagnostic)
+stages the HPS-first project with Bank B memory, a scanout endpoint and
+stereo audio. The standalone tests use a simulated memory controller
+and a synthetic Platform Designer graph.
+
 ## Run locally
 
 Install the tools on Debian 13. Point `FES_ROOT` at a FES checkout containing
@@ -37,12 +42,12 @@ For a standalone build, the following commands fetch the revision used by CI
 from the repository root.
 
 ```sh
-apt-get install git make g++ python3 verilator libsdl2-dev binutils-arm-none-eabi yosys
+apt-get install git make g++ python3 verilator libsdl2-dev binutils-arm-none-eabi yosys tcl
 export FES_ROOT="$PWD/build/fes"
 mkdir -p build
 printf 'owner: fes-nds local build\npurpose: shared CPU dependency\nwhen: after simulation\n' > build/OWNER
 git init "$FES_ROOT"
-git -C "$FES_ROOT" sparse-checkout set sources/misteross/cores/fes-common/rtl/arm sources/misteross/boards/de25nano/shared-rtl sources/misteross/boards/de25nano/pc386
+git -C "$FES_ROOT" sparse-checkout set sources/misteross/cores/fes-common/rtl/arm sources/misteross/boards/de25nano
 git -C "$FES_ROOT" fetch --filter=blob:none --depth=1 https://github.com/fes-system/fes 915868c4125dc00390d7b8dc4ab6faa2459ce199
 git -C "$FES_ROOT" checkout --detach FETCH_HEAD
 cd cores/fes-nds

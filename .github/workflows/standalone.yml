@@ -17,7 +17,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates git make g++ verilator \
-            python3 libsdl2-dev binutils-arm-none-eabi yosys
+            python3 libsdl2-dev binutils-arm-none-eabi yosys tcl
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -29,8 +29,7 @@ jobs:
           path: fes
           sparse-checkout: |
             sources/misteross/cores/fes-common/rtl/arm
-            sources/misteross/boards/de25nano/shared-rtl
-            sources/misteross/boards/de25nano/pc386
+            sources/misteross/boards/de25nano
           persist-credentials: false
       - name: Exercise standalone blocks, boot both processors and check generic synthesis
         run: make -C cores/fes-nds FES_ROOT="$GITHUB_WORKSPACE/fes" test diagnostic synth

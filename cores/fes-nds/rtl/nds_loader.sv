@@ -112,7 +112,13 @@ module nds_loader (
             default: ;
         endcase
     end
-    wire can_write = loading && |host_byteenable && !(|(host_byteenable & ~lanes)) &&
+    // A word-only host may fill the unused bytes of the last card word
+    // with ff. Partial writes must still select only in-range lanes.
+    wire [3:0] ff_lanes = {&host_writedata[31:24], &host_writedata[23:16],
+                           &host_writedata[15:8], &host_writedata[7:0]};
+    wire padded_word = &host_byteenable && &(lanes | ff_lanes);
+    wire can_write = loading && |host_byteenable &&
+                     (!(|(host_byteenable & ~lanes)) || padded_word) &&
                      (!card || card_offset == progress);
     wire start = stopped && window && (host_read != host_write) && (host_read || can_write);
     wire configure_size = control && host_address == 12 &&
@@ -128,6 +134,8 @@ module nds_loader (
     logic [31:0] saved_data;
     logic [3:0] saved_be, saved_lanes;
     logic write, aw_pending, w_pending, abandoned, bad_read;
+    // Keep the original host mask for request identity during AXI stalls.
+    wire [3:0] write_lanes = saved_be & saved_lanes;
     wire same = host_address == {2'b01,saved_addr} && host_read != host_write &&
                 write == host_write && (!write || (saved_data == host_writedata &&
                 saved_be == host_byteenable));
@@ -140,7 +148,7 @@ module nds_loader (
     assign axi_awvalid = active ? !axi_reset && state == WRITE && aw_pending : g_awvalid;
     assign axi_wvalid = active ? !axi_reset && state == WRITE && w_pending : g_wvalid;
     assign axi_wdata = active ? {8{saved_data}} : g_wdata;
-    assign axi_wstrb = active ? {28'd0,saved_be} << {saved_addr[4:2],2'd0} : g_wstrb;
+    assign axi_wstrb = active ? {28'd0,write_lanes} << {saved_addr[4:2],2'd0} : g_wstrb;
     assign axi_bready = active ? !axi_reset && state == WRITE_RESP : g_bready;
     assign axi_rready = active ? !axi_reset && state == READ_DATA : g_rready;
     wire take_r = active && axi_rready && axi_rvalid;
@@ -244,10 +252,10 @@ module nds_loader (
             boot_bytes <= 0;
         end else if (finish && write && !failed) begin
             if (saved_addr[29]) begin
-                if ((covered | saved_be) == saved_lanes) begin
+                if ((covered | write_lanes) == saved_lanes) begin
                     progress <= saved_lanes == 15 ? progress + 30'd4 : rom_bytes;
                     covered <= 0;
-                end else covered <= covered | saved_be;
+                end else covered <= covered | write_lanes;
             end
             case (saved_addr)
                 'h3ff900: boot_bytes[3:0]   <= boot_bytes[3:0] | saved_be;

@@ -21,7 +21,7 @@ struct Session {
     uint32_t win_offset = 0;
     unsigned beats = 0, responses = 0;
     bool accepted = false, restarting = true;
-    Bytes save = Bytes(65536, 0xff);
+    Bytes save = Bytes(65536, 0xff), flash = Bytes(0x40000, 0xff);
     std::mt19937 rng{0x9a71};
     unsigned clocks = 0, cycles = 0, pixels = 0, samples = 0;
     unsigned reads = 0, writes = 0, card = 0, firmware = 0, programmed = 0;
@@ -107,7 +107,18 @@ struct Session {
         host(8,0x53544f50);
         wait_window(stopped);
         access(0x20,0x2000,true);
-        stage(image);
+        // Take one guest through a complete reload with stale memory.
+        // Leave an extra byte outside the file to catch a padded AXI store.
+        if (guest == Guest::Save) {
+            std::fill(ram.begin(),ram.end(),0xa5);
+            std::fill(save.begin(),save.end(),0xa5);
+            std::fill(flash.begin(),flash.end(),0xa5);
+            image.rom.insert(image.rom.end(),{0x12,0x34,0x56});
+            rom.assign(image.rom.size()+1,0xa5);
+            stage(image,true);
+            check(rom.back() == 0xa5 && ram[0x418000] == 0xa5 && ram[0x42ffff] == 0xa5,
+                  "upload crossed a memory window");
+        } else stage(image);
         launch(2);
         for (int i = 0; i < 80; ++i) step();
         access(8,0x53544f51,true,true); // one bit from STOP
@@ -118,20 +129,40 @@ struct Session {
         } else access(0x20,0,true);
     }
 
-    void stage(const Image& image) {
+    void stage(const Image& image, bool full = false) {
+        check((host(4,0,false)&0x17) == 0x11, "loader not ready and drained");
         host(12, image.rom.size());
         host(16, 8); // 64 KiB EEPROM and erased, synthetic firmware
         host(8, 0x4c4f4144);
-        // Model starts with cleared RAM and a blank save. Stage all nonzero
-        // words, including the two CPU segments, bootstrap and boot records.
-        for (size_t i = 0; i < image.ram.size(); i += 4) {
-            uint32_t value = word(image.ram,i);
-            if (value) host(0x40000000+i, value);
+        // Verify after all writes so aliases cannot pass by reading back
+        // the most recent write. The short runs start from a cleared model
+        // and never execute before retrying an interrupted launch.
+        const Bytes blank_save(save.size(),0xff), blank_flash(flash.size(),0xff);
+        for (bool verify : {false,true}) {
+            auto transfer = [&](uint32_t base, const Bytes& src, size_t first, size_t end) {
+                for (size_t i = first; i < end; i += 4) {
+                    uint32_t value = 0xffffffff;
+                    if (i+4 <= end) value = word(src,i);
+                    else for (size_t j=end; j>i; --j) value = (value<<8) | src[j-1];
+                    if (!full && !value && base == 0x40000000) continue;
+                    if (verify) check(host(base+i,0,false) == value, "upload readback");
+                    else host(base+i,value);
+                }
+            };
+            transfer(0x40000000,image.ram,0,0x418000);
+            transfer(0x40000000,image.ram,0x430000,0x435000);
+            if (full) {
+                transfer(0x40800000,blank_save,0,blank_save.size());
+                transfer(0x40900000,blank_flash,0,blank_flash.size());
+            }
+            transfer(0x60000000,image.rom,0,image.rom.size());
         }
-        for (size_t i = 0; i < rom.size(); i += 4) host(0x60000000+i, word(image.rom,i));
-        check(dut.loaded && rom == image.rom && ram == image.ram, "host upload failed");
-        check(host(20,0,false) == rom.size() &&
-              host(0x60000000,0,false) == word(image.rom,0), "upload readback");
+        check(dut.loaded && std::equal(image.rom.begin(),image.rom.end(),rom.begin()) &&
+              std::equal(image.ram.begin(),image.ram.begin()+0x418000,ram.begin()) &&
+              std::equal(image.ram.begin()+0x430000,image.ram.end(),ram.begin()+0x430000) &&
+              save == blank_save && flash == blank_flash, "host upload failed");
+        check((host(4,0,false)&0x3f) == 0x39 && host(20,0,false) == image.rom.size(),
+              "upload status or file length");
         // Exclude upload verification and the previous launch's cold firmware read.
         reads = card = writes = firmware = 0;
     }
@@ -264,7 +295,7 @@ struct Session {
     uint32_t read(uint32_t a) {
         if (a < ram.size()) return word(ram, a);
         if (a >= 0x00800000 && a < 0x00810000) return word(save, a-0x00800000);
-        if (a >= 0x00900000 && a < 0x00940000) return 0xffffffff;
+        if (a >= 0x00900000 && a < 0x00940000) return word(flash, a-0x00900000);
         check(a >= 0x20000000 && a < 0x20000000+rom.size()+31, "bad AXI read");
         a -= 0x20000000;
         return a+4 <= rom.size() ? word(rom, a) : 0xffffffff;
@@ -275,12 +306,14 @@ struct Session {
             uint32_t mask = (strobes >> (4*i)) & 15, a = address+4*i;
             if (!mask) continue;
             if (!dut.running && a >= 0x20000000) store(rom, a-0x20000000, lanes[i], mask);
+            else if (!dut.running && a >= 0x00900000 && a < 0x00940000)
+                store(flash,a-0x00900000,lanes[i],mask);
             else if (!dut.running && a >= 0x430000 && a < 0x435000) store(ram,a,lanes[i],mask);
             else if (a < 0x418000) store(ram, a, lanes[i], mask);
             else {
                 check(a >= 0x00800000 && a < 0x00810000, "write outside RAM or save");
                 store(save, a-0x00800000, lanes[i], mask);
-                programmed += __builtin_popcount(mask);
+                if (dut.running) programmed += __builtin_popcount(mask);
             }
         }
         ++writes;
@@ -428,7 +461,7 @@ struct Session {
             for (unsigned y = 0; y < 192; ++y) for (unsigned x = 0; x < 512; x += 2)
                 check(word(hps,0xc00000+1600*y+2*x) == 0x07e007e0, "bad RGB565 guest pixels");
             check(programmed == 256, "incorrect number of save writes");
-            for (unsigned i = 0x7f80; i < 0x8080; i += 4)
+            for (unsigned i = 0; i < save.size(); i += 4)
                 check(host(0x40800000+i,0,false) == word(save,i), "save readback failed");
             for (unsigned i = 0; i < save.size(); ++i)
                 check(save[i] == (i >= 0x7f80 && i < 0x8080 ?

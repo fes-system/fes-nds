@@ -118,12 +118,19 @@ module nds_session (
         else if (active) fraction <= tick ? fraction - 27'd32972036 : fraction + 27'd67027964;
     end
 
+    // Keep an arriving sample intact even if pause takes effect on
+    // that edge. Silence the held HDMI pair while guest time is frozen.
+    wire signed [15:0] native_left, native_right;
+    assign left = active || sample_valid ? native_left : 16'sd0;
+    assign right = active || sample_valid ? native_right : 16'sd0;
+
     nds_loader loader (
         .clk, .reset, .axi_reset, .ce, .memory_ready,
         .host_read, .host_write, .host_stop, .host_address, .host_writedata, .host_byteenable,
         .host_waitrequest, .host_readdatavalid, .host_error, .host_readdata,
         .running, .loaded, .rtc_bcd, .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
-        .sample_valid, .left, .right, .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,
+        .sample_valid, .left(native_left), .right(native_right),
+        .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,
         .fault, .unmapped, .pc, .guest_ce, .drained, .memory_fault,
         .axi_araddr, .axi_awaddr, .axi_arlen, .axi_awlen,
         .axi_arvalid, .axi_awvalid, .axi_wvalid, .axi_wlast,
@@ -147,7 +154,7 @@ module nds_session (
     // The shared writer samples that pair at 48 kHz on a 100 MHz clock.
     fes_de25_pcm_capture pcm (
         .clk, .reset(p0_reset), .clocks,
-        .left_sample(active ? left : 16'sd0), .right_sample(active ? right : 16'sd0),
+        .left_sample(active ? native_left : 16'sd0), .right_sample(active ? native_right : 16'sd0),
         .s_address(raw_address), .s_burstcount(raw_burstcount), .s_write(raw_write),
         .s_writedata(raw_writedata), .s_byteenable(raw_byteenable), .s_waitrequest(raw_waitrequest),
         .m_address(p0_address), .m_burstcount(p0_burstcount), .m_write(p0_write),

@@ -1,10 +1,58 @@
 # DS user logic for DE25
 
 [nds_session](nds_session.sv) connects the original DS machine to the
-FPGA-side LPDDR4 AXI port and the shared FES capture path. The current
-boundary is a simulation top with two modeled memories. It needs a board
-shell, clock and reset routing, calibrated physical memory, host software
-and a package producer before use on a kit.
+FPGA-side LPDDR4 AXI port and the shared FES capture path. The session
+tests use two modeled memories. The [board diagnostic](#board-diagnostic)
+places the session in the FES HPS-first design for Platform Designer.
+Physical calibration, timing, host launch and a sealed package remain open.
+
+## Board diagnostic
+
+[prepare.py](prepare.py) starts from FES managed scanout with the shared
+Linux DMA and capture window. The [component](fes_de25_nds.sv) runs the DS
+and both ends of the window bridge at 100 MHz. The scanner uses 74.25 MHz
+and the I²S clock comes from an audio PLL fed directly by CLOCK1_50. The
+Bank B controller keeps its own calibration and reset sequence. A fabric
+reset withdraws the capture grant without resetting the DRAM PHY.
+
+| Lightweight offset | Span in bytes | Consumer |
+| --- | ---: | --- |
+| 0x10200 | 256 | FES scanout guard |
+| 0x10400 | 64 | FES HPS window control |
+| 0x10800 | 64 | DS loader and input |
+
+The loader is experimental. It does not implement a computer mailbox.
+The host must initialize the guest storage before RUN, grant capture
+memory, read complete FV56 frames and prepare scanout buffers.
+
+From the family root, exercise project staging against the locked
+Terasic archive without running Quartus. Use a new output directory
+and a clean full FES checkout. This also runs negative tests against
+the vendor top, pin assignments and constraints.
+
+```sh
+python3 -B boards/de25nano/nds/prepare.py --scratch --fes "$FES_ROOT" \
+  --vendor-archive "$FES_DE25_VENDOR_ARCHIVE" --output "$OUTPUT"
+```
+
+For pushed commits, run the following in `$FES_ROOT/sources/misteross`.
+Use a fresh `RESULTS` directory. Only pool hosts with the pinned archive
+are eligible. The worker verifies both checkouts and uses Quartus Pro 26.3.
+
+```sh
+set -e
+fes=$(git rev-parse HEAD)
+nds=$(git -C "$NDS_ROOT" rev-parse HEAD)
+worker=$(git -C "$NDS_ROOT" show "$nds:boards/de25nano/nds/pool_fit.py")
+python3 scripts/quartus_jobs.py remote --edition pro --host auto --commit "$fes" \
+  --needs-vendor de25 --label nds-board-graph --cap-minutes 90 --fetch "$RESULTS" -- \
+  python3 -B -c "$worker" "$fes" "$nds" board
+```
+
+[generate.py](generate.py) checks the selected sources, Bank B parameters,
+generated reset constraints, HDMI inputs, Linux DMA and the
+[elaborated graph](graph.py). Keep the returned logs and receipts local.
+This stage stops before placement, timing, packaging and kit admission.
 
 ## Running a session
 
@@ -86,7 +134,9 @@ The low word reads the staging register, not the live serial RTC.
 
 Set the cursor to a loader memory address in `40000000–7ffffffc`. Each
 successful data transfer advances it by four bytes, including masked
-stores. To complete one word in multiple stores, set its address again.
+stores. A host that issues only 32-bit writes fills unused bytes in
+the last card word with `ff`. The loader discards those bytes. To complete
+one word in multiple stores, set its address again.
 After the final address the cursor reads `80000000` and further data
 accesses fail until it is set again. The loader still enforces the valid
 memory ranges, card upload order and stopped-state restrictions.
@@ -130,8 +180,12 @@ checks with a FES checkout selected as described in the [root README](../../../R
 - [Session](../../../cores/fes-nds/sim/session.cpp) stages five original test
   images through the host interface. The memory models insert waits,
   independent address and data acceptance and delayed responses. Probe
-  must return both pass words. Save must publish two green panels, write
-  exactly two EEPROM pages and return those bytes after STOP. Cube must
+  must return both pass words. Before the final Save launch, the bench
+  fills Bank B with stale bytes. It writes and reads back the complete RAM,
+  BIOS, firmware, EEPROM and card regions through the host registers. The
+  card ends with three bytes. The byte beyond it and the RAM hole must
+  remain unchanged. Save must publish two green panels, program exactly
+  two EEPROM pages and return the entire EEPROM through the host after STOP. Cube must
   rotate across three frames. Its third FV56 slot is compared pixel by
   pixel against the direct simulator's third raw capture after RGB565
   conversion and panel rearrangement. Panels must show A and pen followed
