@@ -929,21 +929,22 @@ static void raster_budget(Video& v) {
     }
 }
 
-static void narrow_spans(Video& v) {
-    // All 512 triangles intersect all 192 rows. Each takes one SETUP
-    // and two DRAWs. The closer green triangle must retire last.
+static void narrow_spans(Video& v,unsigned width) {
+    // The two-column case is centered. Wider wedges have the apex
+    // on the left and a steep right edge. All 512 hit every row.
     v.reset();
     v.write(power,0x820f);
     v.write(io,0x10108);
     v.write(pal,blue);
     v.write(io+0x354,0x7fff);
-    v.write(io+0x580,0xbf010000); // 2 x 192, apex at (1,0)
+    v.write(io+0x580,0xbf000000|((width-1)<<16));
+    unsigned apex = width==2 ? 0x10000000 : 0x1000f000;
     v.write(io+0x4a4,0x1f00c0);
     v.write(io+0x500,0);
     v.write(io+0x480,red);
     for (unsigned i=0; i<512; ++i) {
         if (i==511) v.write(io+0x480,green);
-        for (auto xy : {0x10000000u,0xf000f000u,0xf0001000u}) {
+        for (auto xy : {apex,0xf000f000u,0xf0001000u}) {
             v.write(io+0x48c,xy);
             v.write(io+0x48c,i==511 ? 0 : 0x200);
         }
@@ -955,10 +956,85 @@ static void narrow_spans(Video& v) {
     while (v.clock%2130) v.step();
     v.clock=191*2130;
     while (v.clock<261*2130) v.step();
-    v.frame("512 narrow spans",[](unsigned x,unsigned y) {
-        return x<2 && y>=96 ? green : blue;
+    v.frame("512 narrow spans",[=](unsigned x,unsigned y) {
+        if (width==2) return x<2 && y>=96 ? green : blue;
+        // The right edge crosses y+1/2 at width*(y+1/2)/192.
+        // If center 2.5 is inside, three or more samples per face
+        // put the nearer green face beyond the 1848-enable budget.
+        unsigned edge = width*(2*y+1);
+        if (192*(2*x+1)>=edge) return blue;
+        return 192*5<edge ? red : green;
     });
-    v.expect(io+0x60,0);
+    v.expect(io+0x60,width==2 ? 0 : 0x1000);
+}
+
+static void steep_deadline(Video& v,unsigned extra) {
+    v.reset();
+    v.write(power,0x820f);
+    v.write(io,0x10108);
+    v.write(pal,blue);
+    v.write(io+0x354,0x7fff);
+    v.write(io+0x4a4,0x1f00c0);
+    v.write(io+0x500,0);
+    // First row only. The 45-degree right edges exclude the ties
+    // at 2.5 and 3.5. The first triangle includes its left tie at 1.5.
+    // 451*(1+2) + 60*(1+3) + (1+254) = 1848, last DRAW at 2104.
+    for (unsigned i=0; i<512; ++i) {
+        if (!i) v.write(io+0x580,0xbf03bf00);
+        if (i==511) v.write(io+0x580,0xbf000000|((253+extra)<<16));
+        v.write(io+0x480,i<451 ? red : i<511 ? blue : green);
+        unsigned right = i<451 ? 0x10000000 : i<511 ? 0x10000800 : 0x10001000;
+        unsigned bottom = i<451 ? 0xf0000800 : i<511 ? 0xf0001000 : 0xf0000000;
+        for (auto xy : {0x1000f000u,right,bottom}) {
+            v.write(io+0x48c,xy);
+            v.write(io+0x48c,i==511 ? 0x200 : 0);
+        }
+    }
+    v.write(io+0x504,0);
+    for (int i=0; i<6000; ++i) v.step();
+    v.expect(io+0x604,0x06000200);
+    v.write(io+0x540,0);
+    while (v.clock%2130) v.step();
+    v.clock=191*2130;
+    while (v.clock<261*2130) v.step();
+    v.frame("steep edge deadline",[](unsigned x,unsigned) {
+        return x==1 ? red : x==2 || x>=254 ? blue : green;
+    },1);
+    v.expect(io+0x60,extra ? 0x1000 : 0);
+}
+
+static void edge_overlap(Video& v,unsigned width,bool mirror) {
+    // At one covered column, the green face reads the red pixel
+    // immediately after it commits. The nearer blue face has the same
+    // translucent ID and must leave the mix intact, including with AA.
+    v.reset();
+    v.write(power,0x820f);
+    v.write(io,0x10108);
+    v.write(pal,blue);
+    v.write(io+0x60,0x18);
+    v.write(io+0x354,0x7fff);
+    v.write(io+0x580,0xbf00b800|((width-1)<<16));
+    for (auto color : {red,green,blue}) {
+        v.write(io+0x4a4,color==red ? 0x011f00c0 : 0x020f00c0);
+        v.write(io+0x500,0);
+        v.write(io+0x480,color);
+        for (auto xy : {mirror ? 0x10001000u : 0x1000f000u,0xf000f000u,0xf0001000u}) {
+            v.write(io+0x48c,xy);
+            v.write(io+0x48c,color==red ? 0x200 : color==green ? 0 : 0xfe00);
+        }
+        v.write(io+0x504,0);
+    }
+    v.write(io+0x540,1);
+    while (v.clock<2130) v.step();
+    v.clock=191*2130;
+    while (v.clock<192*2130) v.step();
+    v.frame("right and left edge ties",[=](unsigned x,unsigned y) {
+        if (x>=width || y>=8) return blue;
+        unsigned center = (2*x+1)*8;
+        bool inside = mirror ? center >= width*(15-2*y) : center < width*(2*y+1);
+        return inside ? 15u|(15u<<5) : blue;
+    },9);
+    v.expect(io+0x60,0x18);
 }
 
 static void overlapping_dots(Video& v,bool closer) {
@@ -2555,7 +2631,10 @@ int main() try {
     affine_obj_mosaic(v);
     box_test(v);
     for (bool closer : {false,true}) overlapping_dots(v,closer);
-    narrow_spans(v);
+    for (unsigned width : {2u,3u,4u}) narrow_spans(v,width);
+    for (unsigned extra : {0u,1u}) steep_deadline(v,extra);
+    for (unsigned width : {4u,8u,16u})
+        for (bool mirror : {false,true}) edge_overlap(v,width,mirror);
     raster_budget(v);
     geometry(v);
     lighting(v);

@@ -51,7 +51,7 @@ module nds_video_raster (
     wire [8:0] y_min = minimum(vertex[0][38:30], vertex[1][38:30], vertex[2][38:30]);
     wire [8:0] y_max = maximum(vertex[0][38:30], vertex[1][38:30], vertex[2][38:30]);
     logic [8:0] x;
-    logic [2:0] covered, on_edge, past_edge, far_edge;
+    logic [2:0] covered, on_edge, past_edge, far_edge, steep_right;
     wire jump = |far_edge;
     wire [9:0] next_x = {1'b0,x} + (jump ? 10'd8 : 10'd1);
     logic [2:0][15:0] weight_q;
@@ -95,6 +95,7 @@ module nds_video_raster (
                 inclusive <= segment ? dy > 0 || (dy == 0 && dx < 0) :
                                       dy < 0 || (dy == 0 && dx > 0);
                 radius <= segment ? {1'b0,ax > ay ? ax : ay} : {ax > ay ? ax : ay,1'b0};
+                steep_right[n] <= dy > 0 && !(ax > ay);
                 attrib[n] <= vertex[n][29:0];
             end else if (ce && state == DRAW)
                 delta <= jump ? ahead : delta + step;
@@ -196,7 +197,11 @@ module nds_video_raster (
     assign list_index = state == IDLE || state == WAIT_LIST ? 9'd0 :
                         advance || prefetched ? position + 9'd2 : position + 9'd1;
     wire last = {1'b0,position}+10'd1 == list_length;
-    wire span_end = next_x >= {1'b0,end_x} || |past_edge;
+    // On a steep right edge, radius = 2*dy and a tie is outside.
+    // on_edge means delta <= 2*dy. Keep this DRAW, but the next
+    // center and every one beyond it must fail that edge.
+    wire final_center = draw_tag[8] && !segment_q && !dot_q && |(steep_right & on_edge);
+    wire span_end = final_center || |past_edge || next_x >= {1'b0,end_x};
     // The sample at 2104 can still reach the row at 2121, before the
     // read ports switch back to scanout at 2124. No further FETCH,
     // SETUP or DRAW is possible, but the pixel pipeline keeps running.

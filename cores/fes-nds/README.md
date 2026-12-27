@@ -560,6 +560,14 @@ row at DRAW + 18. Other faces keep their 17-enable drain and separate
 fetch. As with skipped misses, a live register or VRAM change can now
 land on a different span.
 
+On these same Z-buffered faces, a right edge with `dy >= abs(dx)`
+and positive `dy` can end a triangle span one sample earlier.
+The edge test already compares the center's edge function with
+`2*dy`. When the value is at most that large, the next center has
+a nonpositive value. A center exactly on this right edge lies outside.
+The current sample still receives all coverage and depth tests.
+Dots, line segments and faces using the sampler keep their prior timing.
+
 The last allowed sample enters the pipeline on line cycle 2104. Its row
 write commits on the free edge following cycle 2121, before the row can
 return to scanout at 2124.
@@ -571,8 +579,13 @@ cannot corrupt the stored list. On the sampler path, 506 leading misses
 and five full-width spans leave room for 221 columns. The overlapping
 path handles 505 leading misses, six full spans and 55 columns. The bench
 also puts a visible span first, so no misses can overlap the clear.
-A list of 512 full-height two-column triangles finishes on cycle 1792
-in every row, using one setup and two samples per triangle after clear.
+A list of 512 full-height two-column triangles with centered apexes
+finishes on cycle 1280 in the empty upper half and 1792 in the lower
+half. For 512 wedges with the apex at the upper left, three columns
+give 32 late rows and four columns give 72. At three covered centers
+per triangle, 512 setups and 1536 samples exceed the 1848 enables
+available after clearing. The bench also checks 511 narrow wedges
+with exact 45-degree ties followed by a 254- or 255-column span.
 Same-X dot tests check a textured face both in front of and behind two
 translucent dots that have yet to retire.
 
