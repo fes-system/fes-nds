@@ -250,7 +250,8 @@ module nds_video_engine #(
         if (!(|display[15:13])) region = '1;
         else if (display[13] && is_in(wx,win_h[0]) && win_active[0]) region = windows[5:0];
         else if (display[14] && is_in(wx,win_h[1]) && win_active[1]) region = windows[13:8];
-        else if (display[15] && obj[25]) region = windows[29:24];
+        // A prefetched OBJ window still needs both DISPCNT enables at display time.
+        else if (display[15] && display[12] && obj[25]) region = windows[29:24];
         else region = windows[21:16];
     end
 

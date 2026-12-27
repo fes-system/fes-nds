@@ -451,6 +451,49 @@ static void window_vcount(Video& v) {
     }
 }
 
+// GBATEK, The OBJ Window. Both DISPCNT enables are required. The
+// window sprite for line 2 has already been evaluated before HBlank.
+static void obj_window_enable(Video& v) {
+    for (unsigned mode=0; mode<4; ++mode) {
+        v.reset();
+        v.write(power,0x8203);
+        v.write(banks,0x84008200); // Engine A OBJ in B, Engine B OBJ in D.
+        for (unsigned panel : {0,1}) {
+            unsigned r=io+0x1000*panel, entries=oam+0x400*panel;
+            v.write(pal+0x400*panel,green);
+            v.write(ob+0x200000*panel,0x11111111);
+            v.write(entries,0x00080802); // Window at x=8..15, y=2.
+            v.write(entries+4,0);
+            for (unsigned i=1; i<128; ++i) v.write(entries+8*i,0x200);
+            v.write(r,mode==0 ? 0x13000 : 0x1b000);
+            v.write(r+0x40,4); // WIN0 keeps the outside region enabled.
+            v.write(r+0x44,0x0203);
+            v.write(r+0x48,0x20000020); // Brighten only WIN0 and OBJ window.
+            v.write(r+0x50,0xa0);
+            v.write(r+0x54,16);
+        }
+        while (v.clock<2130+1700) v.step();
+        // Mode 0 swaps bit 12 for bit 15 without ever enabling both.
+        // The others clear just OBJ, clear just its window, or keep both.
+        unsigned flags=mode==2 ? 0x3000 : mode==3 ? 0xb000 : 0xa000;
+        for (auto r : {io, io+0x1000}) {
+            v.step(false);
+            v.write(r,flags,2);
+        }
+        unsigned count=0;
+        while (v.clock<3*2130) {
+            v.step();
+            if (!v.dut.pixel_valid) continue;
+            bool light=count<4 || (mode==3 && count>=8 && count<16);
+            unsigned want=light ? 0x7fff : green;
+            check(v.dut.top_rgb==want,"A OBJ window enables");
+            check(v.dut.bottom_rgb==want,"B OBJ window enables");
+            ++count;
+        }
+        check(count==256,"OBJ window scan length");
+    }
+}
+
 static void window_blend(Video& v) {
     v.reset();
     v.write(power,0x820f);
@@ -2958,6 +3001,7 @@ int main() try {
     for (bool armed : {false,true})
         for (bool high_byte : {false,true}) capture_boundary(v,armed,high_byte);
     master_brightness(v);
+    obj_window_enable(v);
     window_blend(v);
     cross_bank_text(v);
     layers(v);
