@@ -11,6 +11,8 @@ module nds_aux_spi (
     input  logic pen_down,
     input  logic [11:0] touch_x, touch_y,
     input  logic signed [11:0] mic_sample,
+    output logic [1:0] backlight, amplifier,
+    output logic power_off,
     output logic hit,
     output logic [31:0] rdata,
     output logic irq, pen_irq_n
@@ -31,6 +33,12 @@ module nds_aux_spi (
     logic [6:0] power;
     logic mic;
     logic [1:0] gain;
+
+    // Original DS PM register 0. A write takes effect at the end of
+    // the data byte, never on a cancelled transfer or an index byte.
+    assign power_off = power[6];
+    assign backlight = power[3:2];
+    assign amplifier = power[1:0];
 
     assign hit = valid && addr == 32'h0400_01c0;
     wire [15:0] config_next = {

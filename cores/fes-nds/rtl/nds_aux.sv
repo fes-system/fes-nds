@@ -12,6 +12,8 @@ module nds_aux (
     input  logic pen_down,
     input  logic [11:0] touch_x, touch_y,
     input  logic signed [11:0] mic_sample,
+    output logic [1:0] backlight, amplifier,
+    output logic power_off,
     output logic pen_irq_n,
     output logic [1:0] hit,
     output logic [1:0][31:0] rdata, events
@@ -28,7 +30,7 @@ module nds_aux (
         .firmware_present, .firmware_data, .firmware_addr,
         .clk, .reset, .ce, .valid(request[1]), .addr(addr[1]),
         .wdata(wdata[1][23:0]), .wstrb(wstrb[1][2:0]), .pen_down, .touch_x, .touch_y,
-        .mic_sample, .pen_irq_n, .hit(spi_hit), .rdata(spi_data), .irq(spi_event)
+        .mic_sample, .backlight, .amplifier, .power_off, .pen_irq_n, .hit(spi_hit), .rdata(spi_data), .irq(spi_event)
     );
 
     for (genvar cpu = 0; cpu < 2; cpu++) begin : port

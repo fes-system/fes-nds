@@ -336,6 +336,54 @@ struct Test {
         }
     }
 
+    void power_off() {
+        // ARM7 sends PM0=0x4d at the slowest SPI rate. ARM9 waits for
+        // that byte to start, then stores 0x5a to main RAM while W stalls.
+        constexpr uint32_t main[] = {
+            0xe3a00402, 0xe3a0105a, 0xe3a02060, // mov r0,#0x02000000; mov r1,#90; mov r2,#96
+            0xe2522001, 0x1afffffd,             // wait: subs r2,r2,#1; bne wait
+            0xe5801080, 0xeafffffe              // str r1,[r0,#128]; b .
+        };
+        constexpr uint32_t sub[] = {
+            0xe3a00301, 0xe3a01b22, 0xe58011c0, // mov r0,#0x04000000; send index 0 with CS held
+            0xe59021c0, 0xe3120080, 0x1afffffc, // poll SPICNT busy
+            0xe59f1004, 0xe58011c0, 0xeafffffe, // ldr r1,cmd; str r1,[r0,#0x1c0]; b .
+            0x004d8003
+        };
+        write(12,512);
+        write(16,0);
+        write(8,load);
+        for (unsigned i=0;i<512;i+=4) write(card+i,0);
+        unsigned at=mem+0x3ff900;
+        for (auto op : main) { write(at,op); at+=4; }
+        at=mem+0x3ffa00;
+        for (auto op : sub) { write(at,op); at+=4; }
+        write(mem+0x3ffe24,0x027ff900);
+        write(mem+0x3ffe34,0x027ffa00);
+        write(8,run);
+        const unsigned before=writes;
+        for (unsigned i=0;i<3000 && !aw;++i) step(AR|R|AW);
+        check(aw && !w && addr==0x80,"missing split write before PM shutdown");
+        bool visible=false;
+        for (unsigned i=0;i<2500;++i) {
+            step(0);
+            visible |= d.pixel_valid;
+        }
+        check(visible,"guest stopped before split write");
+        const auto pc=d.pc;
+        for (unsigned i=0;i<3000;++i) {
+            step(0);
+            check(d.running && !d.drained && d.pc==pc && !d.pixel_valid && !d.sample_valid,
+                  "PM shutdown released host ownership or advanced guest");
+        }
+        request(8,true,stop);
+        check(!step(0) && !step(W) && !step(0) && !d.drained,"early STOP after PM shutdown");
+        finish();
+        check(!d.running && d.drained && !d.memory_fault && writes==before+1 &&
+              read(mem+0x80)==0x5a,"lost or repeated write across PM shutdown");
+        std::cout << "PASS ARM7 PM shutdown during ARM9 split write, STOP and readback\n";
+    }
+
     void probe(const std::string& path) {
         Image image(read_file(path,Image::max_size));
         store(image.ram,0x430018,word(image.ram,0x400004));
@@ -425,6 +473,7 @@ int main(int argc, char** argv) try {
     test->flash_stop(true,true);
     test->flash_stop(true);
     test->flash_stop(false);
+    test->power_off();
     test->probe(argv[1]);
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << "\n";

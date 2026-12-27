@@ -117,6 +117,26 @@ and opens on frame five.
 build/machine/Vnds_machine build/lid.nds --frames 6 --at 3,1000 --at 5,0 --stalls
 ```
 
+## Power management
+
+ARM7 writes [power register 0](https://mgba-emu.github.io/gbatek/#ds-power-management-device)
+through SPI. The last bit of the data byte commits the setting. The two
+backlight controls follow the physical panels across a display swap.
+An unlit panel appears black. Capture into VRAM continues normally.
+
+Stereo output models the built-in speakers. ARM7 POWCNT2 bit 0 gates
+them. The amplifier mute bit works while the amplifier is enabled.
+The original DS can still produce faint sound with the amplifier disabled.
+The model uses one sixty-fourth of the signal for that case. These
+controls leave the mixer and guest audio capture running.
+
+Setting power bit 6 stops guest execution until reset, even if an enabled
+lid interrupt arrives. The host retains the last complete frame and can
+still issue STOP. The [loader test](sim/loader.cpp) holds the data of an
+ARM9 write across shutdown, releases the write during STOP, checks
+readback and boots Probe. The usual incomplete flash erase check still
+applies.
+
 ## Devices and limits
 
 | Block | Implemented behaviour | Open work |

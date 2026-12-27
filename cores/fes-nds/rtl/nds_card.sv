@@ -8,7 +8,7 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
     input  logic [1:0][3:0] wstrb,
     output logic [1:0] hit, dma_req,
     output logic [1:0][31:0] rdata, events,
-    output logic rom_valid, wifi_power,
+    output logic rom_valid, wifi_power, speaker_power,
     output logic [31:0] rom_addr,
     input  logic rom_ready,
     input  logic [31:0] rom_rdata,
@@ -30,6 +30,7 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
     logic [1:0] power7;
     logic [5:0] wifi_wait;
     assign wifi_power = power7[1];
+    assign speaker_power = power7[0];
     localparam logic [31:0] POWER = 32'h04000304;
     wire owner = shared[11];
     wire [31:0] a = addr[owner], data = wdata[owner];

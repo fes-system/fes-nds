@@ -67,6 +67,11 @@ module nds_bus (
     logic [31:0] local_data;
     // ce keeps the RTC and lid detector running. A pending transfer may
     // finish in the backing store while asleep. Only bus_ce can retire it.
+    // Shutdown also stops guest clocks, but PM bit 6 stays set while
+    // SPI is stopped. Only guest reset can release it. Leave ownership
+    // and draining of issued transfers with the backing port and loader.
+    logic lid_sleep, power_off;
+    assign sleeping = lid_sleep || power_off;
     assign bus_ce = ce && !sleeping;
     wire sleep_tick = ce && sleeping;
     wire arm9_ce = cpu_ce && !sleeping;
@@ -77,24 +82,29 @@ module nds_bus (
         .dtcm_enable, .itcm_enable, .dtcm_load, .itcm_load, .cp15_dtcm, .cp15_itcm,
         .hit(local9), .ready(local_ready), .rdata(local_data)
     );
-    logic wifi_hit, wifi_irq, wifi_power;
+    logic wifi_hit, wifi_irq, wifi_power, speaker_power;
     logic [31:0] wifi_data;
     nds_wifi wifi (
         .clk, .reset, .ce(bus_ce), .power(wifi_power), .valid(io_sel[1]), .addr(a[1]),
         .wdata(d[1]), .wstrb(lanes[1]), .hit(wifi_hit), .irq(wifi_irq), .rdata(wifi_data)
     );
     nds_card card (
-        .wifi_power,
+        .wifi_power, .speaker_power,
         .rom_valid, .rom_addr, .rom_ready, .rom_rdata,
         .save_kind, .save_valid, .save_write, .save_erasing, .save_addr, .save_wdata, .save_ready, .save_rdata, .rtc_bcd,
         .clk, .reset, .ce(bus_ce), .sleep_tick, .valid(io_sel), .addr(a), .wdata(d), .wstrb(lanes),
         .hit(card_hit), .dma_req(card_dma), .rdata(card_data), .events(card_events)
     );
 
-    // Keep an entry-edge sample, then silence the held DAC value.
+    // Physical speakers, downstream of the DAC and internal sound capture.
+    // On the original DS mute only works with the amplifier enabled.
+    // Approximate its faint disabled output at 1/64 level. Preserve a
+    // sample coincident with lid sleep, then silence the held DAC value.
     logic signed [15:0] dac_left, dac_right;
-    assign left = sleeping && !sample_valid ? 16'sd0 : dac_left;
-    assign right = sleeping && !sample_valid ? 16'sd0 : dac_right;
+    logic [1:0] amplifier;
+    wire mute = !speaker_power || (&amplifier) || power_off || (lid_sleep && !sample_valid);
+    assign left = mute ? 16'sd0 : amplifier[0] ? dac_left : dac_left >>> 6;
+    assign right = mute ? 16'sd0 : amplifier[0] ? dac_right : dac_right >>> 6;
     nds_audio sound (
         .clk, .reset, .ce(bus_ce), .valid(io_sel[1]), .addr(a[1]), .wdata(d[1]), .wstrb(lanes[1]),
         .hit(audio_hit), .rdata(audio_data), .mem_valid(audio_req), .mem_addr(audio_addr),
@@ -115,7 +125,7 @@ module nds_bus (
         .swap_read, .display_req, .display_first, .line_start, .vram9_data, .vram9_reply,
         .firmware_present, .firmware_data, .firmware_addr,
         .clk, .reset, .ce(bus_ce), .sleep_tick, .valid(io_sel), .addr(a), .wdata(d), .wstrb(lanes),
-        .rdata(io_data), .hit(io_hit), .stall(io_stall), .irq, .wake(unused_wake), .lid_wake,
+        .rdata(io_data), .hit(io_hit), .stall(io_stall), .irq, .wake(unused_wake), .lid_wake, .amplifier, .power_off,
         .external_events(events), .wramcnt, .gx_request, .vblank_start(vblank), .hblank_start(hblank),
         .mic_sample, .keys, .pen_down, .lid_closed, .touch_x, .touch_y,
         .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb
@@ -127,10 +137,10 @@ module nds_bus (
     always_ff @(posedge clk) begin
         if (reset) begin
             halt7 <= 0;
-            sleeping <= 0;
+            lid_sleep <= 0;
         end else if (ce) begin
-            if (lid_wake) sleeping <= 0;
-            else if (haltcnt && d[1][15:14] == 3) sleeping <= 1;
+            if (lid_wake) lid_sleep <= 0;
+            else if (haltcnt && d[1][15:14] == 3) lid_sleep <= 1;
             if (unused_wake[1]) halt7 <= 0;
             else if (bus_ce && haltcnt && d[1][15:14] == 2) halt7 <= 1;
         end

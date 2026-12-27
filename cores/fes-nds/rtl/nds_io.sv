@@ -7,7 +7,8 @@ module nds_io (
     input logic [7:0] firmware_data,
     output logic [17:0] firmware_addr,
     input  logic clk, reset, ce, sleep_tick,
-    output logic lid_wake,
+    output logic lid_wake, power_off,
+    output logic [1:0] amplifier,
     input  logic [1:0] valid, swap_read,
     input  logic [1:0][31:0] addr, wdata,
     input  logic [1:0][3:0] wstrb,
@@ -42,6 +43,8 @@ module nds_io (
     logic [8:0] line;
     logic gx_irq, video_hit, video_ready, video_owner, video_locked, round_robin;
     logic pen_irq_n;
+    logic [1:0] backlight;
+    logic [14:0] panel_top, panel_bottom;
     logic [1:0] video_req, aux_hit;
     logic [1:0][31:0] aux_data, aux_events;
     logic [1:0][31:0] video_data;
@@ -58,7 +61,7 @@ module nds_io (
         .firmware_present, .firmware_data, .firmware_addr,
         .clk, .reset, .ce, .valid(request), .addr, .wdata, .wstrb,
         .keys, .pen_down, .pen_irq_n, .touch_x, .touch_y, .mic_sample,
-        .hit(aux_hit), .rdata(aux_data), .events(aux_events)
+        .backlight, .amplifier, .power_off, .hit(aux_hit), .rdata(aux_data), .events(aux_events)
     );
 
     // A video RAM read owns the port for its address and data cycles.
@@ -91,8 +94,13 @@ module nds_io (
         .wdata(wdata[chosen]), .wstrb(wstrb[chosen]),
         .gx_irq, .gx_request, .display_req, .display_first, .hit(video_hit), .ready(video_ready),
         .rdata(video_data[0]), .rdata7(video_data[1]), .vram9_data, .vram9_reply,
-        .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb
+        .pixel_valid, .pixel_x, .pixel_y, .top_rgb(panel_top), .bottom_rgb(panel_bottom)
     );
+    // Model an unlit panel as black. PM bits select physical panels
+    // after POWCNT1 swap, leaving scan timing and VRAM capture alone.
+    assign top_rgb = backlight[1] && !power_off ? panel_top : 15'd0;
+    assign bottom_rgb = backlight[0] && !power_off ? panel_bottom : 15'd0;
+
     nds_ipc ipc (
         .clk, .reset, .ce, .sync_write, .send_word, .read_word, .control_write,
         .wdata, .sync_value, .control, .receive, .events(ipc_events)

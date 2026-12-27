@@ -636,6 +636,118 @@ static void sleep_mode(Bus& b) {
     check(!b.d.sleeping && !b.access(arm7, flags), "sleep reset without enable");
 }
 
+static void power_management(Bus& b) {
+    constexpr uint32_t spi=0x040001c0, power=0x04000304, bias=0x04000504;
+    auto byte = [&](unsigned control, unsigned value) {
+        b.access(arm7,spi,control,3);
+        b.access(arm7,spi,value<<16,4);
+        b.until(b.cycle+64);
+    };
+    auto pm = [&](unsigned reg, unsigned value=0) {
+        byte(0x8800,reg);
+        byte(0x8000,value);
+        return b.access(arm7,spi)>>16;
+    };
+    auto panel = [&](unsigned upper, unsigned lower) {
+        for (int n=0;n<640;++n) {
+            b.step();
+            if (!b.d.pixel_valid) continue;
+            check(b.d.top_rgb==upper && b.d.bottom_rgb==lower,"physical backlights or display swap");
+            return;
+        }
+        throw std::runtime_error("backlight stopped raster");
+    };
+    auto stereo = [&](int expected) {
+        b.until((b.cycle/1024+1)*1024);
+        check(b.d.sample_valid && int16_t(b.d.left)==expected && int16_t(b.d.right)==expected,
+              "speaker level or sample cadence");
+    };
+
+    b.reset();
+    check(pm(0x80)==0x0d && b.access(arm7,power)==1,"PM and speaker defaults");
+    b.access(arm9,power,0x8203,3);
+    b.access(arm9,0x04000000,0x10000,15);
+    b.access(arm9,0x04001000,0x10000,15);
+    b.access(arm9,0x05000000,31,3);
+    b.access(arm9,0x05000400,992,3);
+    b.until(b.cycle+12); // allow both palette writes to reach the pixel pipeline
+    panel(31,992);
+    pm(0,5);
+    panel(0,992);
+    b.access(arm9,power,0x0203,3);
+    panel(0,31);
+    pm(0,9);
+    panel(992,0);
+    pm(0,1);
+    panel(0,0);
+    pm(4,0xbd); // mirrored PM0, LED bits, reserved bit 7
+    check(pm(0x80)==0x3d,"power mirror or reserved bit");
+    panel(992,31);
+
+    // Nonzero bias produces sound even with SOUNDCNT master disabled.
+    b.access(arm7,bias,0x220,3);
+    stereo(2048);
+    pm(0,0x0f);
+    check(!b.d.left && !b.d.right,"mute left stale sample");
+    stereo(0);
+    pm(0,0x0c);
+    stereo(32);
+    b.access(arm7,bias,0x1e0,3);
+    pm(0,0x0e);
+    stereo(-32); // muted bit only acts with the amplifier enabled
+    pm(0,0x0d);
+    stereo(-2048);
+    b.access(arm7,power,2,1);
+    stereo(0);
+    b.access(arm7,power,3,1);
+    stereo(-2048);
+
+    // A withdrawn shutdown byte must not latch. A complete one holds
+    // the machine even across an enabled lid-open interrupt.
+    b.d.lid_closed=1;
+    b.access(arm7,ie,1u<<22,4);
+    for (bool cancel : {true,false}) {
+        byte(0x8800,0);
+        b.access(arm7,spi,0x004d8000,7);
+        b.until(b.cycle+63);
+        check(!b.d.sleeping && b.d.left,"early shutdown");
+        if (cancel) {
+            b.access(arm7,spi,0,3);
+            check(pm(0x80)==0x0d,"cancelled shutdown");
+        } else b.step();
+    }
+    check(b.d.sleeping && !b.d.left && !b.d.right,"power off");
+    b.d.lid_closed=0;
+    for (int n=0;n<2200;++n)
+        check(!b.step({main_ram,1,15}) && b.d.sleeping && !b.d.sample_valid &&
+              !b.d.pixel_valid && !b.d.left && !b.d.right,"activity after shutdown");
+    check(b.writes.empty(),"store escaped shutdown");
+    b.reset(); // synchronous reset without ce
+    check(!b.d.sleeping && pm(0x80)==0x0d && b.access(arm7,power)==1,"power reset");
+    panel(0x7fff,0x7fff);
+    stereo(0);
+
+    // Mute the speakers while a looping PCM16 voice plays on the left.
+    // The internal capture tap still has to write both samples unaltered.
+    pm(0,0x0f);
+    for (unsigned i=0;i<16;i+=4) b.ram(i)=0x20002000;
+    b.access(arm7,0x04000500,0x807f,3);
+    b.access(arm7,0x04000404,main_ram,15);
+    b.access(arm7,0x04000408,0xfe00,15);
+    b.access(arm7,0x0400040c,4,15);
+    b.access(arm7,0x04000400,0xa800007f,15);
+    for (int i=0;i<5;++i) stereo(0);
+    b.access(arm7,0x04000510,main_ram+0x100,15);
+    b.access(arm7,0x04000514,1,3);
+    b.access(arm7,0x04000418,0xfe00,3);
+    b.access(arm7,0x04000508,0x84,1);
+    for (int i=0;i<3;++i) stereo(0);
+    check(b.writes.size()==1 && b.ram(0x100)==0x20002000,"speaker mute affected capture");
+    pm(0,0x0d);
+    check(b.d.left==0x2000 && !b.d.right,"muted voice lost on release");
+    std::puts("PASS PM lights after LCD swap, speaker mute and gain, capture, shutdown, lid and cold reset");
+}
+
 int main() {
     try {
         Bus b;
@@ -651,6 +763,7 @@ int main() {
         replies(b);
         halt(b);
         sleep_mode(b);
+        power_management(b);
         std::puts("PASS: DS mappings, waits, TCM, BIOS, two DMA controllers, priority, repeat, display FIFO, Wi-Fi, HALT and system sleep");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "FAIL: %s\n", e.what());
