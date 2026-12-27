@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Run the DS identity checks against the assembled FES package codec."""
+import hashlib
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from boards.de25nano.nds import assembly, test_identity
+from boards.de25nano.scanout import machine_findings, nds_bank
+
+
+class NdsIdentityTest(unittest.TestCase):
+    def test_signoff_sources_match_the_assembled_board(self):
+        # Check both reviews before a fit. The family basis table binds
+        # source paths while the Bank B review binds the staged wrapper.
+        fes = Path(__file__).resolve().parents[3]
+        captured = assembly.capture(fes)
+        table = machine_findings.bases("fes.nds")
+        inputs = {path: hashlib.sha256(captured[assembly.MODULE + "/" + path]).hexdigest()
+                  for path in (*table.SOURCES, table.TABLE)}
+        bound = machine_findings.sources({"source_inputs": inputs}, table)
+        self.assertEqual(bound["boards/de25nano/nds/nds_emif.sv"],
+                         nds_bank.PINNED["fes_fpga_ddr/nds_emif.sv"])
+
+    def test_endpoint_tension_variants(self):
+        bases = machine_findings.bases("fes.nds").BASES
+        prefix = "soc_inst|subsys_periph|fes_scanout|fes_scanout|session|"
+
+        def review(node, root=prefix):
+            report = ("; TMC-20602 - Endpoint tension ; Low ; 1 ;\n"
+                      "Status: Failed\n; TMC-20602 - Endpoint tension ;\n"
+                      f"; Register Name ; Waived ;\n; {root}{node} ; ;\n")
+            return machine_findings.review(report, "", bases)
+
+        site = "BLOCK_INPUT_MUX_PASSTHROUGH_X113_Y22_N0_I3_dff"
+        bank = "fpga_ddr|bank|port_reset|"
+        result, = review("sync_regs[1]~" + site, bank)
+        self.assertEqual(result["violations"], 1)
+        for node in ("sync_regs[0]~" + site, "sync_regs[1]~DUPLICATE_" + site, "sync_regs[1]~" + site + "_q"):
+            with self.subTest(node=node), self.assertRaisesRegex(machine_findings.BuildError, "matches 0 bases"):
+                review(node, bank)
+
+        phase = "loader|guest|machine|phase"
+        for node in ("port|stopping~BLOCK_INPUT_MUX_PASSTHROUGH_X95_Y14_N0_I61_dff",
+                     "port|stopping~C4_X99_Y11_N0_I21_dff",
+                     "loader|guest|machine|bus_ce~" + site, "loader|backing_reset~0_" + site,
+                     "fraction[12]~DUPLICATE_" + site, "fraction[13]~" + site, "fraction[14]~" + site,
+                     "fraction[15]~" + site, "fraction[24]~" + site,
+                     "LessThan_0~1_BLOCK_INPUT_MUX_PASSTHROUGH_X118_Y29_N0_I57_dff",
+                     "LessThan_0~2_BLOCK_INPUT_MUX_PASSTHROUGH_X112_Y16_N0_I37_dff",
+                     "LessThan_0~3_" + site, "LessThan_0~4_" + site,
+                     "LessThan_0~6_BLOCK_INPUT_MUX_PASSTHROUGH_X113_Y22_N0_I61_dff",
+                     "LessThan_0~5_BLOCK_INPUT_MUX_PASSTHROUGH_X108_Y17_N0_I57_dff",
+                     "fraction[26]~BLOCK_INPUT_MUX_PASSTHROUGH_X108_Y17_N0_I61_dff",
+                     "loader|guest|machine|i19~BLOCK_INPUT_MUX_PASSTHROUGH_X96_Y17_N0_I3_dff",
+                     "LessThan_0~1xsyn_BLOCK_INPUT_MUX_PASSTHROUGH_X105_Y33_N0_I53_dff",
+                     "loader|stop~1_BLOCK_INPUT_MUX_PASSTHROUGH_X96_Y15_N0_I75_dff",
+                     "LessThan_0~3xsyn_BLOCK_INPUT_MUX_PASSTHROUGH_X102_Y7_N0_I66_dff",
+                     "fraction[21]~BLOCK_INPUT_MUX_PASSTHROUGH_X105_Y10_N0_I60_dff",
+                     "fraction[22]~BLOCK_INPUT_MUX_PASSTHROUGH_X108_Y7_N0_I4_dff",
+                     "fraction[13]~R6_X103_Y7_N0_I12_dff", "fraction[14]~R6_X103_Y7_N0_I14_dff",
+                     "fraction[15]~R4_X103_Y7_N0_I18_dff",
+                     phase, phase + "~DUPLICATE"):
+            with self.subTest(node=node):
+                result, = review(node)
+                self.assertEqual(result["violations"], 1)
+        for node in ("port|pause~" + site, "port|stopping~" + site + "~DUPLICATE",
+                     "loader|guest|machine|i18~" + site, "loader|guest|machine|i19",
+                     "loader|guest|machine|i19~" + site + "~DUPLICATE",
+                     "loader|guest|i19~" + site, "fraction[25]~" + site, "fraction[27]~" + site,
+                     "port|stopping~C5_X99_Y11_N0_I21_dff", "port|pause~C4_X99_Y11_N0_I21_dff",
+                     "port|stopping~C4_X99_Y11_N0_I21_dff~DUPLICATE", "stopping~C4_X99_Y11_N0_I21_dff",
+                     "loader|guest|machine|bus_ce", "loader|guest|machine|bus_ce~DUPLICATE_" + site,
+                     "loader|backing_reset~1_" + site, "loader|guest|backing_reset~0_" + site,
+                     "fraction[13]~DUPLICATE_" + site, "fraction[16]~" + site,
+                     "LessThan_0~0_" + site, "LessThan_0~2xsyn_" + site,
+                     "LessThan_0~2_" + site + "_q", "LessThan_0~2_C8_X112_Y16_N0_I37_dff",
+                     "loader|stop~0_" + site, "loader|stop~2_" + site,
+                     "loader|stop~1_" + site + "_q", "port|stop~1_" + site,
+                     "LessThan_0~1xsyn_" + site + "_q",
+                     "LessThan_0~7_" + site, "LessThan_1~4_" + site,
+                     "LessThan_0~6_" + site.replace("_N0", ""),
+                     "LessThan_0~4xsyn_" + site, "fraction[23]~" + site,
+                     "fraction[20]~" + site, "fraction[21]~DUPLICATE_" + site,
+                     "fraction[21]~" + site + "_q", "fraction[21]~C4_X94_Y11_N0_I0_dff",
+                     "fraction[15]~R6_X103_Y7_N0_I18_dff", "fraction[12]~R6_X103_Y7_N0_I12_dff",
+                     "fraction[13]~R6_X103_Y7_N0_I12_dff~DUPLICATE", "fraction[14]~R6_X103_Y7_I14_dff",
+                     phase + "~DUPLICATE1", "machine|phase~DUPLICATE"):
+            with self.subTest(node=node), self.assertRaisesRegex(machine_findings.BuildError, "matches 0 bases"):
+                review(node)
+
+    def test_assembly(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "OWNER").write_text("owner: fes-nds / CI\npurpose: assembly identity\nwhen: after test\n")
+            test_identity.run(root)
+
+    def test_assembled_sources(self):
+        module = Path(__file__).resolve().parents[1]
+        core = module / "cores/fes-nds"
+        sources = subprocess.check_output(
+            ["make", "--no-print-directory", "-s", "-o", "build/fes_hps_ddr_guard.v", "session-sources"],
+            cwd=core, text=True)
+        self.assertIn(module / "cores/fes-common/rtl/arm/fes_arm.sv",
+                      [(core / name).resolve() for name in sources.splitlines()])

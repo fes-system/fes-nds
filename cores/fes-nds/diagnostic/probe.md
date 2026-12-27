@@ -24,6 +24,12 @@ CPSR and SPSR, uses the IRQ stack, acknowledges IF and returns with
 `subs pc,lr,#4`. Mainline code checks the original SP, LR and system mode
 after VBlank.
 
+ARM9 then copies a short ARM and Thumb routine to VRAM A in LCDC mode.
+An ARM swap replaces one word, then Thumb code polls DISPSTAT until a
+second timer interrupt. The handler checks that it interrupted Thumb code
+in the video window. The caller verifies the old and new words and the
+VBlank interrupt enable bit.
+
 ARM9 uses repeated one-word card DMA to copy the block into main RAM at
 `0x02011000`, waits for the transfer-complete interrupt, and checks all
 128 words and the zero after them. It sends the buffer address by IPC.
@@ -51,3 +57,4 @@ entry state or found no enabled pending source.
 | 4 | Card payload | VBlank and return state |
 | 5 | IPC response | |
 | 6 | VBlank and return state | |
+| 7 | LCDC fetch, swap and Thumb IRQ return | |

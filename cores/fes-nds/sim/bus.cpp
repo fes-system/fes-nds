@@ -58,9 +58,21 @@ struct Bus {
         std::fill(memory.begin(), memory.end(), 0);
     }
 
-    // Return the accepted CPU mask. Check the memory contract on every
-    // cycle, including DMA beats that do not acknowledge either CPU.
-    unsigned step(Access a = {}, Access b = {}, bool ready = true, bool ce = true) {
+    void retire9() {
+        d.clk = d.ce = 0;
+        d.cpu_ce = 1;
+        d.eval();
+        check(d.reply9 && (d.ready & 1) && !(d.hold_cpu & 1), "missing ARM9 reply");
+        result = (result & 0xffffffff00000000ull) | uint32_t(d.rdata);
+        d.clk = 1;
+        d.eval();
+        check(!d.reply9, "ARM9 reply repeated");
+    }
+
+    // Return the CPU mask completed on this bus tick and, by default,
+    // the following ARM9 edge. DMA uses only the raw bus response.
+    unsigned step(Access a = {}, Access b = {}, bool ready = true, bool ce = true,
+                  bool retire = true) {
         // Between bus enables VRAM commits the previous write and Wi-Fi
         // samples the next ARM7 or DMA request for a synchronous read.
         d.valid = (a.addr != 0) | ((b.addr != 0) << 1);
@@ -104,6 +116,13 @@ struct Bus {
         d.clk = 1;
         d.eval();
         cycle += ce;
+        if (ce && d.reply9) {
+            check(!(accepted & 1) && !a.strobe && a.addr, "unexpected ARM9 reply");
+            if (retire) {
+                retire9();
+                accepted |= 1;
+            }
+        }
         return accepted;
     }
 
@@ -379,6 +398,29 @@ static void display(Bus& b) {
     check(!(b.access(arm9, dma(3)+8) & enable), "display DMA still active at VBlank");
 }
 
+static void sound_reads(Bus& b) {
+    b.reset();
+    constexpr uint32_t sound = 0x04000400;
+    for (unsigned n=0; n<16; ++n)
+        b.access(arm7, sound+16*n, (n<<16)|(n+1), 15);
+    for (unsigned n=0; n<16; ++n) {
+        Access read{sound+16*(15-n)};
+        if (n&1) b.step({}, read, false, false);
+        check(b.step({wramstat}, read) == 3 &&
+              (b.result>>32) == (((15-n)<<16)|(16-n)), "ARM7 sound register select");
+        check(b.access(arm7, read.addr+4) == 0, "write-only sound address");
+    }
+    // Master control and bias are contiguous. DMA takes both words
+    // under memory waits and delivers its normal completion interrupt.
+    b.access(arm7, sound+0x100, 0x807f, 3);
+    b.access(arm7, sound+0x104, 0x123, 3);
+    b.setup(arm7, 0, sound+0x100, main_ram+32);
+    b.access(arm7, dma(0)+8, enable|irq|words|2, 15);
+    b.drain();
+    check(b.ram(32) == 0x807f && b.ram(36) == 0x123, "ARM7 sound DMA readback");
+    check(b.access(arm7, flags) & (1<<8), "ARM7 sound DMA IRQ");
+}
+
 static void wireless(Bus& b) {
     b.reset();
     b.access(arm7, 0x04000304, 3, 1);
@@ -404,6 +446,70 @@ static void wireless(Bus& b) {
     b.drain();
     check(b.writes == std::vector<uint32_t>{4,12} && b.ram(4) == b.ram(0) &&
           b.ram(12) == b.ram(0), "Wi-Fi DMA channel selection");
+}
+
+static void replies(Bus& b) {
+    constexpr uint32_t fifo = 0x04000184, send = 0x04000188, receive = 0x04100000;
+    constexpr uint32_t a = 0x541289ef, c = 0x638d244e;
+    b.reset();
+    for (int cpu : {arm9, arm7}) b.access(cpu, fifo, 0x8000, 3);
+    b.access(arm7, send, a, 15);
+    b.access(arm7, send, c, 15);
+    // Pop one word while ARM7 waits for RAM. Neither request advances
+    // again across stopped clocks. The second word must still be there.
+    check(!b.step({receive}, {main_ram}, false, true, false), "early IPC completion");
+    for (int n = 0; n < 7; ++n) {
+        b.step({receive}, {main_ram}, false, false);
+        check(b.d.reply9 && !(b.d.transaction_valid & 1) &&
+              uint32_t(b.result) == a, "unstable IPC reply");
+    }
+    b.retire9();
+    check(uint32_t(b.result) == a && b.step({receive}, {main_ram}) == 3 &&
+          uint32_t(b.result) == c, "IPC pop or RAM wait lost");
+
+    // HBlank starts DMA on the exact tick of the IME read. The reply
+    // returns once before DMA blocks the next CPU RAM request.
+    constexpr uint32_t lcdc = 0x06800000;
+    b.reset();
+    b.access(arm9, wramstat, 0x00820080, 15);
+    b.access(arm9, lcdc, a, 15);
+    b.setup(arm9, 0, lcdc, main_ram+4);
+    b.access(arm9, dma(0)+8, enable | words | irq | (2u << 27) | 1, 15);
+    b.access(arm9, ie, 1u << 8, 15);
+    b.access(arm9, ime, 1, 1);
+    b.until(1605);
+    check(!b.step({ime}, {}, true, true, false), "early IME reply");
+    b.retire9();
+    check(uint32_t(b.result) == 1 && !b.step({main_ram}), "DMA bypassed CPU hold");
+    b.drain();
+    check(b.ram(4) == a && (b.d.irq & 1) && (b.access(arm9, flags) & 0x100),
+          "DMA raw video read or IRQ reply");
+
+    // A competing ARM7 register access cannot split an ARM9 video
+    // swap, either on a delayed register or the direct VRAM reply.
+    b.access(arm7, wramstat);
+    b.d.lock_next = 1;
+    check(!b.step({wramstat}, {wramstat}, true, true, false), "early register SWP");
+    b.step({wramstat}, {wramstat}, true, false);
+    b.retire9();
+    b.d.lock_next = 0;
+    check(uint32_t(b.result) == 0x00820080 &&
+          b.step({wramstat,0x008a0080,15}, {wramstat}) == 1 &&
+          b.step({}, {wramstat}) == 2, "register SWP lost ownership");
+
+    b.d.lock_next = 1;
+    check(!b.step({lcdc}, {wramstat}) && b.step({lcdc}, {wramstat}, true, true, false) == 1 &&
+          !b.d.reply9 && uint32_t(b.result) == a, "delayed VRAM swap read");
+    b.d.lock_next = 0;
+    check(b.step({lcdc,c,15}, {wramstat}) == 1 &&
+          b.step({}, {wramstat}) == 2, "VRAM swap lost ownership");
+    const Access fetch{lcdc, 0, 0, true};
+    check(!b.step(fetch) && b.step(fetch, {}, true, true, false) == 1 &&
+          !b.d.reply9 && uint32_t(b.result) == c, "VRAM fetch data or timing");
+
+    check(!b.step({ime}, {}, true, true, false) && b.d.reply9, "missing IME reply");
+    b.reset();
+    check(!b.d.reply9 && !b.access(arm9, ime), "stale reply after stopped reset");
 }
 
 static void video_ports(Bus& b) {
@@ -468,7 +574,9 @@ int main() {
         immediate(b);
         triggered(b);
         display(b);
+        sound_reads(b);
         wireless(b);
+        replies(b);
         halt(b);
         std::puts("PASS: DS mappings, waits, TCM, BIOS, two DMA controllers, priority, repeat, display FIFO, Wi-Fi and HALT");
     } catch (const std::exception& e) {

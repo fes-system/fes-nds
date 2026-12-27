@@ -1,6 +1,6 @@
 # Original DS machine
 
-[nds_machine](rtl/nds_machine.sv) instantiates two [shared FES processors](https://github.com/fes-system/fes/blob/255ec1fac4b275a27eae399b6b1db1dfb7700f1a/sources/misteross/cores/fes-common/rtl/arm/README.md).
+[nds_machine](rtl/nds_machine.sv) instantiates two [shared FES processors](https://github.com/fes-system/fes/blob/62731327b6f8ec1aed089cee2ba40c68c15af276/sources/misteross/cores/fes-common/rtl/arm/README.md).
 Port 0 runs the ARMv5TE subset for ARM9. Port 1 runs ARMv4T for ARM7. All
 RAM mapping, clock enables, arbitration, device state and rendering belong to
 this family. Register definitions follow the published [GBATEK hardware descriptions](https://mgba-emu.github.io/gbatek/#ds-technical-data).
@@ -11,7 +11,7 @@ The models still need comparison with a physical DS.
 The [loader](sim/image.h) checks file extents, instruction alignment, destination
 bounds, RAM mirrors, overlaps and entry points before running a program. It
 copies both segments and the header, initializes shared boot records, and
-starts the processors in separate [original stubs](https://github.com/fes-system/fes/blob/255ec1fac4b275a27eae399b6b1db1dfb7700f1a/sources/libmister-runtime/src/native/de25_nds_bootstrap.S).
+starts the processors in separate [original stubs](https://github.com/fes-system/fes/blob/62731327b6f8ec1aed089cee2ba40c68c15af276/sources/libmister-runtime/src/native/de25_nds_bootstrap.S).
 The stubs set up banked stacks, power the display engines and configure ARM9
 TCM, then branch to the two entries.
 Images must contain directly executable ARM or Thumb code. Software using BIOS
@@ -37,6 +37,15 @@ if the other processor changes WRAM ownership. Video memories arbitrate separate
 A processor reserves its writable RAM or video port from a swap read
 through the matching write. The bus test races two swap requests against
 a pending DMA transfer and injects stalls between the beats.
+
+ARM9 reads of peripheral registers, palettes and OAM take effect on the
+bus tick. ARM9 consumes the registered value on the next enabled master
+edge, before another bus tick. A queued DMA cannot block that reply.
+This extra edge can delay a following access. ARM9 VRAM reads use the
+existing registered bank data directly, preserving the fetch cadence of
+code in LCDC mode. ARM7, DMA, RAM and TCM use their direct return paths.
+The bus test covers FIFO side effects, a stopped reply, simultaneous
+DMA startup, reset and a contended video swap.
 
 The ARM7 and its DMA controller present the next request before the free
 master edge between bus enables. [Wi-Fi RAM](rtl/nds_wifi.sv) reads both
@@ -230,7 +239,10 @@ and checks the colors on both sides of the change.
 draws opaque groups first and supports automatic or manual translucent
 ordering. The rasterizer applies depth and polygon-ID tests, translucent
 blending, wireframe and shadow masks. Four rolling rows supply neighbors
-for [edge marking and fog](rtl/nds_video_fx.sv). On the first free edge
+for [edge marking and fog](rtl/nds_video_fx.sv). Reset invalidates all four
+slots. On the first frame GX is transparent on lines 0 and 1 because
+rendering starts with line 2. Unbuilt neighbors use the current rear-plane
+ID and depth for edge comparisons. On the first free edge
 after a center read, the depth selects both fog densities and the
 interpolation fraction. A pause holds these values while the row port
 reads the right neighbor. Edge marking and fog blending still finish on
@@ -270,7 +282,7 @@ remain open. Textured shadows need further comparison.
 
 ## DE25 integration
 
-The [DE25 memory budget](https://github.com/fes-system/fes/blob/255ec1fac4b275a27eae399b6b1db1dfb7700f1a/sources/misteross/boards/de25nano/dreamcast/README.md#L435)
+The [DE25 memory budget](https://github.com/fes-system/fes/blob/62731327b6f8ec1aed089cee2ba40c68c15af276/sources/misteross/boards/de25nano/dreamcast/README.md#L435)
 is 358 M20Ks before shell use. The DS has 656 KiB of VRAM alone. Main RAM,
 WRAM, BIOS, card, save and firmware are external interfaces here.
 The [Bank B bridge](backing.md) and [host loader](loader.md) connect
@@ -279,9 +291,11 @@ Its [64-byte register port](../../boards/de25nano/nds/README.md#host-registers)
 controls the loader, clock seed, input and pause. A second 64-byte port
 uses the FES window controller to grant and reclaim capture memory.
 The session publishes paired panel frames and stereo samples there.
-Physical memory bandwidth, fit, clock integration,
-pen mapping, runtime launch and a producer for
+The [native producer](../../boards/de25nano/producers/build_nds_package.py)
+uses the standard computer mailbox with a separate loader interface.
+The [first hardware run](../../boards/de25nano/nds/README.md#first-hardware-run)
+covered launch, pen input and EEPROM persistence. Sustained memory
+bandwidth and migration to
 [fes.core 2.0 and format 6](https://github.com/fes-system/fes/blob/main/docs/adr/0016-unified-core-abi-and-declarative-slots.md)
-remain open. Replace standalone CI with the family assembly workflow
-when a board recipe exists. The distribution pin needs a timed, sealed
-package and hardware acceptance.
+remain open. The distribution pin needs a timed, sealed package and
+hardware acceptance.

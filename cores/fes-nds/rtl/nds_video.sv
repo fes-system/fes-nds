@@ -10,7 +10,8 @@ module nds_video (
     input  logic [31:0]  addr, addr7, wdata,
     input  logic [3:0]   wstrb,
     output logic         hit, ready, gx_irq, gx_request, display_req, display_first,
-    output logic [31:0]  rdata, rdata7,
+    output logic [31:0]  rdata, rdata7, vram9_data,
+    output logic         vram9_reply,
     output logic         pixel_valid,
     output logic [7:0]   pixel_x, pixel_y,
     output logic [14:0]  top_rgb, bottom_rgb
@@ -40,11 +41,12 @@ module nds_video (
     logic [11:0][31:0] result;
     logic [8:0][11:0][31:0] bank_data;
     logic [8:0][31:0] cpu_data;
-    logic [31:0] vram_data, vram_q, vram7_q;
+    logic [31:0] vram_data, vram7_q;
     // Only the VRAM banks share an address mux. Engine and GX registers
     // are always addressed from port 0 and are disabled during ARM7 grants.
     wire [31:0] shared_addr = arm7 ? addr7 : addr;
-    wire vram = shared_addr[31:24] == 8'h06;
+    // Decode the region before selecting the port for the wait cycle.
+    wire vram = arm7 ? addr7[31:24] == 8'h06 : addr[31:24] == 8'h06;
     wire pal = !arm7 && addr[31:24] == 8'h05;
     wire oam = !arm7 && addr[31:24] == 8'h07;
     wire mem_read = valid && !reset && (vram || pal || oam) && wstrb == 0;
@@ -67,7 +69,7 @@ module nds_video (
         rdata = engine_read[0] | engine_read[1];
         if (gx_sel) rdata = gx_data;
         if (cap_sel) rdata = cap_control;
-        if (vram) rdata = vram_q;
+        if (vram) rdata = vram9_data;
         if (power_sel) rdata = {16'd0, a_upper, 5'd0, powered[1], 5'd0, gx_power, powered[0], lcd_on};
         if (config_a) rdata = banks[3:0];
         if (config_e) rdata = {8'd0, banks[6:4]};
@@ -82,8 +84,12 @@ module nds_video (
             a_upper <= 0;
             lcd_on <= 0;
             wait_read <= 0;
+            vram9_reply <= 0;
         end else if (ce) begin
             wait_read <= mem_read && !wait_read;
+            // Tag only the ARM9 VRAM data phase. The arbiter keeps
+            // this port through the reply at the next bus enable.
+            vram9_reply <= mem_read && !wait_read && vram && !arm7;
             if (write && !arm7) begin
                 if (power_sel && wstrb[0]) {gx_power, powered[0], lcd_on} <= wdata[3:0];
                 if (power_sel && wstrb[1]) {a_upper, powered[1]} <= {wdata[15], wdata[9]};
@@ -136,7 +142,7 @@ module nds_video (
         if (!ce) begin
             // VRAM reads always have an address enable before the reply.
             // Separate bank selection from CPU fetch decode on this edge.
-            vram_q <= vram_data;
+            vram9_data <= vram_data;
             vram7_q <= cpu_data[2] | cpu_data[3];
             bg_q <= result[1:0];
             texture_q <= result[10:9];

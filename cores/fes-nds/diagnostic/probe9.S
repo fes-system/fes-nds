@@ -84,6 +84,52 @@ local_return:
     tst r7, #8
     beq fail9
 
+    @ Fetch ARM and Thumb directly from LCDC, outside ITCM. The timer
+    @ returns to the Thumb loop after an atomic swap on the same bank.
+    mov r12, #7
+    str r12, [r4]
+    mov r0, #0x80
+    str r0, [r8, #0x240]
+    ldr r3, =0x06800000
+    adr r0, video_code
+    mov r1, r3
+    mov r2, #(video_return - video_code) / 4
+copy_video:
+    ldr r11, [r0], #4
+    str r11, [r1], #4
+    subs r2, #1
+    bne copy_video
+    add r2, r3, #0x100
+    mov r0, #0x55
+    str r0, [r2]
+    mov r1, #0xaa
+    adr r11, video_return
+    bic r7, #8
+    ldr r0, =0x00c0fc00
+    str r0, [r8, #0x100]
+    bx r3
+video_code:
+    swp r0, r1, [r2]
+    ldr r1, [r2]
+    mov r2, #8
+    add r3, pc, #1
+    bx r3
+.thumb
+video_poll:
+    mov r3, r8
+    ldr r3, [r3, #4]
+    tst r7, r2
+    beq video_poll
+    bx r11
+.balign 4
+.arm
+video_return:
+    cmp r0, #0x55
+    cmpeq r1, #0xaa
+    bne fail9
+    tst r3, #8                    @ DISPSTAT VBlank IRQ enable
+    beq fail9
+
     mov r12, #3
     str r12, [r4]
     ldr r0, =0x04100010
@@ -163,6 +209,15 @@ irq9:
     cmp r0, #0x92
     bne bad_irq9
     mrs r0, spsr
+    cmp r12, #7
+    bne check_mode
+    tst r0, #0x20                 @ interrupted Thumb in LCDC
+    beq bad_irq9
+    lsr r1, lr, #24
+    cmp r1, #6
+    bne bad_irq9
+    bic r0, #0x20
+check_mode:
     and r0, #0xbf
     cmp r0, #0x1f
     bne bad_irq9

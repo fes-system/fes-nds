@@ -1,0 +1,34 @@
+version = 1
+family = "nds"
+fes_ref = "62731327b6f8ec1aed089cee2ba40c68c15af276"
+cores = ["fes.nds"]
+
+[de25]
+producer = "boards/de25nano/producers/build_nds_package.py"
+input_profile = "computer"
+signoff_bases = "boards/de25nano/nds/signoff_bases.py"
+
+[simulations.nds]
+full = ["sim-fes-nds", "sim-fes-nds-native"]
+
+[[recipes]]
+core_id = "fes.nds"
+board = "de25-nano"
+toolchain = "quartus"
+front_end = "quartus-pro"
+identity_version = 2
+producer_script = "boards/de25nano/producers/build_nds_package.py"
+producer_module = "boards.de25nano.producers.build_nds_package"
+authenticate = "_authenticate_tools"
+lock_path = "boards/de25nano/quartus.lock"
+selection_filename = "fes-nds.package-selection.toml"
+package_dir_env = "FES_NDS_PACKAGE_DIR"
+package_selection_env = "FES_NDS_PACKAGE_SELECTION"
+quartus_role = "primary DE25 Nintendo DS package producer"
+
+[recipes.quartus]
+version = "26.3.0"
+edition = "pro"
+device_family = "agilex5"
+seeds = [1]
+threads = 8

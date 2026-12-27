@@ -37,7 +37,7 @@ module nds_machine (
     output logic [1:0] transaction_valid, transaction_write,
     output logic [1:0][31:0] cp15_control, cp15_dtcm, cp15_itcm
 );
-    logic phase, local9;
+    logic phase, local9, reply9;
     always_ff @(posedge clk) begin
         if (reset) phase <= 0;
         else if (ce) phase <= !phase;
@@ -54,7 +54,8 @@ module nds_machine (
                                        bus_ce && !hold_cpu[i]),
             .reset_pc(entry[i]), .irq(irq[i]), .fiq(1'b0),
             .valid(valid[i]), .fetch(fetch[i]), .lock_next(lock_next[i]), .addr(cpu_addr[i]),
-            .wdata(wdata[i]), .wstrb(wstrb[i]), .ready((phase || (i == 0 && local9)) && ready[i]), .rdata(rdata[i]),
+            .wdata(wdata[i]), .wstrb(wstrb[i]),
+            .ready((phase || (i == 0 && (local9 || reply9))) && ready[i]), .rdata(rdata[i]),
             .pc(pc[i]), .thumb(thumb[i]), .fault(fault[i]), .fault_op(fault_op[i]),
             .cp15_control(cp15_control[i]), .cp15_dtcm(cp15_dtcm[i]), .cp15_itcm(cp15_itcm[i])
         );
@@ -65,7 +66,7 @@ module nds_machine (
         .rom_valid, .rom_addr, .rom_ready, .rom_rdata,
         .save_kind, .save_valid, .save_write, .save_erasing, .save_addr, .save_wdata, .save_ready, .save_rdata, .rtc_bcd,
         .firmware_present, .firmware_data, .firmware_addr,
-        .clk, .reset, .ce(bus_ce), .cpu_ce(ce), .local9, .valid, .fetch9(fetch[0]), .lock_next, .addr(cpu_addr), .wdata, .wstrb,
+        .clk, .reset, .ce(bus_ce), .cpu_ce(ce), .local9, .reply9, .valid, .fetch9(fetch[0]), .lock_next, .addr(cpu_addr), .wdata, .wstrb,
         .transaction_valid, .transaction_write, .transaction_addr,
         .ready, .irq, .unmapped, .hold_cpu, .rdata, .dtcm_enable(cp15_control[0][16]),
         .dtcm_load(cp15_control[0][17]), .itcm_load(cp15_control[0][19]),

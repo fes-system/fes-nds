@@ -3,6 +3,7 @@
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import component as c
 
 
@@ -37,4 +38,9 @@ def proof(fes, core, output):
 
 
 if __name__ == "__main__":
-    proof(*(Path(arg).resolve() for arg in sys.argv[1:]))
+    paths = [Path(arg).resolve() for arg in sys.argv[1:]]
+    if len(paths) == 2:
+        with tempfile.TemporaryDirectory() as tmp:
+            proof(*paths, Path(tmp) / "native")
+    else:
+        proof(*paths)

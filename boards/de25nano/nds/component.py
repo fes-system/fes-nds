@@ -38,11 +38,16 @@ def loader_offset(sources):
 def fileset(fes, core):
     """Use exactly the session RTL, including the reset-aware window guard."""
     board = fes / SHELL
+    # Enumerate without building or trusting the simulator's generated guard.
+    # The package closure can only name tracked sources.
+    guard = "build/fes_hps_ddr_guard.v"
     names = subprocess.check_output(
-        ["make", "--no-print-directory", "-s", "session-sources", f"FES_ROOT={fes}"],
+        ["make", "--no-print-directory", "-s", "-o", guard, "session-sources", f"FES_ROOT={fes}"],
         cwd=core, text=True).splitlines()
-    sources = [core / name for name in names]
+    if names.count(guard) != 1:
+        raise ValueError("unexpected DS session guard")
     common = fes / "sources/misteross/cores/fes-common"
+    sources = [common / "rtl/fes_hps_ddr_guard.v" if name == guard else core / name for name in names]
     sources += [common / "rtl/fes_display_cdc.v",
                 board / "shared-rtl/fes_computer_mailbox.v",
                 board / "shared-rtl/fes_menu_control.v",
@@ -88,6 +93,9 @@ def stage_component(fes, core, local):
         content = path.read_bytes()
         if name == "fes_de25_computer_transport.v":
             content = transport(content)[0]
+        if name == "fes_hps_ddr_guard.v":
+            derive = runpy.run_path(str(board / "pc386/derive.py"))
+            content = derive["retarget_window_guard"](content)[0]
         if dest.exists():
             if dest.read_bytes() != content:
                 raise ValueError(f"mismatched shared source {name}")

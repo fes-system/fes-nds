@@ -11,6 +11,8 @@ module nds_io (
     input  logic [1:0][31:0] addr, wdata,
     input  logic [1:0][3:0] wstrb,
     output logic [1:0][31:0] rdata,
+    output logic [31:0] vram9_data,
+    output logic vram9_reply,
     output logic [1:0] hit, stall, irq, wake,
     input  logic [1:0][31:0] external_events,
     output logic [1:0] wramcnt,
@@ -86,7 +88,7 @@ module nds_io (
         .valid(|video_req), .arm7(chosen), .addr(addr[0]), .addr7(addr[1]),
         .wdata(wdata[chosen]), .wstrb(wstrb[chosen]),
         .gx_irq, .gx_request, .display_req, .display_first, .hit(video_hit), .ready(video_ready),
-        .rdata(video_data[0]), .rdata7(video_data[1]),
+        .rdata(video_data[0]), .rdata7(video_data[1]), .vram9_data, .vram9_reply,
         .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb
     );
     nds_ipc ipc (
@@ -148,7 +150,9 @@ module nds_io (
             end
         end
 
-        assign stall[i] = video_req[i] && (chosen != i || (video_hit && !video_ready));
+        // Video only deasserts ready for a memory read or a full GX
+        // command port. Both always hit for an aligned video request.
+        assign stall[i] = video_req[i] && (chosen != i || !video_ready);
         always_comb begin
             hit[i] = request[i];
             rdata[i] = 0;
@@ -175,8 +179,9 @@ module nds_io (
                 IE: rdata[i] = enable;
                 FLAGS: rdata[i] = pending;
                 default: begin
-                    // Both ARM7 video address ranges are fully decoded.
-                    hit[i] = aux_hit[i] || (chosen == i && (i == 1 ? video_req[i] : video_hit));
+                    // Both ARM7 video ranges always hit. Arbitration gates
+                    // acceptance via stall, independently of the read mux.
+                    hit[i] = aux_hit[i] || (i == 1 ? video_req[i] : !chosen && video_hit);
                     rdata[i] = aux_hit[i] ? aux_data[i] : video_data[i];
                     if (i == 0 && a == 32'h04000244) rdata[i][31:24] = {6'd0, wramcnt};
                     if (i == 1 && a == 32'h04000240) rdata[i][15:8] = {6'd0, wramcnt};
