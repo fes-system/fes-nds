@@ -70,6 +70,11 @@ BASES = (
     _tension('nds-guest', _GUEST + r'(?:backing|machine\|(?:bus|cpu\[[01]\]\.processor))\|' + _REGISTER),
     # nds_machine divides the guest enable into bus phases.
     _tension('nds-phase', _GUEST + re.escape('machine|phase') + _COPY),
+    # The fitted i22 LUT combines phase with the session tick, pause
+    # and backing controls. Its two registered block inputs feed bus
+    # logic on the same PLL. Bind the sites because i22 is generated.
+    _tension('nds-phase-input', _GUEST + re.escape('machine|i22~') +
+             r'BLOCK_INPUT_MUX_PASSTHROUGH_X62_Y26_N0_I(?:11|79)_dff'),
     # Block inputs for the synchronous backing reset and final Bank B
     # reset synchronizer. The port loads require separate timing checks.
     _tension('nds-backing-reset', _LOADER + re.escape('backing_reset~0_') + _BLOCK_INPUT),
@@ -92,7 +97,7 @@ BASES = (
     _tension('nds-loader-stop', _LOADER + re.escape('stop~1_') + _BLOCK_INPUT),
     _tension('nds-stop-c4', _SESSION + re.escape('port|stopping~C4_') + _SITE),
     _tension('nds-stop', _SESSION + re.escape('port|stopping~') + _BLOCK_INPUT),
-    _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-5]|2[124-6])\]~|LessThan_0~(?:[1-6]|[13]xsyn)_)' +
+    _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-5]|2[0-6])\]~|LessThan_0~(?:[1-6]|[13]xsyn)_)' +
              _BLOCK_INPUT),
     # Fitted low counter bits feed the adders or comparison partials.
     # Only bits 3, 5 and 9 also use duplicated block inputs.
