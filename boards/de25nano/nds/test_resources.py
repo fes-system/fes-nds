@@ -11,11 +11,42 @@ from contextlib import redirect_stderr
 import unittest
 from unittest.mock import patch
 
-from pool_fit import fit
+from pool_fit import board, fit
 from resources import check_slacks, stage_source, virtual_pins
 
 
 class Characterization(unittest.TestCase):
+    def test_board_report_scope(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "OWNER").write_text(
+                "owner: fes-nds / test_resources.py\npurpose: board reports\nwhen: after test\n")
+            output = path / "build"
+            parent = output / "board/combined/hps"
+            reports = parent / "project/output_files"
+            reports.mkdir(parents=True)
+            (reports / "golden_top.sta.summary").write_text("fixture slack")
+            (reports / "golden_top.tq.drc.signoff.rpt").write_text("fixture findings")
+            (reports / "golden_top.sof").write_text("never export")
+            (parent / "timing.json").write_text('{"package_timing_admission": false}')
+            (parent / "compile.log").write_text("failed")
+            (parent / "private.zip").write_text("never export")
+            driver = path / "driver.py"
+            driver.write_text("import sys\nsys.exit(7 if '--compile' in sys.argv else 0)\n")
+            with patch.dict("os.environ", {"FES_DE25_VENDOR_ARCHIVE": str(path / "locked.zip")}):
+                self.assertEqual(board(driver, path, output, path), 0)
+                self.assertEqual(board(driver, path, output, path, compile_board=True), 7)
+            self.assertEqual((path / "exit-code").read_text(), "7\n")
+            self.assertEqual((path / "golden_top.sta.summary").read_text(), "fixture slack")
+            with gzip.open(path / "golden_top.tq.drc.signoff.rpt.gz", "rt") as log:
+                self.assertEqual(log.read(), "fixture findings")
+            with gzip.open(path / "timing.json.gz", "rt") as log:
+                self.assertFalse(json.load(log)["package_timing_admission"])
+            self.assertEqual({p.name for p in path.glob("*.gz")},
+                             {"compile.log.gz", "golden_top.tq.drc.signoff.rpt.gz", "timing.json.gz"})
+            self.assertFalse((path / "private.zip").exists())
+            self.assertFalse((path / "golden_top.sof").exists())
+
     def test_pool_manifest(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)

@@ -39,7 +39,33 @@ def verify(root, scanout, hps, display, machine, ddr):
             "production_admission": False, "hardware_acceptance": False}
 
 
-def generate(fes, vendor_archive, output):
+def fit_board(root, tool, scanout, hps, display, machine, ddr):
+    """Compile the selected project, preserving failed signoff evidence."""
+    from boards.de25nano.producers import build_menu_package as common
+    directory = root / "combined/hps"
+    expected = json.loads((directory / "generation.json").read_text())[machine.RECORD]
+
+    def check():
+        if verify(root, scanout, hps, display, machine, ddr) != expected:
+            raise ValueError("DS board changed after generation")
+
+    check()
+    with machine.quartus_lease():
+        artifact = hps.compile_project(directory, tool)
+    check()
+    # Use the same raw assessment as the standard machine compile-only
+    # producer. This run cannot supply reviewed physical-input findings.
+    timing = common.timing_evidence(root)
+    write_json(directory / "timing.json", {
+        "scope": "DS board diagnostic", "production_admission": False,
+        "hardware_acceptance": False, "artifact_sha256": digest(artifact),
+        "generation_sha256": digest(directory / "generation.json"), "timing": timing,
+    })
+    if not timing["package_timing_admission"]:
+        raise ValueError("DS board blocked by timing or signoff findings")
+
+
+def generate(fes, vendor_archive, output, *, compile_board=False):
     root, scanout, combined, hps, display, machine, ddr = prepare(fes, vendor_archive, output)
     directory = root / "combined/hps"
     project = directory / "project"
@@ -56,6 +82,8 @@ def generate(fes, vendor_archive, output):
     generation[machine.RECORD] = verify(root, scanout, hps, display, machine, ddr)
     write_json(path, generation)
     print("Validated the generated DS graph, physical memory, clock and reset routes.")
+    if compile_board:
+        fit_board(root, tool, scanout, hps, display, machine, ddr)
     return path
 
 
@@ -63,5 +91,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("fes", "vendor-archive", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--compile", action="store_true", help="fit the verified diagnostic project")
     args = parser.parse_args()
-    generate(args.fes.resolve(), args.vendor_archive.resolve(), args.output.resolve())
+    generate(args.fes.resolve(), args.vendor_archive.resolve(), args.output.resolve(), compile_board=args.compile)

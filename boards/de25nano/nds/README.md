@@ -60,7 +60,22 @@ python3 scripts/quartus_jobs.py remote --edition pro --host auto --commit "$fes"
 [generate.py](generate.py) checks the selected sources, Bank B parameters,
 generated reset constraints, HDMI inputs, Linux DMA and the
 [elaborated graph](graph.py). Keep the returned logs and receipts local.
-This stage stops before placement, timing, packaging and kit admission.
+The default generation stage stops before placement. Once the graph
+checks pass, the same worker can compile the full diagnostic. Reuse
+the variables above with a new results directory.
+
+```sh
+python3 scripts/quartus_jobs.py remote --edition pro --host auto --commit "$fes" \
+  --needs-vendor de25 --label nds-board-fit --cap-minutes 300 --fetch "$FIT_RESULTS" -- \
+  python3 -B -c "$worker" "$fes" "$nds" board-fit
+```
+
+The fit rechecks the generated project before and after compilation.
+It uses the FES DE25 machine timing and signoff report reader without
+carrying over any physical input reviews. A timing miss or an unreviewed
+signoff finding fails the job. The result directory holds diagnostic
+reports and receipts only. A successful fit still needs a production
+build, independent validation, sealing and kit acceptance.
 
 ## Running a session
 

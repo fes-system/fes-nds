@@ -38,23 +38,29 @@ def fit(driver, fes, output, package):
     return status
 
 
-def board(driver, fes, output, package):
+def board(driver, fes, output, package, *, compile_board=False):
     """Preserve diagnostics from a generation failure without copying the vendor tree."""
     archive = Path(os.environ["FES_DE25_VENDOR_ARCHIVE"])
-    job = subprocess.run([sys.executable, "-B", driver, "--fes", fes, "--vendor-archive", archive,
-                          "--output", output])
+    command = [sys.executable, "-B", driver, "--fes", fes, "--vendor-archive", archive, "--output", output]
+    if compile_board:
+        command.append("--compile")
+    job = subprocess.run(command)
     parent = output / "board/combined/hps"
-    for src in sorted(parent.glob("*")):
-        if src.is_file() and (src.suffix == ".log" or src.name in ("inputs.json", "generation.json")):
-            with src.open("rb") as source, gzip.open(package / (src.name + ".gz"), "wb") as target:
+    reports = parent / "project/output_files"
+    for src in reports.glob("*.summary"):
+        shutil.copyfile(src, package / src.name)
+    receipts = [parent / name for name in ("inputs.json", "generation.json", "build.json", "timing.json")]
+    for src in (*parent.glob("*.log"), *receipts, *reports.glob("*.rpt")):
+        if src.is_file():
+            with src.open("rb") as source, gzip.open(package / (src.name + ".gz"), "wb", 1) as target:
                 shutil.copyfileobj(source, target)
     (package / "exit-code").write_text(f"{job.returncode}\n")
     return job.returncode
 
 
 def main(fes_sha, nds_sha, mode="internal"):
-    if mode not in ("internal", "board"):
-        raise ValueError("expected internal or board")
+    if mode not in ("internal", "board", "board-fit"):
+        raise ValueError("expected internal, board or board-fit")
     if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (fes_sha, nds_sha)):
         raise ValueError("use full FES and DS commit IDs")
     run = Path(os.environ["FES_QUARTUS_RUN_DIR"]).resolve()
@@ -76,8 +82,9 @@ def main(fes_sha, nds_sha, mode="internal"):
     verify(nds, nds_sha)
     (package / "revisions").write_text(f"fes {fes_sha}\nfes-nds {nds_sha}\n")
 
-    if mode == "board":
-        return board(nds / "boards/de25nano/nds/generate.py", fes, run / "generation", package)
+    if mode != "internal":
+        return board(nds / "boards/de25nano/nds/generate.py", fes, run / "generation", package,
+                     compile_board=mode == "board-fit")
 
     # The pool supplies FES_TOOLCHAIN_CACHE_ROOT even on hosts without Yosys on PATH.
     if not shutil.which("yosys"):
