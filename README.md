@@ -35,6 +35,9 @@ capture to compare Z and W buffering in both draw orders.
 outlined faces, then magnifies the second kite on the lower display.
 [Ribbons](cores/fes-nds/diagnostic/ribbons9.S) drives two scrolling
 backgrounds with different DMA operations on every visible scanline.
+[Sync](cores/fes-nds/diagnostic/sync9.S) shortens and lengthens
+consecutive frames. It verifies skipped and repeated scanline interrupts
+on both processors.
 [The lid test](cores/fes-nds/README.md#lid-and-system-sleep) sleeps
 mid-scan, saves a checkpoint and checks wake-up after a restart.
 
@@ -115,7 +118,7 @@ build/machine/Vnds_machine build/cube.nds --frames 3 --capture build/sample.ppm
 ```
 
 - `test` lints the complete machine and checks the loader, peripherals, memory arbitration, audio, video, backup devices and offline Wi-Fi registers.
-- `diagnostic` builds fifteen images, inspects all the headers and runs fourteen tests on the guest processors. It writes the three raw 256 × 384 PPM captures under `build/`.
+- `diagnostic` builds sixteen images, inspects all the headers and runs fifteen tests on the guest processors. It writes the three raw 256 × 384 PPM captures under `build/`.
 - `synth` runs generic Yosys hierarchy, memory and structural checks. This check gives no board fit or timing evidence.
 - `board-guest` boots Beacon through the board transport, loader and display path.
 

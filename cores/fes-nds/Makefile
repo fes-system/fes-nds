@@ -138,10 +138,10 @@ build/clock7.bin: diagnostic/clock9.S Makefile | build/OWNER
 	$(CROSS)as --defsym ARM7=1 -o build/clock7.o $<
 	$(CROSS)objcopy -O binary -j .text build/clock7.o $@
 
-build/services7.bin: diagnostic/services9.S Makefile | build/OWNER
-	$(CROSS)as --defsym ARM7=1 -o build/services7.o $<
-	$(CROSS)ld -Ttext=0x03800000 -o build/services7.elf build/services7.o
-	$(CROSS)objcopy -O binary -j .text build/services7.elf $@
+build/services7.bin build/sync7.bin: build/%7.bin: diagnostic/%9.S Makefile | build/OWNER
+	$(CROSS)as --defsym ARM7=1 -o build/$*7.o $<
+	$(CROSS)ld -Ttext=0x03800000 -o build/$*7.elf build/$*7.o
+	$(CROSS)objcopy -O binary -j .text build/$*7.elf $@
 
 .PHONY: check-system
 check-system: $(SIM) build/services.nds
@@ -168,7 +168,7 @@ $(SIM): $(RTL) $(ARM) $(LOADER_HEADER) sim/machine.cpp sim/panels.h sim/beacon.h
 		-CFLAGS "-std=c++17 -I$(RUNTIME)/src $(SDL_FLAGS)" -LDFLAGS "$(SDL_LIBS)" \
 		$(RTL) $(ARM) $(abspath sim/machine.cpp)
 
-machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/flash.nds build/clock.nds build/overload.nds build/gxdma.nds build/wdepth.nds build/kites.nds build/ribbons.nds build/lid.nds build/loopback.nds build/services.nds
+machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/flash.nds build/clock.nds build/overload.nds build/gxdma.nds build/wdepth.nds build/kites.nds build/ribbons.nds build/lid.nds build/loopback.nds build/services.nds build/sync.nds
 
 # Boot through the actual computer transport and loader, with simulated
 # Bank B, HPS capture and scanout memories. The emif target models calibration.
@@ -216,7 +216,7 @@ diagnostic: check-bootstrap machine build/session/Vnds_session build/loader/Vnds
 	$(SIM) build/probe.nds --probe --stalls --trace
 	$(SIM) build/clock.nds --clock --stalls
 	python3 sim/overload.py $(SIM) build/overload.nds
-	python3 sim/green.py $(SIM) build/gxdma.nds build/loopback.nds
+	python3 sim/green.py $(SIM) build/gxdma.nds build/loopback.nds build/sync.nds
 	python3 sim/wdepth.py $(SIM) build/wdepth.nds
 	python3 sim/kites.py $(SIM) build/kites.nds
 	python3 sim/ribbons.py $(SIM) build/ribbons.nds
@@ -238,7 +238,8 @@ MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
 	$(call RAM_CHECK,nds_card_backup,1,MLAB,8,256) \
 	$(call RAM_CHECK,nds_video_gx,1,M20K,380,1024) \
 	$(call RAM_CHECK,nds_video_matrix,1,MLAB,64,512) \
-	$(call RAM_CHECK,nds_video_fx_order,2,MLAB,37,512) \
+	select -assert-count 5 nds_video_fx_order/t:$$mem_v2; \
+	$(call RAM_CHECK,nds_video_fx_order,4,MLAB,37,256) \
 	$(call RAM_CHECK,nds_video_fx_order,1,MLAB,9,512) \
 	$(call RAM_CHECK,nds_video_palette,1,MLAB,32,256) \
 	select -assert-count 36 *nds_video_bank*/t:*nds_video_bank_ram*; \

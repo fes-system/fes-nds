@@ -14,6 +14,9 @@ struct Fan {
 };
 
 int main() {
+    // At most nine of the 69 lines before row zero can be skipped.
+    constexpr unsigned maxCycles = 67584;
+    static_assert(maxCycles < (69-9)*2130);
     Vnds_video_fx_order d;
     std::mt19937 rng{0x4e4453};
     std::mt19937 requests{0x46524e54};
@@ -41,13 +44,13 @@ int main() {
         d.front ^= 1;
     };
     unsigned lists=0, indices=0, worst=0;
-    auto run = [&](unsigned size, unsigned maxFan, bool manual) {
+    auto run = [&](unsigned size, unsigned maxFan, bool manual, bool tied=false) {
         std::vector<Fan> fans;
         d.manual = manual;
         for (unsigned i=0; i<size;) {
-            unsigned n = std::min(size-i, 1u+unsigned(rng()%maxFan));
-            unsigned top=rng()%16, bottom=top+rng()%8;
-            fans.push_back({i,n,top,bottom,bool(rng()%2)});
+            unsigned n = std::min(size-i, tied ? maxFan : 1u+unsigned(rng()%maxFan));
+            unsigned top=tied ? 128 : rng()%16, bottom=tied ? 192 : top+rng()%8;
+            fans.push_back({i,n,top,bottom,tied || bool(rng()%2)});
             d.translucent = fans.back().translucent;
             d.polygons = fans.size();
             d.first_index = i;
@@ -69,18 +72,20 @@ int main() {
         });
         unsigned cycles=0;
         while (d.busy) {
-            if (++cycles>132608) throw std::runtime_error("sort overran VBlank budget");
+            if (++cycles>maxCycles) throw std::runtime_error("sort overran VBlank budget");
             // Another list can already be in progress on the other bank.
             d.store = cycles<=512;
-            d.polygons = cycles;
-            d.first_index = d.length = cycles-1;
-            d.translucent = 0;
-            d.top_y = d.bottom_y = 127-((cycles-1)&127);
+            if (d.store) {
+                d.polygons = cycles;
+                d.first_index = d.length = cycles-1;
+                d.translucent = 0;
+                d.top_y = d.bottom_y = 127-((cycles-1)&127);
+            }
             if (!(rng()%19)) step(false);
             step();
         }
         d.store = 0;
-        if (cycles != fans.size()*((fans.size()+1)/2+2)+size)
+        if (cycles != fans.size()*((fans.size()+3)/4+3)+size)
             throw std::runtime_error("unexpected sorting latency");
         worst = std::max(worst,cycles);
         unsigned position=0;
@@ -96,11 +101,12 @@ int main() {
         if (maxFan!=1 || size<511) return;
 
         // Consume the bank filled during the first 512 sort cycles,
-        // without rewriting it. Alternate which bank finishes and which
-        // is interrupted by reset in SEARCH (CE low) or EMIT (CE high).
+        // without rewriting it. Interrupt SEARCH, both registered
+        // reductions and EMIT, including reset with CE low.
         swap(512,512);
-        if (size==(manual ? 512u : 511u)) {
-            for (unsigned i=0; i<(manual ? 258u : 17u); ++i) step();
+        if (tied || size==(manual ? 512u : 511u)) {
+            unsigned beforeReset = tied ? (manual ? 130 : 129) : (manual ? 131 : 17);
+            for (unsigned i=0; i<beforeReset; ++i) step();
             if (!d.busy) throw std::runtime_error("sort stopped before reset");
             d.reset = 1;
             step(manual);
@@ -108,7 +114,7 @@ int main() {
             if (d.busy) throw std::runtime_error("reset failed to cancel sort");
             return;
         }
-        for (unsigned i=0; i<132608; ++i) {
+        for (unsigned i=0; i<maxCycles; ++i) {
             if (!d.busy) throw std::runtime_error("short concurrent sort");
             d.request = requests()&511;
             if (!(requests()%13)) step(false);
@@ -129,9 +135,14 @@ int main() {
         }
     };
     for (bool manual : {false,true}) {
-        for (unsigned size : {0,1,2,3,255,256,257,511,512}) run(size,1,manual);
+        for (unsigned size : {0,1,2,3,4,5,255,256,257,509,510,511,512}) run(size,1,manual);
         for (unsigned i=0; i<128; ++i) run(rng()%513,8,manual);
     }
+    // Equal translucent keys force stable submission order across all
+    // lanes. Stale opaque entries would win an improperly masked tail.
+    for (bool manual : {false,true})
+        for (unsigned fan=1; fan<=512; ++fan) run(512,fan,manual,true);
+    if (worst != maxCycles) throw std::runtime_error("missing full-list latency case");
     std::printf("PASS GX fan sort, %u lists, %u indices, longest %u enables, both concurrent banks and reset\n",
                 lists,indices,worst);
 }

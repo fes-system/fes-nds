@@ -35,12 +35,13 @@ module nds_io (
         IE = 32'h0400_0210, FLAGS = 32'h0400_0214;
 
     logic [1:0] request, write_stat, sync_write, send_word, read_word;
-    logic [1:0][1:0] byte_en, control_write;
-    logic [1:0][15:0] low_data, dispstat, sync_value, control;
+    logic [1:0][1:0] control_write;
+    logic [1:0][15:0] dispstat, sync_value, control;
+    logic [1:0][24:0] lcd_data;
     logic [1:0][31:0] receive;
     logic [1:0][2:0] ipc_events, lcd_events;
     logic [11:0] line_cycle;
-    logic [8:0] line;
+    logic [8:0] line /* verilator public_flat_rd */;
     logic gx_irq, video_hit, video_ready, video_owner, video_locked, round_robin;
     logic pen_irq_n;
     logic [1:0] backlight;
@@ -50,7 +51,7 @@ module nds_io (
     logic [1:0][31:0] video_data;
 
     nds_lcd lcd (
-        .clk, .reset, .ce, .write_stat, .byte_en, .wdata(low_data),
+        .clk, .reset, .ce, .write_stat, .byte_en(wstrb), .wdata(lcd_data),
         .dispstat, .events(lcd_events), .line_cycle, .line
     );
     assign hblank_start = line < 192 && line_cycle == 1605;
@@ -136,8 +137,7 @@ module nds_io (
                              {9'd0, unfold, (i == 0 && gx_irq), 2'd0, ipc_events[i], 13'd0, lcd_events[i]};
 
         assign request[i] = valid[i] && !reset && a[1:0] == 0;
-        assign byte_en[i] = strobe[1:0];
-        assign low_data[i] = wdata[i][15:0];
+        assign lcd_data[i] = wdata[i][24:0];
         assign write_stat[i] = request[i] && a == STAT;
         assign sync_write[i] = request[i] && a == SYNC && strobe[1];
         assign control_write[i] = request[i] && a == FIFO ? strobe[1:0] : 0;
@@ -181,7 +181,7 @@ module nds_io (
             case (a)
                 STAT: begin
                     rdata[i] = {7'd0, line, dispstat[i]};
-                    hit[i] = request[i] && (reading || |strobe[1:0]);
+                    hit[i] = request[i] && (reading || |strobe[1:0] || &strobe[3:2]);
                 end
                 EXT: begin
                     hit[i] = i == 1 && request[i] && (reading || |strobe[1:0]);

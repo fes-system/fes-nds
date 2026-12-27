@@ -26,7 +26,7 @@ def run(simulator, rom, *, frames=2, stalls=True, system=None):
         return result.stdout
 
 
-def main(simulator, dma, loopback):
+def main(simulator, dma, loopback, sync):
     run(simulator, dma)
     print("PASS GXFIFO 112-word DMA burst, two-word tail and completion IRQ")
     trace = run(simulator, loopback)
@@ -37,6 +37,8 @@ def main(simulator, dma, loopback):
     if re.findall(r" nonzero audio=(\d+)", trace) != ["0", "0"]:
         raise RuntimeError("master volume did not mute speaker output\n" + trace)
     print("PASS simultaneous PCM16 and PCM8 mixer captures with muted speakers")
+    run(simulator, sync, frames=3)
+    print("PASS VCOUNT writes from both CPUs, skipped and repeated compare interrupts")
 
 
 if __name__ == "__main__":

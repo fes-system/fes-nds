@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // NITRO Programming Manual 6.2.7. Sort whole polygons, keeping all the
 // triangles of a clipped fan together. Opaque polygons are always first.
-// Search even and odd entries together so 512 independent polygons take
-// at most 512 * (1 + 256 + 1 + 1) = 132608 enables, inside VBlank.
+// Four lanes and two registered reductions take at most
+// 512 * (1 + 128 + 2 + 1) = 67584 enables, even in a shortened VBlank.
 module nds_video_fx_order (
     input  logic clk, reset, ce,
     input  logic front, store, swap, translucent, manual,
@@ -18,46 +18,61 @@ module nds_video_fx_order (
     wire [8:0] group_index = polygons[8:0] - 9'd1;
     // The rasterizer sees a zero list length throughout EMIT.
     (* ramstyle = "MLAB, no_rw_check" *) logic [8:0] ordered [0:511];
-    logic [36:0] best [0:1];
+    logic [36:0] best [0:3];
+    logic [36:0] finalist [0:1];
     logic [36:0] winner;
     logic [27:0] previous;
     logic [9:0] total, produced;
-    logic [8:0] scan, pairs, offset;
-    logic unpaired;
-    localparam logic [2:0] IDLE=0, PRIME=1, SEARCH=2, SELECT_BEST=3, EMIT=4;
+    logic [8:0] offset;
+    logic [7:0] scan, batches;
+    logic [3:0] last_valid;
+    localparam logic [2:0] IDLE=0, PRIME=1, SEARCH=2, REDUCE=3, SELECT_BEST=4, EMIT=5;
     logic [2:0] state;
     assign busy = state != IDLE;
     wire [8:0] triangle = winner[17:9] + offset;
-    wire final_pair = scan == pairs;
+    wire final_batch = scan == batches;
 
-    // At module scope Quartus can infer both simple dual-port MLABs.
-    // The back list accepts one write while the front reads a pair.
-    (* ramstyle = "MLAB, no_rw_check" *) logic [36:0] even_groups [0:511];
-    (* ramstyle = "MLAB, no_rw_check" *) logic [36:0] odd_groups [0:511];
-    logic [36:0] even_item, odd_item;
+    // Keep the four simple dual-port memories at module scope for Quartus.
+    // The high address bit selects opposite lists for reading and writing.
+    (* ramstyle = "MLAB, no_rw_check" *) logic [36:0] groups0 [0:255];
+    (* ramstyle = "MLAB, no_rw_check" *) logic [36:0] groups1 [0:255];
+    (* ramstyle = "MLAB, no_rw_check" *) logic [36:0] groups2 [0:255];
+    (* ramstyle = "MLAB, no_rw_check" *) logic [36:0] groups3 [0:255];
+    logic [36:0] item0, item1, item2, item3;
+    wire [7:0] write_addr = {!front,group_index[8:2]};
+    wire [7:0] read_addr = {front,scan[6:0]};
     always_ff @(posedge clk) begin
         if (ce) begin
-            if (store && !group_index[0]) even_groups[{!front,group_index[8:1]}] <= group_data;
-            if (store &&  group_index[0]) odd_groups[{!front,group_index[8:1]}] <= group_data;
+            if (store && group_index[1:0] == 0) groups0[write_addr] <= group_data;
+            if (store && group_index[1:0] == 1) groups1[write_addr] <= group_data;
+            if (store && group_index[1:0] == 2) groups2[write_addr] <= group_data;
+            if (store && group_index[1:0] == 3) groups3[write_addr] <= group_data;
             if (state == PRIME || state == SEARCH) begin
-                even_item <= even_groups[{front,scan[7:0]}];
-                odd_item <= odd_groups[{front,scan[7:0]}];
+                item0 <= groups0[read_addr];
+                item1 <= groups1[read_addr];
+                item2 <= groups2[read_addr];
+                item3 <= groups3[read_addr];
             end
         end
     end
 
-    for (genvar n=0; n<2; n++) begin : g_half
-        wire [36:0] item = n == 0 ? even_item : odd_item;
+    for (genvar n=0; n<4; n++) begin : g_lane
+        wire [36:0] item = n == 0 ? item0 : n == 1 ? item1 : n == 2 ? item2 : item3;
         always_ff @(posedge clk) begin
             if (ce) begin
                 if (state == PRIME) best[n] <= '1;
-                // The last odd entry may still hold an older list.
-                if (state == SEARCH && !(n == 1 && final_pair && unpaired) &&
+                // Unwritten lanes in the last batch hold older polygons.
+                if (state == SEARCH && (!final_batch || last_valid[n]) &&
                     (produced == 0 || item[36:9] > previous) && item[36:9] < best[n][36:9])
                     best[n] <= item;
             end
         end
     end
+
+    // One compare and mux per stage between registers.
+    function automatic [36:0] earlier(input logic [36:0] a, b);
+        earlier = a[36:9] < b[36:9] ? a : b;
+    endfunction
 
     always_ff @(posedge clk) begin
         if (ce) begin
@@ -72,8 +87,13 @@ module nds_video_fx_order (
         if (reset) state <= IDLE;
         else if (ce) begin
             if (swap) begin
-                pairs <= polygons[9:1] + {8'd0,polygons[0]};
-                unpaired <= polygons[0];
+                batches <= polygons[9:2] + {7'd0,|polygons[1:0]};
+                case (polygons[1:0])
+                    1: last_valid <= 4'b0001;
+                    2: last_valid <= 4'b0011;
+                    3: last_valid <= 4'b0111;
+                    default: last_valid <= 4'b1111;
+                endcase
                 total <= length;
                 produced <= 0;
                 scan <= 0;
@@ -85,10 +105,15 @@ module nds_video_fx_order (
                 end
                 SEARCH: begin
                     scan <= scan + 1'b1;
-                    if (final_pair) state <= SELECT_BEST;
+                    if (final_batch) state <= REDUCE;
+                end
+                REDUCE: begin
+                    finalist[0] <= earlier(best[0],best[1]);
+                    finalist[1] <= earlier(best[2],best[3]);
+                    state <= SELECT_BEST;
                 end
                 SELECT_BEST: begin
-                    winner <= best[0][36:9] < best[1][36:9] ? best[0] : best[1];
+                    winner <= earlier(finalist[0],finalist[1]);
                     offset <= 0;
                     state <= EMIT;
                 end

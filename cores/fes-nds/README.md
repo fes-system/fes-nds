@@ -247,11 +247,26 @@ the last byte.
 
 ## Video
 
-[nds_lcd](rtl/nds_lcd.sv) advances 355 × 263 dots, six bus enables per dot,
+[nds_lcd](rtl/nds_lcd.sv) normally advances 355 × 263 dots at six bus enables per dot,
 or 560,190 bus enables per frame. HBlank rises at 1,606 on ARM9 and 1,613 on
 ARM7. VBlank covers lines 192 through 261. Line 262 stays invisible. A valid
 sample carries a common X and Y and one RGB555 value per physical panel. The
 low five bits are red. The runner captures both panels before scaling.
+
+Either CPU can set the [next scanline](https://melonds.kuribo64.net/comments.php?id=245)
+with a halfword write to VCOUNT or a word write to DISPSTAT. Both current
+and target lines must be in the [202–212 synchronization window](https://mgba-emu.github.io/gbatek/#dispstatvcount).
+Both CPUs see the new line together at the boundary, with independent
+compare interrupts. The model accepts a write through the final bus enable
+and favors ARM9 in a tie. These collision rules are unverified. Byte writes
+and changes outside that window are unmodeled. The simulator still advances
+560,190 bus slots per host frame and validates pixels at the actual LCD wrap.
+
+[Sync](diagnostic/sync9.S) advances from line 202 to 212 on ARM9, then
+repeats lines 202 through 212 on ARM7 during the next VBlank. Both CPUs
+check the counter at each jump. Both must see no interrupt on the skipped
+line 205, then one on each visit to 205 in the longer frame. Two green
+screens on the third scan confirm that both programs finished.
 
 [nds_video](rtl/nds_video.sv) connects nine retained VRAM banks, two engines,
 palette RAM, OAM, capture and the main display FIFO. CPU memory reads stall
@@ -534,12 +549,16 @@ per triangle saves ten bits per entry, reducing the combined lists to
 1024 × 380 bits without adding setup cycles.
 
 Each of the two lists holds 512 triangles. A clipped fan still takes one
-entry per triangle. The sorter compares even and odd groups in parallel.
-Sorting 512 separate polygons takes 132,608 enables, within the 146,970
-enables between the start of VBlank and building the first row. The
-[order bench](sim/video_fx_order.cpp) compares 274 lists with a stable
-software sort, including ties, odd counts, stalls and writes to the
-other list during sorting. The scanline budget still limits overdraw.
+entry per triangle. The sorter stripes polygon records across four
+256 × 37 MLAB banks. Each bank reads the front list and accepts writes
+to the back list. Two registered comparisons reduce four winners to one.
+For G polygons and T triangles, sorting takes G × (ceil(G/4) + 3) + T
+enables after the swap. The worst case of 512 separate polygons takes
+67,584 enables. Even if VCOUNT skips nine of the 69 lines before the
+first row, 127,800 enables remain available. The [order bench](sim/video_fx_order.cpp)
+compares 1,306 lists with a stable software sort, covering ties, partial
+batches, all fan lengths, stalls, reset and concurrent writes to the
+other list. The scanline budget still limits overdraw.
 For projected triangles with a doubled area of at least 256, setup scales
 the reciprocal numerator by 256. The list stores the scale bit alongside
 the 25-bit reciprocal. The rasterizer shifts the product by eight more

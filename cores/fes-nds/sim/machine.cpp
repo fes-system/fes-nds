@@ -18,7 +18,7 @@
 #include "controls.h"
 
 static constexpr int dots = 256*192;
-static constexpr unsigned raster_cycles = 2130*263;
+static constexpr unsigned line_cycles = 2130, raster_cycles = line_cycles*263;
 using Panels = std::array<uint16_t, dots*2>;
 
 static void capture(const Panels& pixels, const std::string& path) {
@@ -187,9 +187,17 @@ struct Machine {
                 scan[count+dots] = dut.bottom_rgb;
                 if (++count == dots) pixels = scan;
             }
-            if (enabled && ++raster == raster_cycles) {
-                check(count == dots, "short frame");
-                count = raster = 0;
+            // VCOUNT can advance or repeat blank lines. Host time stays
+            // fixed, but check complete screens at the actual LCD wrap.
+            if (enabled && ++raster % line_cycles == 0) {
+                const unsigned line = dut.rootp->nds_machine__DOT__bus__DOT__peripherals__DOT__line;
+                const unsigned old = raster / line_cycles - 1;
+                if (old >= 202 && old <= 212 && line >= 202 && line <= 212)
+                    raster = line * line_cycles;
+                else if (raster == raster_cycles) {
+                    check(!line && count == dots, "short frame");
+                    count = raster = 0;
+                } else check(line == old+1, "unexpected VCOUNT transition");
             }
             if (dut.sample_valid) {
                 // Optional synthetic blowing into the microphone. The runner

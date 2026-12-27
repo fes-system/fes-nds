@@ -209,6 +209,61 @@ static void raster(Bench& b) {
     check(b.step({FLAGS}, {FLAGS}) == std::array<uint32_t, 2>{7,7}, "display events");
 }
 
+// Both DISPSTAT ports observe one counter. Adjustments take effect
+// between lines, including a write accepted on the last bus enable.
+static void vcount(Bench& b) {
+    b.reset();
+    b.step({STAT, 0xd020, 3}, {STAT, 0xcd20, 3});  // compare 208 and 205
+    b.step({IE, 4, 1}, {IE, 4, 1});
+    b.step({IME, 1, 1}, {IME, 1, 1});
+    auto inspect = [&](unsigned y, unsigned match) {
+        auto r = b.step({STAT}, {STAT}, false);
+        check((r[0] >> 16) == y && (r[1] >> 16) == y, "shared VCOUNT");
+        check((r[0] & 7) == (1u | ((match & 1) << 2)) &&
+              (r[1] & 7) == (1u | ((match & 2) << 1)), "VBlank and LYC");
+        check(b.dut.irq == match, "VCOUNT interrupt");
+    };
+    auto end = [&](Access arm9 = {}, Access arm7 = {}) {
+        while (b.cycle % Bench::scanline != Bench::scanline-1) b.step();
+        b.step({}, {}, false);
+        check(!b.dut.vblank_start && !b.dut.hblank_start && !b.dut.line_start,
+              "display DMA triggered in VBlank");
+        b.step(arm9, arm7);
+    };
+    while (b.cycle < 201*Bench::scanline) b.step();
+    end({STAT, 208u<<16, 12});  // old line outside safe interval
+    inspect(202, 0);
+    end();
+    end();
+    b.step({STAT, 208u<<16, 12});
+    b.step({}, {STAT, 206u<<16, 12}, false);
+    inspect(204, 0);
+    end();
+    inspect(208, 1);  // skipped 205 must never set ARM7 IF
+    b.step({FLAGS, 4, 1});
+    end({}, {STAT, 205u<<16, 12});
+    inspect(205, 2);
+    b.step({}, {FLAGS, 4, 1});
+    b.step({STAT, 212u<<16 | 0xd020, 15});
+    b.step({}, {STAT, 213u<<16, 12});  // unsafe target
+    end();
+    inspect(212, 0);
+    b.step({}, {STAT, 202u<<16, 12});
+    end();
+    inspect(202, 0);
+    end();
+    inspect(203, 0);  // the override is consumed exactly once
+    end({STAT, 207u<<16, 12}, {STAT, 211u<<16, 12});
+    inspect(207, 0);  // deterministic simultaneous writes
+    for (unsigned y = 207; y < 262; ++y) end();
+    while (b.cycle % Bench::scanline != Bench::scanline-1) b.step();
+    b.step({}, {}, false);
+    check(b.dut.line_start && !b.dut.vblank_start, "missing line-zero DMA");
+    b.step();
+    check(b.step({STAT}, {STAT}) == std::array<uint32_t, 2>{0xd020,0xcd20},
+          "VCOUNT adjustment survived wrap");
+}
+
 static void video(Bench& b) {
     b.reset();
     b.step({POWER, 0x8203, 3});
@@ -267,6 +322,7 @@ int main() try {
     sleep_rtc(b);
     pen_irq(b);
     raster(b);
+    vcount(b);
     video(b);
     std::cout << "PASS 263-line LCD timing, both 256x192 panels and display swap\n";
 } catch (const std::exception& e) {
