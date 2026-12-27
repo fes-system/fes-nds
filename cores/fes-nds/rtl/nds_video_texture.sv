@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // GBATEK DS 3D Texture Attributes, Formats, Coordinates and Blending.
-// Triangle configuration is held through the last fragment's palette read.
+// The coordinate and texture fetch stages can serve different triangles.
 // The pipeline accepts one new set of barycentric weights per enabled cycle.
 module nds_video_texture (
-    input  logic clk, ce, setup, single_dot,
+    input  logic clk, reset, ce, setup, single_dot,
     input  logic [4:0] exponent,
     input  logic [2:0][47:0] vertex, // aligned reciprocal W, T, S
     input  logic [2:0][15:0] weights,
@@ -27,6 +27,24 @@ module nds_video_texture (
     wire [2:0] format = cfg[28:26];
     assign compressed = active && format == 5;
 
+    // The first DRAW follows SETUP by one enable. Its coordinates
+    // finish division at SETUP+15, in time for the read at SETUP+16.
+    // Install the saved material on that edge even if SETUP+15 is
+    // also the next SETUP. A miss or plain Z face needs no sample.
+    logic [45:0] pending_material;
+    logic [3:0] delay_count;
+    always_ff @(posedge clk) begin
+        if (reset) begin
+            delay_count <= 0;
+            active <= 0;
+        end else if (ce) begin
+            if (setup) delay_count <= 15;
+            else if (delay_count != 0) delay_count <= delay_count - 1'b1;
+            if (delay_count == 1)
+                {cfg,pal,active,decal_q,toon_q} <= pending_material;
+        end
+    end
+
     // GX has already aligned the reciprocals. Keep S and T biased by 2048
     // texels so both coordinate lanes can use simple unsigned division.
     logic [23:0] scale;
@@ -34,12 +52,8 @@ module nds_video_texture (
     logic [1:0][2:0][15:0] st;
     always_ff @(posedge clk) begin
         if (ce && setup) begin
-            cfg <= image;
+            pending_material <= {image,palette,enable && image[28:26] != 0,mode == 1,mode == 2};
             scale <= 24'd1 << exponent;
-            pal <= palette;
-            active <= enable && image[28:26] != 0;
-            decal_q <= mode == 1;
-            toon_q <= mode == 2;
             for (int n=0; n<3; n++) begin
                 // A dot takes S,T directly from vertex zero. Normalize
                 // its factor to one even if the other W values are tiny.

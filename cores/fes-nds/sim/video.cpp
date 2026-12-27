@@ -929,6 +929,125 @@ static void raster_budget(Video& v) {
     }
 }
 
+static void texture_setup(Video& v) {
+    v.reset();
+    v.write(power,0x820f);
+    v.write(io,0x10108);
+    v.write(io+0x60,1);
+    v.write(pal,blue);
+    v.write(io+0x354,0x7fff);
+    v.write(io+0x4a4,0x1f00c0);
+    v.write(io+0x480,0x7fff);
+    v.write(io+0x488,0);
+    v.write(io+0x4ac,0);
+}
+
+static void texture_swap(Video& v,unsigned expected) {
+    v.write(io+0x504,0);
+    for (int i=0; i<10000; ++i) v.step();
+    v.expect(io+0x604,expected);
+    v.write(io+0x540,0);
+    while (v.clock%2130) v.step();
+    v.clock=191*2130;
+    while (v.clock<193*2130) v.step();
+}
+
+static void textured_tiles(Video& v) {
+    // Four overlapping layers of 64x64 quads. Each tile has a unique
+    // direct texel, so a stale material or a missing fan half is visible.
+    texture_setup(v);
+    v.write(banks,0x80);
+    for (unsigned i=0; i<48; ++i) v.write(lcdc+8*i,0x8001+i);
+    v.write(banks,0x83);
+    v.write(io+0x500,1);
+    for (unsigned i=0; i<48; ++i) {
+        unsigned x=i%4*64, y=i%12/4*64;
+        v.write(io+0x580,x|((128-y)<<8)|((63+x)<<16)|((191-y)<<24));
+        v.write(io+0x4a8,(7u<<26)|i);
+        for (auto xy : {0x1000f000u,0x10001000u,0xf0001000u,0xf000f000u}) {
+            v.write(io+0x48c,xy);
+            v.write(io+0x48c,(3-i/12)*256);
+        }
+    }
+    texture_swap(v,0x00c00030);
+    v.frame("textured layers",[](unsigned x,unsigned y) {
+        return 37+4*(y/64)+x/64;
+    });
+    v.expect(io+0x60,1);
+}
+
+static void texture_hold(Video& v) {
+    // Three adjacent spans. The first queues its fetch material at
+    // SETUP 257, the second replaces it on the transfer edge at 272.
+    texture_setup(v);
+    v.write(banks,0x80);
+    v.write(lcdc,0x8000|red);
+    v.write(lcdc+8,0x8000|blue);
+    v.write(lcdc+16,0x8000|green);
+    v.write(banks,0x83);
+    v.write(io+0x500,0);
+    unsigned x=0, index=0;
+    for (unsigned w : {1u,11u,12u}) {
+        v.write(io+0x580,0xbf000000|((x+w-1)<<16)|x);
+        v.write(io+0x4a8,(7u<<26)|index++);
+        for (auto xy : {0x1000f000u,0x10001000u,0xf0000000u}) {
+            v.write(io+0x48c,xy);
+            v.write(io+0x48c,0);
+        }
+        x+=w;
+    }
+    texture_swap(v,0x00090003);
+    v.clock=261*2130;
+    while (v.clock%2130<258) v.step();
+    v.write(io+0x60,0); // Only the second span samples disabled.
+    while (v.clock%2130<273) v.step();
+    v.write(banks,0); // The simultaneous read sees the old mapping.
+    for (int i=0; i<5; ++i) v.step(false);
+    v.write(banks,0x83);
+    while (v.clock%2130<278) v.step();
+    v.write(io+0x60,1);
+    while (v.clock) v.step();
+    for (x=0; x<256; ++x) {
+        for (int i=0; i<6; ++i) v.step();
+        check(v.dut.pixel_valid && v.dut.pixel_x==x,"texture hold pixel order");
+        unsigned want = !x ? red : x<12 ? 0x7fff : x<24 ? green : blue;
+        check(v.dut.top_rgb==want,"texture setup or VRAM mapping changed in flight");
+    }
+}
+
+static void texture_deadline(Video& v,unsigned extra) {
+    texture_setup(v);
+    v.write(pal,0x7fff);
+    v.write(banks,0x8080);
+    v.write(banks+4,0x80);
+    v.write(lcdc,0); // compressed index zero
+    v.write(lcdc+8,0x8000|red);
+    v.write(lcdc+0x20000,1); // descriptor selects palette byte four
+    v.write(lcdc+0x20008,0x8000|blue);
+    v.write(lcdc+0x80004,green);
+    v.write(banks,0x8b83);
+    v.write(banks+4,0x83);
+    v.write(io+0x500,0);
+    // Seven red spans, one compressed green span, then switch bank B
+    // from descriptors to a direct texel. The blue sample at 2104
+    // must finish after issue stops. One extra green column blocks it.
+    // 7*(256+3) + (30+3) + 1 + 1 = 1848 enables after clear.
+    for (unsigned i=0; i<9; ++i) {
+        unsigned width = i<7 ? 256 : i==7 ? 30+extra : 1;
+        v.write(io+0x580,0xbf000000|((width-1)<<16));
+        v.write(io+0x4a8,i==7 ? 5u<<26 : (7u<<26)|(i==8 ? 0x4001 : 1));
+        for (auto xy : {0x1000f000u,0x10001000u,0xf0000000u}) {
+            v.write(io+0x48c,xy);
+            v.write(io+0x48c,(8-i)*256);
+        }
+    }
+    texture_swap(v,0x001b0009);
+    v.frame("texture switch deadline",[=](unsigned x,unsigned) {
+        return !extra && !x ? blue : x<30+extra ? green : red;
+    },1);
+    v.expect(io+0x60,extra ? 0x1001 : 1);
+}
+
 static void narrow_spans(Video& v,unsigned width) {
     // The two-column case is centered. Wider wedges have the apex
     // on the left and a steep right edge. All 512 hit every row.
@@ -2636,6 +2755,9 @@ int main() try {
     for (unsigned width : {4u,8u,16u})
         for (bool mirror : {false,true}) edge_overlap(v,width,mirror);
     raster_budget(v);
+    textured_tiles(v);
+    texture_hold(v);
+    for (unsigned extra : {0u,1u}) texture_deadline(v,extra);
     geometry(v);
     lighting(v);
     antialias(v);

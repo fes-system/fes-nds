@@ -556,9 +556,7 @@ edge flags, wireframe bit and fragment tags. Even a one-sample span
 leaves the following sorted index ready if its successor misses this
 row. Two dots at the same X can issue two enables apart. The first
 commits on the free edge after DRAW + 17, before the second reads the
-row at DRAW + 18. Other faces keep their 17-enable drain and separate
-fetch. As with skipped misses, a live register or VRAM change can now
-land on a different span.
+row at DRAW + 18.
 
 On these same Z-buffered faces, a right edge with `dy >= abs(dx)`
 and positive `dy` can end a triangle span one sample earlier.
@@ -566,7 +564,17 @@ The edge test already compares the center's edge function with
 `2*dy`. When the value is at most that large, the next center has
 a nonpositive value. A center exactly on this right edge lies outside.
 The current sample still receives all coverage and depth tests.
-Dots, line segments and faces using the sampler keep their prior timing.
+This edge test excludes dots, line segments and faces using the sampler.
+
+Enabled Z-buffered textures outside shadow mode can start the next
+triangle while the last samples are still in flight. Setup captures
+texture parameters, palette base, enable and shading mode together.
+They reach the texture address stage 15 enables later, just before
+the first read. A span of N DRAWs waits `max(1,13-N)` enables before
+FETCH. This spaces setups at least 15 enables apart and keeps S/T
+through the last DRAW + 2. W buffering, shadows and the other sampler
+paths keep their full 17-enable wait. As with skipped misses, advancing
+a later face can change which samples see a live VRAM or register write.
 
 The last allowed sample enters the pipeline on line cycle 2104. Its row
 write commits on the free edge following cycle 2121, before the row can
@@ -575,8 +583,9 @@ return to scanout at 2124.
 The [video bench](sim/video.cpp) places 20 full-width wedges ahead of a
 final triangle. It checks every pixel on the first 24 rows, distinguishes
 an exact deadline from a miss by one column and verifies that triangle 513
-cannot corrupt the stored list. On the sampler path, 506 leading misses
-and five full-width spans leave room for 221 columns. The overlapping
+cannot corrupt the stored list. With a direct texture selected and
+texturing disabled, 506 leading misses and five full-width spans
+leave room for 221 columns. The plain Z
 path handles 505 leading misses, six full spans and 55 columns. The bench
 also puts a visible span first, so no misses can overlap the clear.
 A list of 512 full-height two-column triangles with centered apexes
@@ -588,6 +597,12 @@ available after clearing. The bench also checks 511 narrow wedges
 with exact 45-degree ties followed by a 254- or 255-column span.
 Same-X dot tests check a textured face both in front of and behind two
 translucent dots that have yet to retire.
+
+Four full layers of 64 × 64 textured quads use 96 triangles. All rows
+finish on time, including the last five visible samples formerly lost
+on row 56. A separate scene switches slot 1 from compressed texture
+descriptors to direct color for a final sample on cycle 2104. Extending
+the preceding span by one column blocks that sample and sets the late flag.
 
 [Overload](diagnostic/overload9.S) exercises both limits from ARM9.
 Its 516 full-width wedges lose four triangles at submission. The 512

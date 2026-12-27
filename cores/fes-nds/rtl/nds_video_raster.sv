@@ -178,6 +178,7 @@ module nds_video_raster (
     // Format zero in modulation or decal returns the interpolated
     // color. Linear Z has a fixed delay independent of sampler setup.
     wire plain = !w_buffer && !polygon[369] && polygon[353:351] == 0;
+    wire overlap = !w_buffer && !face_shadow && texturing && polygon[353:351] != 0;
     // Match the polygon sorter: A3I5 and A5I3 are translucent
     // polygons even where a texel is solid, except in decal mode.
     wire alpha_texture = (polygon[353:351] == 1 || polygon[353:351] == 6) &&
@@ -234,6 +235,7 @@ module nds_video_raster (
                         // The list output can change on this edge.
                         // Retain every field still needed during DRAW.
                         draw_tag <= {filled,plain,face_shadow,polygon[370],polygon[376:371]};
+                        drain <= overlap ? 12 : 16;
                         end_x <= x_max;
                         edge_flags <= polygon[378:377];
                         wireframe_q <= wireframe;
@@ -252,17 +254,19 @@ module nds_video_raster (
                 end
                 DRAW: begin
                     x <= next_x[8:0];
+                    // For a Z texture, count its DRAWs toward the
+                    // SETUP+15 material transfer. At least one DRAIN
+                    // and a FETCH remain, so the last S/T use at
+                    // DRAW+2 precedes the next SETUP. Other sampler
+                    // paths retain all 17 DRAIN cycles.
+                    if (!drain[4] && drain != 0) drain <= drain - 1'b1;
                     if (span_end && draw_tag[8]) begin
                         // SETUP separates the closest same-X DRAWs by
                         // two enables. The first commits on the free edge
                         // after DRAW+17, before the next read at DRAW+18.
                         position <= position + 1'b1;
                         state <= last ? IDLE : SETUP;
-                    end else if (span_end) begin
-                        // Hold sampler and stencil state until retirement.
-                        drain <= 16;
-                        state <= DRAIN;
-                    end
+                    end else if (span_end) state <= DRAIN;
                 end
                 DRAIN: begin
                     drain <= drain - 1'b1;
@@ -332,7 +336,7 @@ module nds_video_raster (
     end
     logic [2:0][18:2] sample_addr;
     nds_video_texture sampler (
-        .clk, .ce, .setup(state == SETUP), .single_dot,
+        .clk, .reset, .ce, .setup(state == SETUP), .single_dot,
         .exponent(polygon[324:320]), .vertex(polygon[319:176]), .weights(weight_q),
         .image(polygon[354:325]), .palette(polygon[367:355]),
         .enable(texturing), .mode(polygon[369:368]), .highlight, .toon_table, .compressed,
