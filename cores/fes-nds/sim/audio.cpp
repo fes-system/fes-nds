@@ -643,6 +643,46 @@ static void capture_pairs(Bench& b) {
     check(b.words[16] == 0x60006000, "direct addition with disabled even partner");
 }
 
+static void direct_start(Bench& b) {
+    // All four voices are steady. Direct capture must add the partner
+    // even when it is excluded from the speaker mix. At a 32-enable
+    // period the first sample can precede the next mixer result.
+    for (unsigned phase = 0; phase < 32; ++phase) {
+        b.reset();
+        b.immediate = true;
+        b.step(master, 0xb07f, 3);
+        for (unsigned i = 0; i < 4; ++i) {
+            for (unsigned j = 0; j < 4; ++j)
+                b.words[4*i+j] = i < 2 ? 0x10001000 : 0xb000b000;
+            b.voice(i, pcm16 | loop | 127, ram + 16*i);
+        }
+        b.silent(3);
+        b.sample(-16384);
+        b.recorder(0, 16, 1, 0xfff0);
+        b.recorder(1, 17, 1, 0xfff0);
+        for (unsigned mode : {0x8787u, 0x8686u, 0x8f8fu, 0x8e8eu, 0x8e87u, 0x878eu}) {
+            b.words[16] = b.words[17] = 0;
+            b.writes.clear();
+            b.idle((phase - b.cycle) & 31);
+            b.step(capture, mode, 3);
+            // Pause just before the first timer event.
+            b.idle(31);
+            b.step(0, 0, 0, false);
+            b.idle(116);
+            check(b.writes.size() == 2, "short direct capture length");
+            uint32_t lo = mode & 1 ? 0x20002000 : 0x10001000;
+            uint32_t hi = mode & 0x100 ? 0x60006000 : 0x80008000;
+            if (mode & 8) lo |= lo >> 8;
+            if (mode & 0x800) hi |= hi >> 8;
+            if (b.words[16] != lo || b.words[17] != hi) {
+                std::fprintf(stderr, "phase %u mode %04x captured %08x %08x expected %08x %08x\n",
+                             phase, mode, b.words[16], b.words[17], lo, hi);
+                throw std::runtime_error("first direct capture sample");
+            }
+        }
+    }
+}
+
 static void capture_stalls(Bench& b) {
     b.reset();
     b.words.fill(0xabcdef01);
@@ -702,6 +742,7 @@ int main() {
         capture_mix(b);
         capture_rounding(b);
         capture_pairs(b);
+        direct_start(b);
         capture_stalls(b);
         std::puts("PASS: DS PCM8/16, fast and looped IMA ADPCM, PSG/noise, stereo mix, two captures, DMA waits and restart");
     } catch (const std::exception& e) {

@@ -72,7 +72,13 @@ module nds_audio_mixer (
     logic signed [27:0] sum_l, sum_r, ch1_l, ch1_r, ch3_l, ch3_r;
     logic signed [35:0] scaled_l, scaled_r;
     logic [3:0] pan_voice, voice;
-    logic [1:0][16:0] direct_next;
+    // Publish both direct taps from the same sweep. Capture can
+    // start after phase 31 and sample before the next phase 18.
+    // The recorder's current mode selects between the two results.
+    logic [1:0][16:0] direct_next, added_next, single_level, added_level;
+    for (genvar i = 0; i < 2; i++) begin : tap
+        assign direct[i] = addition[i] ? added_level[i] : single_level[i];
+    end
     wire paired = pan_voice == 0 || pan_voice == 2;
     wire pair_id = pan_voice[1];
     wire signed [27:0] combined = amplitude + partner;
@@ -89,7 +95,8 @@ module nds_audio_mixer (
             left <= 0;
             right <= 0;
             mixed <= 0;
-            direct <= 0;
+            single_level <= 0;
+            added_level <= 0;
             snapshot_valid <= 0;
         end else if (ce) begin
             // Capture timers can be faster than the host DAC. Refresh both
@@ -120,8 +127,8 @@ module nds_audio_mixer (
                     // Hardware quirks apply only at the direct capture tap.
                     // Addition wraps and a negative pair without addition
                     // yields the most negative possible sample.
-                    if (mix_addition[pair_id]) direct_next[pair_id] <= combined[26:10];
-                    else if (amplitude[26] && partner[26]) direct_next[pair_id] <= 17'h10000;
+                    added_next[pair_id] <= combined[26:10];
+                    if (amplitude[26] && partner[26]) direct_next[pair_id] <= 17'h10000;
                     else direct_next[pair_id] <= amplitude[26:10];
                 end
             end
@@ -142,7 +149,8 @@ module nds_audio_mixer (
             if (phase == 18 && snapshot_valid) begin
                 mixed[0] <= capture_level(sum_l);
                 mixed[1] <= capture_level(sum_r);
-                direct <= direct_next;
+                single_level <= direct_next;
+                added_level <= added_next;
                 scaled_l <= route(mix_route[9:8], sum_l, ch1_l, ch3_l) * gain(mix_volume);
                 scaled_r <= route(mix_route[11:10], sum_r, ch1_r, ch3_r) * gain(mix_volume);
             end

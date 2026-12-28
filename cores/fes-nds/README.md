@@ -254,6 +254,15 @@ captures. A control write arriving after the snapshot can reach the
 speakers one DAC tick later. Stopping or restarting a channel during the
 pass cannot apply its new gain or pan to the previous stream's sample.
 
+For [direct capture](https://mgba-emu.github.io/gbatek/#ds-sound-capture)
+each pass retains the even channel and the sum of its pair. The capture
+timer selects the requested value, so a recording started after a mixer
+snapshot can use addition on its first sample. The [audio bench](sim/audio.cpp)
+starts both recorders at every phase with a 32-enable sample period. It
+checks PCM8 and PCM16, the negative-pair and overflow cases, and separate
+modes on the two recorders. Sub-sweep sample timing still needs hardware
+comparison.
+
 The audio mixer emits a signed stereo sample every 1,024
 bus enables. The SDL runner plays the stream at 32,728 Hz. Slow host
 simulation leaves gaps between sample batches. The signed 12-bit microphone
