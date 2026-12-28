@@ -104,8 +104,16 @@ def board_qsf(qsf: str, audio) -> str:
     )
     if any(path in qsf for _, path in additions):
         raise ValueError("duplicate DS project assignment")
+    # The loader's waitrequest makes the Avalon command address a
+    # synchronous Bank B release load. Keep the four high decode inputs
+    # at the bridge instead of retiming them into replicated router LUTs.
+    address = "soc_inst|subsys_periph|pb_cpu_0|altera_avalon_mm_bridge_inst|cmd_address"
+    if address in qsf:
+        raise ValueError("unexpected Avalon command address assignment")
+    controls = "".join("set_instance_assignment -name ALLOW_REGISTER_RETIMING OFF -to "
+                       f"{{{address}[{bit}]}}\n" for bit in range(13, 17))
     return _once(qsf, "set_global_assignment -name SDC_FILE fes_mailbox/clocks.sdc\n",
-                 "".join(f"set_global_assignment -name {kind} {path}\n" for kind, path in additions))
+                 "".join(f"set_global_assignment -name {kind} {path}\n" for kind, path in additions) + controls)
 
 
 def _section(sdc, first, end):

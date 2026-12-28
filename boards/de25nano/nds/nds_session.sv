@@ -56,6 +56,8 @@ module nds_session (
 );
     // 67,027,964 master enables per 100,000,000 user clocks. AXI and
     // capture always run at the user clock. A pause consumes no guest time.
+    // Keep the accumulator together at the input to the tick comparator.
+    (* altera_attribute = "-name ALLOW_REGISTER_RETIMING OFF" *)
     logic [26:0] fraction;
     logic [63:0] clocks;
     logic p0_reset, p0_drained, idle;

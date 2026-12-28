@@ -71,7 +71,11 @@ def check_qsf(source, audio):
     assert "SDC_FILE fes_mailbox/clocks.sdc" not in qsf
     for name in ("nds_emif.sv", "nds_emif_board.v", "fes_mister_lpddr_calibration.v"):
         assert qsf.count("fes_fpga_ddr/" + name + "\n") == 1
-    for invalid in (qsf, source.replace("LPDDR4B_DQ[31]", "missing"),
+    bridge = "soc_inst|subsys_periph|pb_cpu_0|altera_avalon_mm_bridge_inst"
+    guard = "set_instance_assignment -name ALLOW_REGISTER_RETIMING OFF -to "
+    commands = [line for line in qsf.splitlines() if bridge in line]
+    assert commands == [guard + f"{{{bridge}|cmd_address[{i}]}}" for i in (13, 14, 15, 16)]
+    for invalid in (qsf, source + commands[0] + "\n", source.replace("LPDDR4B_DQ[31]", "missing"),
                     source.replace("PIN_V16", "PIN_X"), source.replace("PIN_CF1", "PIN_X"),
                     source + "set_location_assignment PIN_EXTRA -to LPDDR4B_DQ[3]\n"):
         reject(physical.board_qsf, invalid, audio)

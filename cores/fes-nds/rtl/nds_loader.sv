@@ -22,7 +22,11 @@ module nds_loader (
     output logic [14:0] top_rgb, bottom_rgb,
     output logic [1:0] fault, unmapped,
     output logic [1:0][31:0] pc,
-    output logic guest_ce, drained, memory_fault,
+    output logic guest_ce, drained,
+    // Preserve the sticky fault register itself across fitting. Moving
+    // it into the fault decoder splits one reset load across several LUTs.
+    (* altera_attribute = "-name ALLOW_REGISTER_RETIMING OFF" *)
+    output logic memory_fault,
 
     output logic [29:0] axi_araddr, axi_awaddr,
     output logic [7:0] axi_arlen, axi_awlen,

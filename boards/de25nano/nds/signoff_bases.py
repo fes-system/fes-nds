@@ -12,14 +12,14 @@ from boards.de25nano.scanout.machine_findings import E, advisory
 TABLE = 'boards/de25nano/nds/signoff_bases.py'
 TOGGLE_ASSIGNMENT = ()
 SOURCES = {
-    'boards/de25nano/nds/nds_host_port.sv': '12d71a1868a25b89a87e5bcad2ebc4cdd4938cbada15c01acb47a998f8a93dae',
+    'boards/de25nano/nds/nds_host_port.sv': '461f026bebc05ae3b0d1971467d397064e6576a6ab9037e1ebc18fe72bce115d',
     'cores/fes-nds/rtl/nds_backing.sv': 'bf36541ff32b434fa5010aa78a16fba85a451926c840cd4c19e3b44c702c85ee',
-    'cores/fes-nds/rtl/nds_loader.sv': '458fa8aca7bbb449da70786259d9d5070c3858577a040759bc9c5bf95e4ca01b',
+    'cores/fes-nds/rtl/nds_loader.sv': 'bc67228896ea62b4f37ee380f5ff677560f890f65038d0299c243f93ab753984',
     'cores/fes-nds/rtl/nds_machine.sv': 'aa4510b4402cbb5427d0bba2931331350cb290f1fa79598f50ce79c5db282e5d',
-    'boards/de25nano/nds/nds_session.sv': '722a07a3eb64f064f109af760182120110a77d6ebbc609afac6920e0bcbeee3b',
+    'boards/de25nano/nds/nds_session.sv': 'b2a6871887c8a0a93601f587c4778818a59c396b67d302f190e53420b8e7dd6d',
     'boards/de25nano/nds/nds_emif.sv': '0d2c8f8247717b0905730f8e57a86cfc7579883797e9ebf7c8d3b6ea60a1de95',
     'boards/de25nano/nds/fes_de25_nds.sv': '2825c6947108d5ff479ad144aa28225d7542bd72169f436b9d41bf7a367d7a1f',
-    'boards/de25nano/nds/physical.py': '7cc59cb3167ef21e505a5f0678f3925b6b062ac09ef287d30dc238c4a37a6a1c',
+    'boards/de25nano/nds/physical.py': 'aaae156435a7fc5dbdd44bca1ec7cfc61fc9394157363691243a72ba4935fd89',
     'boards/de25nano/nds/emif.py': '8b9096b9d6b00999790a0eeaebc821381cf9a265c05ce6fa6674a119839bbaef',
 }
 
