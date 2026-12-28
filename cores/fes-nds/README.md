@@ -265,9 +265,14 @@ read the ADC midpoint before another audio tick occurs.
 
 The [RTC guest](diagnostic/clock9.S) sets a leap date over serial GPIO and
 rolls it back, checks PM encoding and tests the RCNT interrupt gate. ARM9
-checks the snapshots after IPC. The [card bench](sim/card.cpp) uses an
-accelerated clock to exercise rollovers, simultaneous alarms, output
-latches and frequency modes. Serial calendar and time writes follow
+checks the snapshots after IPC. Both panels stay red on a mismatch or a
+missing reply. Success turns the upper panel cyan (RGB555 `7FE0h`) and
+the lower panel magenta (`7C1Fh`). The simulator checks the RAM signatures
+in frame one and every pixel in frame two with `--clock --stalls`.
+
+The [card bench](sim/card.cpp) uses an accelerated clock to exercise
+rollovers, simultaneous alarms, output latches and frequency modes.
+Serial calendar and time writes follow
 [S-35190A table 12](https://www.ablic.com/en/doc/datasheet/real_time_clock/S35190A_E.pdf#page=23).
 An invalid date such as April 31 becomes May 1. Invalid seconds carry
 into the next minute on the first tick and can trigger alarms.

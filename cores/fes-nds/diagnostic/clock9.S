@@ -145,6 +145,17 @@ rollback:
 .else
 .cpu arm946e-s
 _start:
+    @ Both LCDs stay red on a mismatch or a missing ARM7 reply.
+    mov r8, #0x05000000
+    mov r0, #31
+    str r0, [r8]
+    str r0, [r8, #0x400]
+    mov r1, #0x04000000
+    mov r0, #0x10000
+    str r0, [r1]
+    add r1, #0x1000
+    str r0, [r1]
+
     ldr r4, =0x04000184
     mov r0, #0x8000
     strh r0, [r4]
@@ -169,6 +180,10 @@ compare:
     bne compare
     ldr r0, =0x434c4b39
     str r0, [r5]
+    ldr r0, =0x7fe0              @ cyan above
+    str r0, [r8]
+    ldr r0, =0x7c1f              @ magenta below
+    str r0, [r8, #0x400]
 done:
     b done
 expected:

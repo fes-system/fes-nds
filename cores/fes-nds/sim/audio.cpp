@@ -408,6 +408,49 @@ static void atomic_mix(Bench& b) {
           b.words[17] == 0x10001000, "partial stereo update in mixer capture");
 }
 
+static void oneshot_tail(Bench& b) {
+    // The eighth PCM16 sample starts ten timer periods after START.
+    // BUSY has just cleared, but the final sample still spans a DAC tick.
+    auto tail = [&](uint32_t settings) {
+        b.reset();
+        b.words = {0, 0, 0, 0x60000000};
+        b.voice(2, pcm16 | oneshot | settings);
+        b.silent(10);
+        b.idle(64);
+        check(!(b.step(channel(2)) & start), "one-shot tail still busy");
+    };
+
+    tail(pan_right | 127);
+    b.step(channel(2), 0, 8, false); // paused stop
+    b.step(channel(2) + 4, ram + 16, 15);
+    b.step(channel(2), 64, 1); // gain only, no stop
+    b.sample(0, 12288);
+    b.sample();
+
+    tail(hold | 127);
+    b.step(channel(2), 0, 8); // HOLD remains set
+    b.sample(24576);
+    b.sample(24576);
+    b.step(channel(2), 0, 2);
+    b.sample();
+
+    // Stopping a muted voice must not replay its last sample at a new
+    // gain or pan, whether the control is written all at once or in parts.
+    for (unsigned lanes : {15u, 8u}) {
+        tail(pan_right);
+        b.step(channel(2), pcm16 | 127, lanes);
+        if (lanes == 8) b.step(channel(2), 127, 7);
+        b.idle(64);
+        b.words[16] = b.words[17] = 0xffffffff;
+        b.recorder(0, 16, 1, 0xfff0);
+        b.recorder(1, 17, 1, 0xfff0);
+        b.step(capture, 0x8684, 3);
+        b.sample();
+        check(b.writes.size() == 2 && !b.words[16] && !b.words[17],
+              "stopped tail leaked to mixer or direct capture");
+    }
+}
+
 static void silent_retrigger(Bench& b) {
     // At the last mixer snapshot (991) channel 2 has a nonzero sample
     // at zero gain. Its slot is 995. Neither a full-word stop nor a
@@ -653,6 +696,7 @@ int main() {
         generators(b);
         mixing(b);
         atomic_mix(b);
+        oneshot_tail(b);
         silent_retrigger(b);
         stalled(b);
         capture_mix(b);
