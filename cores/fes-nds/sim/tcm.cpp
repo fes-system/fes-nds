@@ -17,7 +17,7 @@ struct Test {
     std::array<uint8_t,dtcm> data{};
     std::array<uint8_t,itcm> code{};
     std::mt19937 rng{0x9c7a6};
-    unsigned cycles = 0;
+    unsigned cycles = 0, enables = 0;
 
     void check(const char* what, uint32_t got, uint32_t want) const {
         if (got == want) return;
@@ -28,6 +28,7 @@ struct Test {
 
     void edge(Bank bank, bool ce, bool ready) {
         ++cycles;
+        enables += ce;
         d.ce = ce;
         d.clk = 0;
         d.eval();
@@ -88,6 +89,45 @@ struct Test {
         edge(Code,true,true);
     }
 
+    void retained() {
+        d.cp15_itcm = 0x20; // main RAM outside ITCM, DTCM starts at base
+        unsigned start = enables;
+        access(Code,0,0,true);
+        const unsigned cold = enables - start;
+        check("cold fetch enables",cold,2);
+        execute();
+        edge(Miss,true,false); // MUL_WB leaves the read port idle
+        start = enables;
+        sequential(4,3);
+        check("fetch after multiply",enables-start,cold-1);
+
+        execute(true); // Thumb load in low half, predict same word
+        access(Miss,base+0x20000,0,false,2);
+        edge(Miss,true,false); // external data request held through wait
+        edge(Miss,true,false);
+        start = enables;
+        sequential(4,2);
+        check("fetch after external load",enables-start,cold-1);
+        execute();
+        access(Miss,base+0x20000,15);
+        sequential(8);
+
+        // A redirect misses. A DTCM read at the same physical offset
+        // and a masked ITCM write must each replace the prediction.
+        execute();
+        edge(Miss,true,false);
+        access(Code,16,0,true);
+        execute();
+        edge(Miss,true,false);
+        access(Data,base+20);
+        access(Code,20,0,true);
+        execute();
+        edge(Miss,true,false);
+        access(Code,itcm+24,8);
+        access(Code,24,0,true);
+        d.cp15_itcm = 0x22;
+    }
+
     void stream() {
         // Enter through a high mirror. Thumb's second half has the
         // same aligned address, then the physical ITCM word wraps.
@@ -118,11 +158,13 @@ struct Test {
         d.itcm_load = 0;
         access(Code,base,0,true);
         execute();
+        edge(Miss,true,false);
         d.cp15_itcm = 0x20;
         access(Miss,base+4,0,true); // old prediction outside new aperture
         d.cp15_itcm = 0x22;
         access(Code,base+4,0,true);
         execute();
+        edge(Miss,true,false);
         reset(false);
         access(Code,base+8,0,true);
     }
@@ -221,6 +263,7 @@ struct Test {
         access(Code,base+0x20000);
         access(Code,0x03fffffc,0,true);
         access(Miss,0x04000000);
+        retained();
         stream();
 
         // Move the data aperture without disturbing its contents. Alternate

@@ -355,20 +355,25 @@ module nds_video_raster (
     end
     wire [29:0] fragment = pipe_data[LATENCY-1];
     wire [7:0] address = fragment[29:22];
-    wire [14:0] new_z;
+    wire [23:0] new_z;
     wire equal_test = fragment[21];
     wire preserve = !fragment[20];
     logic [19:0] sampled;
     wire [19:0] shaded = tag[8] ? fragment[19:0] : sampled;
-    // When all W values quantize to one depth, every point inside
-    // the triangle has that depth too. The linear path preserves it
-    // exactly, avoiding per-pixel errors from rounded reciprocals.
+    // NITRO ClearDepth. All but the far sentinel use zero low bits.
+    function automatic [23:0] expand_depth(input logic [14:0] d);
+        expand_depth = {d,{9{&d}}};
+    endfunction
+    // A flat W or a dot carries its exact depth in the first two
+    // projected Z fields. The second field also selects interpolation.
     logic perspective_depth;
+    logic [23:0] flat_w;
     always_ff @(posedge clk) begin
         if (reset) perspective_depth <= 0;
-        else if (ce && state == SETUP)
-            perspective_depth <= w_buffer && !single_dot &&
-                (vertex[0][29:15] != vertex[1][29:15] || vertex[0][29:15] != vertex[2][29:15]);
+        else if (ce && state == SETUP) begin
+            perspective_depth <= w_buffer && vertex[1][24];
+            flat_w <= {vertex[0][29:15],vertex[1][23:15]};
+        end
     end
     logic [2:0][18:2] sample_addr;
     nds_video_texture sampler (
@@ -376,22 +381,24 @@ module nds_video_raster (
         .exponent(polygon[324:320]), .vertex(polygon[319:176]), .weights(weight_q),
         .image(polygon[354:325]), .palette(polygon[367:355]),
         .enable(texturing), .mode(polygon[369:368]), .highlight, .toon_table, .compressed,
-        .w_buffer(perspective_depth), .z_in(depth), .depth(new_z),
+        .w_buffer(perspective_depth), .z_in(w_buffer ? flat_w : expand_depth(depth)), .depth(new_z),
         .tex_addr(sample_addr), .tex_data, .fragment(fragment[19:0]), .shaded(sampled)
     );
     wire [4:0] opacity = shaded[19:15];
     wire [14:0] shaded_rgb = shaded[14:0];
     // Keep distinct opaque and translucent IDs. A second translucent
     // pixel with the same ID cannot blend its own surface a second time.
-    logic [3:0][49:0] taps, samples;
-    wire [49:0] prior = taps[build];
+    logic [3:0][58:0] taps, samples;
+    wire [58:0] prior = taps[build];
     wire translucent = opacity < 31;
     wire duplicate = (translucent || shadow) && prior[49] && prior[48:43] == id;
     wire fog = tag[6] && ((!translucent && !shadow) || prior[35]);
     wire [6:0] outline = translucent ? prior[42:36] : {pipe_edge[LATENCY-1],id};
-    wire [14:0] old_z = prior[34:20];
+    wire [23:0] old_z = {prior[34:20],prior[58:50]};
     wire [4:0] old_alpha = prior[19:15];
-    wire [14:0] difference = new_z < old_z ? old_z - new_z : new_z - old_z;
+    // Preserve the existing decal tolerance in high-depth units.
+    wire [14:0] difference = new_z < old_z ? old_z[23:9] - new_z[23:9] :
+                                            new_z[23:9] - old_z[23:9];
     wire depth_pass = equal_test ? difference <= 1 : new_z < old_z;
     // A closed shadow volume contains the target where the back face
     // fails depth and the front face passes. Each mask group accumulates
@@ -458,10 +465,10 @@ module nds_video_raster (
     // enabled center read (phase 0 or 4), the free master edges fetch
     // the left and right neighbors. Repeated idle edges keep the same
     // address during a pause. The row being built instead serves Z tests.
-    function automatic [21:0] metadata(input logic [49:0] unused_cell);
+    function automatic [30:0] metadata(input logic [58:0] unused_cell);
         // Only opaque filled faces carry bit 48 as a coverage flag.
         // On a translucent sample the same bit belongs to its ID.
-        metadata = {!unused_cell[49] && unused_cell[48],unused_cell[41:36],unused_cell[34:20]};
+        metadata = {!unused_cell[49] && unused_cell[48],unused_cell[41:36],unused_cell[34:20],unused_cell[58:50]};
     endfunction
     logic [8:0] sx;
     logic enabled_q;
@@ -509,21 +516,23 @@ module nds_video_raster (
     // slot on opaque writes for eligibility and the five-bit factor.
     wire [5:0] auxiliary = translucent ? id : {tag[9],factors[LATENCY-4]};
     logic [7:0] write_x;
-    logic [34:0] meta_q;
+    wire [23:0] next_z = clear_row ? expand_depth(background[34:20]) :
+                         preserve && translucent ? old_z : new_z;
+    logic [43:0] meta_q;
     logic [14:0] source_q, dest_q;
     logic [4:0] opacity_q;
     logic mix_q;
     always_ff @(posedge clk) begin
         write_x <= fill_image ? line_cycle[7:0]-bias : clear_row ? line_cycle[7:0] : address;
-        meta_q <= clear_row ? {8'd0,background[41:15]} :
-            {translucent,auxiliary,outline,fog,preserve && translucent ? old_z : new_z,new_alpha};
+        meta_q <= {next_z[8:0],clear_row ? {8'd0,background[41:15]} :
+            {translucent,auxiliary,outline,fog,next_z[23:9],new_alpha}};
         source_q <= clear_row ? background[14:0] : shaded_rgb;
         dest_q <= prior[14:0];
         opacity_q <= opacity;
         mix_q <= !clear_row && mix_on;
     end
-    wire [49:0] write_data;
-    assign write_data[49:15] = meta_q;
+    wire [58:0] write_data;
+    assign write_data[58:15] = meta_q;
     for (genvar n=0; n<15; n+=5) begin : g_blend
         wire [5:0] src = {source_q[n+:5],|source_q[n+:5]};
         wire [5:0] dst = {dest_q[n+:5],|dest_q[n+:5]};
@@ -540,7 +549,8 @@ module nds_video_raster (
         else if (ce && line_cycle == 2124 && target < 192)
             ready_rows[build] <= 1;
     end
-    logic [3:0][21:0] left;
+    wire [58:0] rear_cell = {{9{&rear[34:20]}},8'd0,rear};
+    logic [3:0][30:0] left;
     for (genvar n=0; n<4; n++) begin : g_line
         wire render = build == n && line_cycle < 2124;
         wire [7:0] fetch_x = render ? pipe_data[LATENCY-2][29:22] : display_x;
@@ -553,24 +563,24 @@ module nds_video_raster (
         );
         always_ff @(posedge clk) begin
             if (enabled_q) samples[n] <= ready_rows[n] ? taps[n] :
-                {8'd0,rear[41:36],1'b0,rear[34:20],20'd0};
+                {rear_cell[58:36],1'b0,rear[34:20],20'd0};
             if (ce) left[n] <= metadata(taps[n]);
         end
     end
     wire [8:0] sy = line_cycle < 2124 ? line : line == 262 ? 9'd0 : line + 9'd1;
     wire [1:0] row = sy[1:0];
-    wire [49:0] center = samples[row];
-    wire [21:0] border = metadata({8'd0,rear});
-    wire [3:0][21:0] neighbor = {
+    wire [58:0] center = samples[row];
+    wire [30:0] border = metadata(rear_cell);
+    wire [3:0][30:0] neighbor = {
         sx == 0   ? border : left[row],
         sx == 255 ? border : metadata(taps[row]),
         sy == 0   ? border : metadata(samples[row-2'd1]),
         sy == 191 ? border : metadata(samples[row+2'd1])};
     logic [3:0] farther, different, exterior;
     for (genvar n=0; n<4; n++) begin : g_neighbor
-        assign farther[n] = neighbor[n][14:0] > center[34:20];
-        assign different[n] = neighbor[n][20:15] != center[41:36];
-        assign exterior[n] = !neighbor[n][21] || different[n];
+        assign farther[n] = neighbor[n][23:0] > {center[34:20],center[58:50]};
+        assign different[n] = neighbor[n][29:24] != center[41:36];
+        assign exterior[n] = !neighbor[n][30] || different[n];
     end
     assign mark = center[42] && !sx[8] && |(farther & different);
     // Ignore depth gradients within one opaque surface. A deeper

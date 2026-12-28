@@ -37,10 +37,13 @@ Zero strobes request a read.
 An 8 KiB direct-mapped cache holds 256 clean 32-byte lines across all three
 ports. Its 512 × 145 synchronous RAM stores each line in two 16-byte rows
 with matching 17-bit tags. The bridge stores the low row on the AXI read
-response and the high row on the next clock, while the reply is pending.
-Reset invalidates both rows even between those clocks. A successful write
-response updates only the selected bytes of the addressed row on a hit.
-Write misses leave the cache untouched.
+response. On the next clock it writes the high row and synchronously reads
+the low row of the same set. Both ports use the refill address even if a
+new requester has arrived. The high data stays in the existing neighbour
+register, so either half is ready for the first bus slot after the reply.
+Reset invalidates both rows even between those clocks. A successful
+write response updates only the selected bytes of the addressed row on
+a hit. Write misses leave the cache untouched.
 
 For RAM the bridge reconstructs the low line address from the registered
 set and tag. It compares the result directly with the RAM address in
@@ -55,13 +58,16 @@ without losing a bus slot. If a new arbitration winner hits the same set
 but needs a half that has yet to be sampled, it waits one more lookup.
 The grant stays in place and the bridge issues no extra AXI transaction.
 
-Sampled rows stay valid across idle clocks. An ARM9 execute tick can
+Sampled rows stay valid across idle clocks and while a completed read
+waits for its bus enable. An ARM9 execute tick can
 immediately precede a bus tick, leaving no intervening clock to sample
 the next fetch address. A matching read can then complete on that bus
 tick. A conflicting tag in the sampled set can also start a miss one
 lookup earlier. The normal arbitration, tag and half checks still apply.
-Reset, a firmware miss or an outstanding AXI transfer invalidates the
-sample before the next lookup. A write always waits for its AXI response.
+Reset, a firmware miss or a new AXI transaction invalidates the sample.
+A firmware miss during the deposit still lets both rows reach the cache.
+The next guest access needs a lookup clock in that case. A write always
+waits for its AXI response.
 
 Firmware has its own 32-byte buffer because the SPI byte port cannot wait
 locally. A miss pauses the entire guest through `firmware_ready`. Keep the
@@ -101,8 +107,11 @@ software memories and checks masked writes, colliding tags, a hot instruction
 stream, fetches after idle gaps, card bounds, simultaneous firmware and
 RAM requests, independent AXI stalls, half changes during arbitration,
 reset between fill rows or write handshakes, errors and 12,288 seeded
-mixed transfers. The cache and bridge have no dependency on generated
-EMIF files.
+mixed transfers. After an immediate or paused refill it reads eight RAM
+words in eight consecutive clocks, starting in the opposite half. It also
+checks the first slot for a trimmed card word and a save byte, and changes
+the arbitration winner during a refill. The cache and bridge have no
+dependency on generated EMIF files.
 
 These are functional tests. Real-time throughput, cache conflict rates for
 guest workloads, FPGA resource use and board timing still need measurement.

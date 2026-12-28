@@ -18,8 +18,8 @@ module nds_video_texture (
     input  logic [19:0] fragment,
     output logic [19:0] shaded,
     input  logic w_buffer,
-    input  logic [14:0] z_in,
-    output logic [14:0] depth
+    input  logic [23:0] z_in,
+    output logic [23:0] depth
 );
     logic [29:0] cfg;
     logic [12:0] pal;
@@ -91,44 +91,51 @@ module nds_video_texture (
             divisor[13:1] <= divisor[12:0];
         end
     end
-    // With W in the clipper's fixed-point units, divisor is approximately
-    // 2^(15+exponent) * sum(weight/W). Recover W in the row's 12.3 units
-    // by dividing 2^(6+exponent) by this same texture denominator. Start
-    // on the free edge after divisor[0] arrives. More free edges repeat
-    // that step, leaving its inputs and all later stages undisturbed.
-    //
-    // Share the low 15 bits with the Z delay. In W mode each stage
-    // consumes one numerator bit and appends one quotient bit. In Z
-    // mode each stage rotates one bit, returning Z intact after 15.
-    function automatic [30:0] divide_step(input logic [30:0] q, input logic [15:0] d,
+    // divisor is approximately 2^(15+exponent) * sum(weight/W).
+    // Divide 2^(15+exponent) by it to recover all 24 W bits. Linear
+    // depths rotate through the same registers once, returning intact.
+    function automatic [39:0] divide_step(input logic [39:0] q, input logic [15:0] d,
                                          input logic saturate, use_w);
         // For an in-range result the prior remainder is below d.
         // Subtracting d after doubling therefore fits signed 17 bits.
         logic [16:0] diff;
         begin
-            diff = q[30:14] - {1'b0,d};
-            divide_step = {diff[16] ? q[29:14] : diff[15:0], q[13:0],
-                           use_w ? (saturate || !diff[16]) : q[14]};
+            diff = q[39:23] - {1'b0,d};
+            divide_step = {diff[16] ? q[38:23] : diff[15:0], q[22:0],
+                           use_w ? (saturate || !diff[16]) : q[23]};
         end
     endfunction
-    logic [14:0] first;
-    logic [14:0][30:0] partial;
+    logic [23:0] first;
+    logic [14:0][39:0] partial;
     logic [13:0] overflow;
     // Saturate on an exponent outside 24 bits or a quotient outside
-    // 15 bits. This also covers a rounded-zero divisor.
+    // 24 bits. This also covers a rounded-zero divisor.
     wire sat = ~|scale || {1'b0,scale[23:9]} >= divisor[0];
     always_ff @(posedge clk) begin
         if (!ce) begin
             partial[0] <= divide_step({1'b0,scale[23:9],first},divisor[0],sat,perspective[0]);
             overflow[0] <= sat;
         end else begin
-            first <= w_buffer ? {scale[8:0],6'd0} : z_in;
-            for (int i=1; i<=14; i++)
-                partial[i] <= divide_step(partial[i-1],divisor[i-1],overflow[i-1],perspective[i-1]);
+            first <= w_buffer ? {scale[8:0],15'd0} : z_in;
             overflow[13:1] <= overflow[12:0];
         end
     end
-    assign depth = partial[14][14:0];
+    // Nine intermediate stages use the free edge following an enable.
+    // A longer pause repeats the same step from unchanged operands.
+    // One initial bit, nine pairs and five singles still retire at DRAW+17.
+    for (genvar i=1; i<=14; i++) begin : g_depth
+        wire [39:0] step = divide_step(partial[i-1],divisor[i-1],overflow[i-1],perspective[i-1]);
+        if (i <= 9) begin : g_pair
+            logic [39:0] mid;
+            always_ff @(posedge clk) begin
+                if (ce) mid <= step;
+                else partial[i] <= divide_step(mid,divisor[i],overflow[i],perspective[i]);
+            end
+        end else begin : g_single
+            always_ff @(posedge clk) if (ce) partial[i] <= step;
+        end
+    end
+    assign depth = partial[14][23:0];
 
     logic [1:0][9:0] uv;
     logic [1:0][12:0][27:0] rems;
@@ -274,5 +281,5 @@ module nds_video_texture (
         assign shaded[n+:5] = active && decal_q ? decal_color : sum[6] ? 31 : sum[5:1];
         wire unused = &{1'b0,mixed,decal_amount,sum[0]};
     end
-    wire unused = &{1'b0,palette_address[0],tex_data[2],partial[14][30:15],opacity[0]};
+    wire unused = &{1'b0,palette_address[0],tex_data[2],partial[14][39:24],opacity[0]};
 endmodule

@@ -39,7 +39,11 @@ module nds_backing (
     localparam logic [1:0] RAM=0, ROM=1, SAVE=2;
     localparam logic [2:0] IDLE=0, READ_ADDR=1, READ_DATA=2, WRITE=3, WRITE_RESP=4;
     logic [2:0] state;
-    logic discard, done, firmware;
+    // Keep the AXI drain flag and its reset visible to the Bank B
+    // release audit, including any duplicate the fitter makes.
+    (* altera_attribute = "-name ALLOW_REGISTER_RETIMING OFF" *)
+    logic discard;
+    logic done, firmware;
     logic [1:0] turn, owner, selected;
     logic [29:0] request_addr, held_addr;
     logic [31:0] reply;
@@ -162,20 +166,24 @@ module nds_backing (
     for (genvar n=0; n<16; ++n) begin : lane
         assign merged[n*8+:8] = mask[n] ? axi_wdata[n*8+:8] : row[n*8+:8];
     end
-    // Commit the low half with R, then the high half during the first
-    // done cycle. No lookup can coincide, even if a firmware refill starts.
+    // Commit the low half with R. While depositing the high half on the
+    // first done cycle, read back the low row and retain the high data in
+    // other. The RAM ports address distinct rows. No guest lookup can
+    // coincide, even if a firmware refill starts or arbitration changes.
     wire fill = commit && !firmware && take_r;
     wire store_half = deposit || (update && held_addr[4]);
     wire [127:0] store_data = deposit ? other : update ? merged : axi_rdata[127:0];
+    wire [7:0] read_index = deposit ? held_index : set_index;
+    wire read_half = !deposit && sample_half;
     always_ff @(posedge clk) begin
-        if (lookup) begin
-            row <= cache[{set_index,sample_half}];
-            row_present <= present[set_index];
-            row_index <= set_index;
-            row_half <= sample_half;
-            paired <= pair_rows;
-            other <= row[127:0];
+        if (lookup || deposit) begin
+            row <= cache[{read_index,read_half}];
+            row_present <= deposit || present[set_index];
+            row_index <= read_index;
+            row_half <= read_half;
+            paired <= deposit || pair_rows;
         end
+        if (lookup) other <= row[127:0];
         if (fill) other <= axi_rdata[255:128];
         deposit <= fill;
         if (fill || update || (deposit && running))
@@ -184,10 +192,9 @@ module nds_backing (
             present <= 0;
             sampled <= 0;
         end else begin
-            // An ARM9 execute cycle can leave no lookup clock before
-            // the next fetch. Keep these rows through idle gaps only.
-            // Every AXI transaction clears sampled before a new lookup.
-            sampled <= can_lookup && (sampled || any_request);
+            // Hold the pair through a paused reply or an ARM9 execute
+            // gap. A firmware miss or new AXI transaction invalidates it.
+            sampled <= lookup || (firmware_ready && state == IDLE && (sampled || deposit));
             if (deposit) present[held_index] <= 1;
         end
     end
