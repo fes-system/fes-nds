@@ -123,6 +123,7 @@ class NdsIdentityTest(unittest.TestCase):
                      "port|stopping~C5_X99_Y11_N0_I21_dff", "port|pause~C4_X99_Y11_N0_I21_dff",
                      "port|stopping~C4_X99_Y11_N0_I21_dff~DUPLICATE", "stopping~C4_X99_Y11_N0_I21_dff",
                      "port|stopping~C8_X94_Y23_N0_I1_dff",
+                     "port|pause~C4_X87_Y32_N0_I31_dff",
                      "fraction[17]~BLOCK_INPUT_MUX_PASSTHROUGH_X98_Y36_N0_I28_dff",
                      "fraction[18]~DUPLICATE_BLOCK_INPUT_MUX_PASSTHROUGH_X98_Y36_N0_I29_dff",
                      "fraction[19]~BLOCK_INPUT_MUX_PASSTHROUGH_X98_Y36_N0_I29_dff",

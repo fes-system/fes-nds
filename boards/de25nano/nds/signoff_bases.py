@@ -12,7 +12,7 @@ from boards.de25nano.scanout.machine_findings import E, advisory
 TABLE = 'boards/de25nano/nds/signoff_bases.py'
 TOGGLE_ASSIGNMENT = ()
 SOURCES = {
-    'boards/de25nano/nds/nds_host_port.sv': '461f026bebc05ae3b0d1971467d397064e6576a6ab9037e1ebc18fe72bce115d',
+    'boards/de25nano/nds/nds_host_port.sv': '7e10172ca35c0328d0dc83f50f5c0b8c86c9cc990d319ea645feeb9c5fd74dac',
     'cores/fes-nds/rtl/nds_backing.sv': 'bf36541ff32b434fa5010aa78a16fba85a451926c840cd4c19e3b44c702c85ee',
     'cores/fes-nds/rtl/nds_loader.sv': 'bc67228896ea62b4f37ee380f5ff677560f890f65038d0299c243f93ab753984',
     'cores/fes-nds/rtl/nds_machine.sv': 'aa4510b4402cbb5427d0bba2931331350cb290f1fa79598f50ce79c5db282e5d',

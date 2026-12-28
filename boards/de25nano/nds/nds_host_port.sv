@@ -21,7 +21,11 @@ module nds_host_port (
     output logic [55:0] rtc_bcd,
     output logic signed [11:0] mic_sample,
     output logic [11:0] keys, touch_x, touch_y,
-    output logic pen_down, lid_closed, pause,
+    output logic pen_down, lid_closed,
+    // Keep the host pause request at its readback register. The
+    // session uses the same bit to gate progress on the user clock.
+    (* altera_attribute = "-name ALLOW_REGISTER_RETIMING OFF" *)
+    output logic pause,
     input  logic drained, window_idle, grant_valid, running, memory_fault,
     input  logic [63:0] pc
 );
