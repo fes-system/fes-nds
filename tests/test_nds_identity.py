@@ -28,7 +28,7 @@ class NdsIdentityTest(unittest.TestCase):
         bound = machine_findings.sources({"source_inputs": inputs}, table)
         self.assertEqual(bound["boards/de25nano/nds/nds_emif.sv"],
                          nds_bank.PINNED["fes_fpga_ddr/nds_emif.sv"])
-        # The guest enable combines tick and firmware readiness in nds_system.
+        # The guest enable checks the tick, firmware and GX waits in nds_system.
         changed = inputs | {"cores/fes-nds/rtl/nds_system.sv": "0" * 64}
         with self.assertRaisesRegex(machine_findings.BuildError, "nds_system"):
             machine_findings.sources({"source_inputs": changed}, table)

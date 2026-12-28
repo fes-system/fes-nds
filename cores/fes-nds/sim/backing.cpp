@@ -10,6 +10,7 @@
 #include <unordered_map>
 
 constexpr uint32_t rom = 0x20000000, save = 0x00800000, firmware = 0x00900000;
+constexpr uint32_t gxBase = 0x00a00000, gxLimit = 0x00a40000;
 enum Channel { AR=1, AW=2, W=4, R=8, B=16, all=31 };
 
 static void check(bool ok, const char* message) {
@@ -42,12 +43,12 @@ struct Bench {
     uint32_t read_addr=0, write_addr=0, strb=0;
     std::array<uint32_t,8> data{};
     unsigned held=0, reads=0, writes=0;
-    unsigned nr=0, nc=0, ns=0, stalls=0;
+    unsigned nr=0, nc=0, ns=0, ng=0, stalls=0;
 
     Bench() {
         d.reset = d.axi_reset = 1;
         d.rom_bytes = rom;
-        d.mem_valid = d.rom_valid = d.save_valid = d.firmware_present = 0;
+        d.mem_valid = d.rom_valid = d.save_valid = d.firmware_present = d.gx_valid = 0;
         d.axi_rresp = d.axi_bresp = 0;
         d.axi_rlast = 1;
         tick(false);
@@ -65,8 +66,13 @@ struct Bench {
     void flash(unsigned addr) {
         d.firmware_present=1; d.firmware_addr=addr;
     }
+    void geometry(unsigned index, bool write=false) {
+        check(index<8192 && !d.gx_valid,"overlapping GX requests");
+        d.gx_valid=1; d.gx_addr=index; d.gx_write=write;
+        for (int i=0; i<8; ++i) d.gx_wdata[i]=rnd();
+    }
     void reset(bool controller=false) {
-        d.mem_valid=d.rom_valid=d.save_valid=d.firmware_present=0;
+        d.mem_valid=d.rom_valid=d.save_valid=d.firmware_present=d.gx_valid=0;
         d.reset=1;
         d.axi_reset=controller;
         tick(false,0);
@@ -112,7 +118,8 @@ struct Bench {
             else held|=AR;
         }
         if (d.axi_awvalid) {
-            check(!ar && !aw && !(d.axi_awaddr&31) && d.axi_awaddr<firmware,"invalid write address");
+            bool gxRange=d.axi_awaddr>=gxBase && d.axi_awaddr<gxLimit;
+            check(!ar && !aw && !(d.axi_awaddr&31) && (d.axi_awaddr<firmware || gxRange),"invalid write address");
             write_addr=d.axi_awaddr;
             if (d.axi_awready) aw=true;
             else held|=AW;
@@ -133,7 +140,25 @@ struct Bench {
             ++writes;
         }
 
-        bool m=d.mem_ready, c=d.rom_ready, s=d.save_ready;
+        bool m=d.mem_ready, c=d.rom_ready, s=d.save_ready, g=d.gx_ready;
+        if (g) {
+            check(d.gx_valid && !d.reset && !d.axi_reset && !d.fault,"spurious GX completion");
+            uint32_t a=gxBase+32*d.gx_addr;
+            if (d.gx_write) {
+                check(d.axi_bvalid && d.axi_bready && !d.axi_bresp && write_addr==a && strb==0xffffffffu,
+                      "early, failed or misdirected GX write");
+                for (int i=0; i<8; ++i) {
+                    check(data[i]==d.gx_wdata[i] && external.word(a+4*i)==data[i],"GX write lane");
+                    reference.store(a+4*i,data[i],15);
+                }
+            } else {
+                check(d.axi_rvalid && d.axi_rready && d.axi_rlast && !d.axi_rresp && read_addr==a,
+                      "early, failed or misdirected GX read");
+                for (int i=0; i<8; ++i)
+                    check(d.gx_rdata[i]==reference.word(a+4*i),"GX read lane");
+            }
+            ++ng;
+        }
         check(m+c+s<=1,"multiple guest responses");
         if (m || c || s) check(!d.reset && !d.fault && d.firmware_ready,"unusable guest response");
         if (d.bus_ce && m) {
@@ -170,12 +195,13 @@ struct Bench {
         if (d.bus_ce && m) d.mem_valid=0;
         if (d.bus_ce && c) d.rom_valid=0;
         if (d.bus_ce && s) d.save_valid=0;
+        if (g) d.gx_valid=0;
     }
 
     void finish() {
         for (int n=0; n<128; ++n) {
             tick();
-            if (!d.mem_valid && !d.rom_valid && !d.save_valid && d.firmware_ready && d.drained) return;
+            if (!d.mem_valid && !d.rom_valid && !d.save_valid && !d.gx_valid && d.firmware_ready && d.drained) return;
         }
         throw std::runtime_error("timeout waiting for bridge");
     }
@@ -526,11 +552,127 @@ static void errors(Bench& b) {
     b.ram(4); b.finish();
 }
 
-static void mixed(Bench& b) {
+static void gx_traffic(Bench& b) {
+    b.reset();
+    // This RAM line hashes to the same set as the first GX beat. Start
+    // GX on the high-half deposit clock and hold the RAM response.
+    constexpr unsigned hot=0xa00;
+    b.ram(hot+4);
+    b.tick(); b.tick(); b.tick(); b.tick(false);
+    check(b.d.mem_ready && b.d.mem_valid,"expected held RAM response");
+    unsigned reads=b.reads, writes=b.writes;
+    for (bool write : {true,false}) for (unsigned index : {0u,1u,4095u,4096u,8191u}) {
+        b.geometry(index,write);
+        for (int i=0; i<32 && b.d.gx_valid; ++i) {
+            b.tick(false,i%3==1 ? AR|W : all);
+            check(b.d.mem_ready && !b.d.drained && b.d.mem_rdata==b.reference.word(hot+4),
+                  "GX disturbed pending RAM reply");
+        }
+        check(!b.d.gx_valid,"GX blocked by held RAM reply");
+    }
+    b.tick();
+    check(!b.d.mem_valid && b.reads==reads+5 && b.writes==writes+5,"GX range or beat count");
+
+    // Keep serving all eight hot instruction words under AXI stalls.
+    // The final guest and GX transfers complete on exactly the same edge.
+    b.geometry(0);
+    b.tick(false); b.tick(false);
+    for (int i=0; i<8; ++i) {
+        b.ram(hot+4*i);
+        b.tick(true,i==7 ? R : 0);
+        check(!b.d.mem_valid && bool(b.d.gx_valid)==(i!=7),"hot hit blocked by GX");
+    }
+
+    // A masked store arrives between W and AW. Give the guest only
+    // this one bus edge. Both GX and firmware must subsequently progress
+    // while the completed store waits for the next bus edge.
+    b.geometry(4096,true); b.tick(false);
+    b.ram(hot+20,6,0xdeadbeef);
+    b.tick(true,W);
+    check(b.w && !b.aw && b.d.mem_valid,"missing overlapping GX and guest stores");
+    b.tick(false,AW); b.tick(false,B);
+    check(!b.d.gx_valid && !b.d.drained,"queued store lost");
+    b.flash(0x1234);
+    b.geometry(4096);
+    for (int i=0; i<20; ++i) b.tick(false);
+    check(b.d.mem_ready && b.d.mem_valid && b.d.firmware_ready && !b.d.gx_valid,
+          "guest store, firmware or GX starved while paused");
+    b.tick();
+    b.ram(hot+20); b.finish();
+    check(b.reads==reads+8 && b.writes==writes+7,"GX evicted a guest cache line");
+
+    // A miss can also become locked only during another client's beat.
+    // Present competing GX requests at every idle slot, with no more CE.
+    b.geometry(0); b.tick(false);
+    b.ram(0x400000); b.tick(false,0); b.tick(true,AR);
+    for (int i=0; i<24; ++i) {
+        if (!b.d.gx_valid) b.geometry(i);
+        b.tick(false);
+    }
+    check(b.d.mem_ready && b.d.mem_valid && b.d.mem_rdata==b.reference.word(0x400000),
+          "one-shot guest miss phase-starved by GX");
+    b.finish();
+}
+
+static void gx_recovery(Bench& b) {
+    for (unsigned subset : {0u,unsigned(AW),unsigned(W),unsigned(AW|W)}) {
+        b.reset();
+        unsigned writes=b.writes, completed=b.ng;
+        b.geometry(8191,true);
+        b.tick(false); b.tick(false,subset);
+        check(b.aw==bool(subset&AW) && b.w==bool(subset&W),"GX split not exercised");
+        // Poison the live request. The old payload must still reach
+        // memory once, without acknowledging the new run's read.
+        for (int i=0; i<8; ++i) {
+            b.reference.store(gxLimit-32+4*i,b.d.gx_wdata[i],15);
+            b.d.gx_wdata[i]^=0xffffffffu;
+        }
+        b.d.gx_addr=0;
+        b.reset();
+        check(!b.d.drained && !b.d.firmware_ready,"warm reset forgot GX write");
+        b.geometry(8191); b.finish();
+        check(b.writes==writes+1 && b.ng==completed+1,"stale GX reply or duplicate write");
+    }
+    for (bool accepted : {false,true}) {
+        b.reset();
+        unsigned writes=b.writes;
+        b.geometry(2); b.tick(false);
+        b.ram(0x100,15,b.rnd()); b.tick(true,accepted ? AR : 0);
+        b.reset(); // the reserved guest store never reached AXI
+        b.geometry(3); b.ram(0x100); b.finish();
+        check(b.writes==writes,"queued guest store survived reset");
+    }
+    b.geometry(0,true); b.tick(false); b.tick(false,W);
+    b.reset(true);
+    b.geometry(0); b.finish();
+
+    for (int error=0; error<3; ++error) {
+        b.reset();
+        unsigned completed=b.ng;
+        b.geometry(42,error==0); b.tick(false); b.tick(false);
+        if (error==0) b.d.axi_bresp=2;
+        if (error==1) b.d.axi_rresp=3;
+        if (error==2) b.d.axi_rlast=0;
+        b.ram(0x104,15,b.rnd());
+        b.tick();
+        check(b.d.fault && !b.d.firmware_ready,"missing GX fault");
+        unsigned reads=b.reads, writes=b.writes;
+        b.d.axi_rresp=b.d.axi_bresp=0; b.d.axi_rlast=1;
+        for (int i=0; i<10; ++i) b.tick();
+        check(b.d.fault && b.d.drained && b.d.gx_valid && b.ng==completed &&
+              b.d.mem_valid && b.reads==reads && b.writes==writes,"GX fault retried, leaked or stuck");
+    }
+    b.reset();
+    b.geometry(42); b.finish();
+}
+
+static void mixed(Bench& b, bool with_gx=false) {
     unsigned target=4096, mem=b.nr, cart=b.nc, backup=b.ns;
+    unsigned geometry=b.ng;
     b.d.rom_bytes=0x10003;
     b.flash(17);
     for (unsigned n=0; n<500000; ++n) {
+        if (with_gx && !b.d.gx_valid) b.geometry(b.rnd()%8192,n&1);
         if (!b.d.mem_valid && b.nr-mem<target) {
             unsigned base=b.rnd()%2 ? 0x400000 : 0;
             unsigned address=base+(b.rnd()&0xffc);
@@ -548,6 +690,7 @@ static void mixed(Bench& b) {
         if (b.d.bus_ce && !(b.rnd()%17)) b.flash(b.rnd()&0x3ffff);
         if (b.nr-mem==target && b.nc-cart==target && b.ns-backup==target) {
             b.finish();
+            if (with_gx) check(b.ng-geometry>=target,"GX starved under mixed traffic");
             check(b.external.changes==b.reference.changes,"unintended physical write");
             check(b.stalls>1000,"missing independent AXI backpressure");
             return;
@@ -570,8 +713,12 @@ int main() try {
     refill_ports(b);
     arbitration(b);
     gaps(b);
+    gx_traffic(b);
+    gx_recovery(b);
+    mixed(b,true);
     std::cout << "PASS LPDDR4 bridge, 128 hot words in 128 bus slots, 32 hot fetches after gaps, "
-              << "12288 mixed transfers, " << b.reads << " AXI reads, " << b.writes << " writes, " << b.stalls
+              << "24576 mixed guest transfers, " << b.ng << " GX transfers, "
+              << b.reads << " AXI reads, " << b.writes << " writes, " << b.stalls
               << " stalled cycles, firmware, coherency, reset drain and faults\n";
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << '\n';

@@ -22,7 +22,7 @@ _start:
     ldr r1, =0x1000f000
     ldr r2, =0xf000f000
     ldr r3, =0xf0001000
-    mov r4, #516
+    ldr r4, =2052                @ four visible triangles beyond capacity
 submit:
     str r1, [r8, #0x48c]
     str r0, [r8, #0x48c]
@@ -38,8 +38,8 @@ submit:
     .endr
     str r0, [r8, #0x504]
     bl drain
-    ldr r4, [r8, #0x604]          @ RAM_COUNT, 1536 vertices, 512 polygons
-    ldr r5, =0x06000200
+    ldr r4, [r8, #0x604]          @ RAM_COUNT, 6144 vertices, 2048 polygons
+    ldr r5, =0x18000800
     cmp r4, r5
     bne stop
     ldrh r4, [r8, #0x60]          @ overflow only, before scanout

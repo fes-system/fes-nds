@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Split Beacon's scripted tap across two processes and check private state handling."""
+"""Resume Beacon and Cube across processes and check private state handling."""
 from pathlib import Path
 import re
 import subprocess
@@ -55,7 +55,16 @@ def main(simulator, beacon):
         run("--resume", state, expected_error="damaged checkpoint")
         state.write_bytes(original[:100])
         run("--resume", state, expected_error="short checkpoint")
-    print("PASS Beacon replay across process restart, state identity, integrity and save protection")
+
+        # Frame two ends with both banks in use and
+        # only the first two rows of the second projection rasterized.
+        cube = rom.with_name("cube.nds")
+        state = folder / "cube.ndsstate"
+        run("--frames", "2", "--stalls", "--checkpoint", state, image=cube)
+        run("--resume", state, "--frames", "1", "--capture", capture, image=cube)
+        if capture.read_bytes() != (rom.parent / "cube.ppm").read_bytes():
+            raise RuntimeError("checkpoint did not reproduce Cube's third frame")
+    print("PASS Beacon and Cube replay, state identity, integrity and save protection")
 
 
 if __name__ == "__main__":

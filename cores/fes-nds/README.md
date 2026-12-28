@@ -692,22 +692,33 @@ GX aligns the three reciprocal W values once per triangle. During the
 the difference from the smallest vertex exponent. A difference of 16
 or more discards the entire mantissa. The texture sampler still uses
 unit weight for the first vertex of a dot. Storing one five-bit exponent
-per triangle saves ten bits per entry, reducing the combined lists to
-1024 × 380 bits without adding setup cycles.
+per triangle saves ten bits per entry, leaving 380 bits of payload.
 
-Each of the two lists holds 512 triangles. A clipped fan still takes one
-entry per triangle. The sorter stripes polygon records across four
-256 × 38 MLAB banks. Each bank reads the front list and accepts writes
-to the back list. Two registered comparisons reduce four winners to one.
-The final store supplies a rectangle flag alongside the sort key. The
-512 × 10 index table carries that flag with each triangle in the fan.
-For G polygons and T triangles, sorting takes G × (ceil(G/4) + 3) + T
-enables after the swap. The worst case of 512 separate polygons takes
-67,584 enables. Even if VCOUNT skips nine of the 69 lines before the
-first row, 127,800 enables remain available. The [order bench](sim/video_fx_order.cpp)
-compares 1,306 lists with a stable software sort, covering ties, partial
-batches, all fan lengths, stalls, reset and concurrent writes to the
-other list. The scanline budget still limits overdraw.
+The [list controller](rtl/nds_video_list.sv) stores two lists of up to
+2048 triangles in [Bank B](backing.md#gx-list-traffic). A clipped fan
+counts as one polygon in RAM_COUNT but still uses one slot per triangle.
+The vertex counter stops at 6144. A full list discards additional visible
+triangles and latches the overflow flag. Heavy clipping or many quads can
+therefore fill the triangle slots before the DS polygon limit.
+
+The [sorter](rtl/nds_video_fx_order.sv) keeps one 36-bit record per
+polygon, including its triangle range, row bounds, shadow and rectangle
+flags. A copy and 19 stable radix passes order the front list by
+translucency, bottom and top. Manual translucent groups share one key.
+The opposite bank accepts new geometry throughout. Sorting G groups
+takes 20 × (G + 2) user clocks, at most 41,000. The [order bench](sim/video_fx_order.cpp)
+compares the result with a stable software sort while writing the other bank.
+
+The [scanner](rtl/nds_video_scan.sv) skips groups outside the current
+row, except shadow groups, whose stencil transitions must survive.
+It emits fan members in order and marks the final triangle or an empty
+row. The [cache](rtl/nds_video_cache.sv) holds 512 triangles and queues
+32 references. Each slot records the latest ticket using it. A conflicting
+load waits for that ticket to retire. A late row discards its remaining
+references before the new row starts. Every VBlank restarts the scan,
+including when the same front list repeats. External waits slow guest
+time while the scanline budget still limits overdraw.
+
 For projected triangles with a doubled area of at least 256, setup scales
 the reciprocal numerator by 256. The list stores the scale bit alongside
 the 25-bit reciprocal. The rasterizer shifts the product by eight more
@@ -727,8 +738,7 @@ All three interpolation weights use the same new X.
 The rasterizer reads the first sorted triangle at line cycle 1. While
 clearing the row, it can skip up to 255 leading triangles whose bounds
 miss that row. The first possible hit waits for cycle 257, when setup
-can sample the alpha test and texture controls as usual. If sorting is
-still busy when the row starts, the rasterizer checks again at 255.
+can sample the alpha test and texture controls as usual.
 Each later miss costs an enable unless the current span can hide it.
 Skipping misses brings visible faces forward. A register or VRAM write during the scanline
 can therefore affect a different face even if the whole row finishes
@@ -777,8 +787,9 @@ return to scanout at 2124.
 
 The [video bench](sim/video.cpp) places 20 full-width wedges ahead of a
 final triangle. It checks every pixel on the first 24 rows, distinguishes
-an exact deadline from a miss by one column and verifies that triangle 513
-cannot corrupt the stored list. Both format zero and disabled direct
+an exact deadline from a miss by one column and verifies all 2048 index
+colors after rejecting triangle 2049. Four distinct triangles per cache
+slot exercise aliases on the same row. Both format zero and disabled direct
 texturing handle 505 leading misses, six full spans and 55 columns. The bench
 also puts a visible span first, so no misses can overlap the clear.
 That first span can hide 256 of the 505 misses. It leaves space for
@@ -828,10 +839,11 @@ Separate scenes check both orders of a flat and a sloping face against
 a common rear depth.
 
 [Overload](diagnostic/overload9.S) exercises both limits from ARM9.
-Its 516 full-width wedges lose four triangles at submission. The 512
-stored wedges fit on row zero but run late on the other 191 rows.
-Run with `--trace` to see the first late row in the preceding frame's
-vertical blank, since rendering leads scanout by two lines.
+Its 2052 full-width wedges lose four triangles at submission. The 2048
+stored wedges need more setup cycles than a row allows, even before
+drawing. Run with `--trace` to see two late rows in the preceding frame's
+vertical blank and 190 in the following frame. The final empty swap
+checks that the earlier flags and queue entries are gone.
 
 Clipping, projection, perspective, depth, lighting and color use fixed-point
 approximations. Each row keeps 24 depth bits. Projected Z and the

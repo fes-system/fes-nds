@@ -5,6 +5,7 @@
 #include "image.h"
 #include "panels.h"
 #include <array>
+#include <bitset>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -39,6 +40,13 @@ struct Session : SessionPort {
     enum class Guest { Probe, Save, Cube, Panels, Beacon };
     const Guest guest;
     Bytes ram = Bytes(0x435000), rom;
+    // Bank B is independent of the HPS capture window even though the
+    // first FV56 slot has the same relative offset as the GX store.
+    static constexpr uint32_t gx_base = 0x00a00000, gx_size = 0x40000;
+    Bytes gx = Bytes(gx_size);
+    std::bitset<gx_size/32> gx_written, gx_read;
+    unsigned gx_reads = 0, gx_writes = 0;
+    static bool gx_address(uint32_t a) { return a >= gx_base && a < gx_base+gx_size; }
     static constexpr uint32_t grant = 0x30000000, slot = 0x200000;
     Bytes hps = Bytes(0x1100000);
     uint32_t win_offset = 0;
@@ -190,6 +198,9 @@ struct Session : SessionPort {
               "upload status or file length");
         // Exclude upload verification and the previous launch's cold firmware read.
         reads = card = writes = firmware = 0;
+        gx_reads = gx_writes = 0;
+        gx_written.reset();
+        gx_read.reset();
     }
 
     // The window control slave responds on the accepting edge.
@@ -328,12 +339,20 @@ struct Session : SessionPort {
         if (a < ram.size()) return word(ram, a);
         if (a >= 0x00800000 && a < 0x00810000) return word(save, a-0x00800000);
         if (a >= 0x00900000 && a < 0x00940000) return word(flash, a-0x00900000);
+        if (gx_address(a)) return word(gx, a-gx_base);
         check(a >= 0x20000000 && a < 0x20000000+rom.size()+31, "bad AXI read");
         a -= 0x20000000;
         return a+4 <= rom.size() ? word(rom, a) : 0xffffffff;
     }
 
     void write() {
+        if (gx_address(address)) {
+            check(strobes == 0xffffffffu, "partial GX AXI beat");
+            for (unsigned i=0; i<8; ++i) store(gx,address-gx_base+4*i,lanes[i]);
+            gx_written.set((address-gx_base)/32);
+            ++gx_writes;
+            return;
+        }
         for (unsigned i = 0; i < 8; ++i) {
             uint32_t mask = (strobes >> (4*i)) & 15, a = address+4*i;
             if (!mask) continue;
@@ -371,7 +390,12 @@ struct Session : SessionPort {
             check(!ar && !aw && !w && !dut.axi_arlen && !(dut.axi_araddr & 31), "bad AR");
             ar = true;
             address = dut.axi_araddr;
-            ++reads;
+            if (gx_address(address)) {
+                unsigned beat = (address-gx_base)/32;
+                check(gx_written[beat] && gx_written[beat^1], "GX read before complete triangle");
+                gx_read.set(beat);
+                ++gx_reads;
+            } else ++reads;
             if (address >= 0x20000000) ++card;
             if (address == 0x00900000) ++firmware;
             response = clocks + 4 + ((random >> 8) & 15);
@@ -468,11 +492,19 @@ struct Session : SessionPort {
                   << " AXI clocks=" << clocks
                   << " CPU enables=" << cycles << " pixels=" << pixels << " samples=" << samples
                   << " line reads=" << reads << " writes=" << writes << " card lines=" << card
+                  << " GX reads=" << gx_reads << " GX writes=" << gx_writes
                   << " save bytes=" << programmed << " firmware lines=" << firmware << "\n";
         check(cycles == frame*frames && pixels == 256*192*frames && samples == (560190*frames)/1024,
               "wrong guest or output cadence");
         check(reads && (writes || guest == Guest::Panels) && firmware == 1,
               "cold firmware or RAM path skipped");
+        if (guest == Guest::Cube) {
+            // Three submitted lists, two visible rotations. Check both
+            // beats of every triangle in both banks before stopping.
+            check(gx_writes >= 3*12*2, "missing Cube GX writes");
+            for (unsigned bank : {0u,4096u}) for (unsigned beat=0; beat<24; ++beat)
+                check(gx_read[bank+beat], "missing Cube GX read");
+        }
         const unsigned header = 0xa00000 + frames*slot - 64;
         check(word(hps,header) == frames && word(hps,header+4) == (192<<16 | 512) &&
               word(hps,header+44) == 0x36355646 && word(hps,header+40) == frames,
