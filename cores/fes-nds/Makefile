@@ -257,7 +257,9 @@ MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
 	select -assert-count 4 nds_video_raster/t:nds_video_raster_row; \
 	select -assert-count 1 nds_video_raster_row/t:$$mem_v2; \
 	$(call RAM_CHECK,nds_video_raster_row,1,MLAB,59,256) \
-	select -assert-none nds_video_texture/t:$$div nds_video_texture/t:$$mod nds_video_texture/t:$$mem_v2; \
+	select -assert-none nds_video_texture/t:$$div nds_video_texture/t:$$mod; \
+	select -assert-count 1 nds_video_texture/t:$$mem_v2; \
+	$(call RAM_CHECK,nds_video_texture,1,MLAB,46,16) \
 	select -assert-count 1 nds_video_palette/t:$$mem_v2; \
 	select -assert-count 2 *nds_video_engine*/t:nds_video_palette; \
 	select -assert-count 6 *nds_video_obj*/t:$$mem_v2; \
