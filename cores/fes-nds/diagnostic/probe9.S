@@ -57,6 +57,33 @@ _start:
     bne fail9
     mcr p15, 0, r11, c9, c1, 0
 
+    @ In DTCM load mode SWP reads main RAM but writes privately. If the
+    @ reservation survives that write, the next fetch sees a NOP instead
+    @ of the MOV immediately after SWP.
+    ldr r1, =0x02014200
+    ldr r0, =0xe1a00000          @ mov r0, r0
+    str r0, [r1]
+    ldr r0, =0x0201400a
+    mcr p15, 0, r0, c9, c1, 0
+    orr r0, r3, #0x20000
+    mcr p15, 0, r0, c1, c0, 0
+    mov r0, #0x55
+    swp r2, r0, [r1]
+    mov r0, #0x66
+    cmp r0, #0x66
+    bne fail9
+    ldr r0, =0xe1a00000
+    cmp r2, r0
+    bne fail9
+    mcr p15, 0, r3, c1, c0, 0
+    ldr r0, [r1]
+    cmp r0, #0x55
+    bne fail9
+    mcr p15, 0, r11, c9, c1, 0
+    ldr r0, [r1]
+    cmp r0, r2
+    bne fail9
+
     @ Start a main RAM fill from ITCM and increment a DTCM counter.
     @ The bench observes actual overlap on the PC and memory pins.
     adr r0, local_code

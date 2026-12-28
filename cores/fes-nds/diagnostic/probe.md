@@ -18,7 +18,12 @@ vector through ITCM and checks a mirror and a separate DTCM word.
 It then moves DTCM under ITCM at `0x4000`. It reads `0x22` from ITCM,
 switches ITCM into load mode, writes `0x33` there and checks the original
 DTCM word is still visible. Restoring normal mode exposes `0x33` again.
-The guest restores the DTCM mapping before using the interrupt stacks.
+At `0x02014200` it places an ARM NOP in main RAM and maps DTCM over
+that word in load mode. SWP must read the NOP and write `0x55` to
+DTCM. The next instruction sets the source register to `0x66`. Seeing
+`0x55` instead would indicate a stale fetch from the swap address.
+The guest checks both memories and restores the DTCM mapping before
+using the interrupt stacks.
 A six-instruction routine at ITCM address `0x100` starts a 128-word DMA1
 fill at `0x02012000` and increments a private DTCM counter to 32. The
 runner counts accepted writes to that range while the ARM9 PC is in the

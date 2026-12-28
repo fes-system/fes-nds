@@ -310,6 +310,9 @@ static void contention(Bus& b) {
 static void swaps(Bus& b) {
     for (uint8_t mask : {15, 2}) {
         b.reset();
+        // A load-mode region elsewhere must not weaken this reservation.
+        b.d.cp15_dtcm = (main_ram + 0x8000) | 0x0a;
+        b.d.dtcm_enable = b.d.dtcm_load = mask == 2;
         const uint32_t first = mask == 15 ? 0x11111111 : 0x1100;
         const uint32_t second = mask == 15 ? 0x22222222 : 0x2200;
         b.setup(arm9, 0, main_ram + 8, main_ram + 12);
@@ -330,6 +333,94 @@ static void swaps(Bus& b) {
         b.drain();
         check(b.ram(12) == 77, "DMA lost during swaps");
     }
+}
+
+static void tcm_swaps(Bus& b) {
+    constexpr uint32_t source = 0x11223344, instruction = 0xe3a01009;
+    constexpr Access fetch{main_ram + 0x8000, 0, 0, true};
+    // A register reply takes the intervening ARM9 edge. The private
+    // store then shares a bus tick with ARM7 reading the same register.
+    // A stale video grant could drive the private payload into VRAMCNT.
+    b.reset();
+    b.access(arm9, wramstat, 0x00820080, 15);
+    check(b.access(arm7, wramstat) == 0x301, "TCM SWP setup");
+    b.d.cp15_dtcm = 0x0400000a;
+    b.d.dtcm_enable = b.d.dtcm_load = 1;
+    b.d.lock_next = 1;
+    check(b.step({wramstat}, {wramstat}) == 1 && uint32_t(b.result) == 0x00820080,
+          "TCM SWP register reply");
+    b.d.lock_next = 0;
+    check(b.step({wramstat,0x008a0080,15}, {wramstat}) == 3 && b.result >> 32 == 0x301,
+          "TCM SWP register write blocked ARM7");
+    b.d.dtcm_load = 0;
+    check(b.access(arm9, wramstat) == 0x008a0080, "TCM SWP register store missed DTCM");
+    b.d.dtcm_enable = 0;
+    check(b.access(arm9, wramstat) == 0x00820080, "TCM SWP changed VRAMCNT");
+
+    // Keep the accepted read address and any waiting ARM7 read on the
+    // pins. The paired store retires on the intervening ARM9-only edge.
+    auto private_write = [&](uint8_t mask) {
+        auto& d = b.d;
+        d.clk = d.ce = d.lock_next = 0;
+        d.cpu_ce = 1;
+        d.wdata = mask == 15 ? 0x614d29be : 0xa5a5a5a5;
+        d.wstrb = mask;
+        d.eval();
+        check(d.local9 && !d.reply9 && (d.ready & 1) && !(d.hold_cpu & 1) && !d.bus_ce,
+              "SWP private write did not retire on ARM9 edge");
+        d.clk = 1;
+        d.eval();
+    };
+
+    for (bool itcm : {false, true}) for (uint8_t mask : {15, 2}) {
+        b.reset();
+        b.d.cp15_dtcm = main_ram | 0x0a;
+        b.d.cp15_itcm = 0x22; // zero-based 64 MiB region over main RAM
+        b.d.dtcm_enable = b.d.dtcm_load = !itcm;
+        b.d.itcm_enable = b.d.itcm_load = itcm;
+        constexpr Access read{main_ram + 0x200};
+        b.ram(0x200) = source;
+        b.ram(0x8000) = instruction;
+        b.access(arm9, read.addr, 0xbadc0ffe, 15);
+        b.d.lock_next = 1;
+        // Stall SWPB with ARM7 waiting for the same external word.
+        const Access other = mask == 2 ? read : Access{};
+        if (mask == 2)
+            check(!b.step(read, other, false) && b.held.addr == 0x200 &&
+                  !b.step(read, other, true, false), "TCM SWPB lost read wait");
+        check(b.step(read, other) == 1 && uint32_t(b.result) == source, "TCM SWP source");
+        private_write(mask);
+        if (mask == 2)
+            check(b.step(fetch, other) == 2 && b.result >> 32 == source,
+                  "TCM SWPB blocked waiting ARM7 read");
+        check(b.step(fetch) == 1 && b.held.addr == 0x8000 && uint32_t(b.result) == instruction,
+              "TCM SWP reservation redirected next fetch");
+        b.d.dtcm_load = b.d.itcm_load = 0;
+        check(b.access(arm9, read.addr) == (mask == 15 ? 0x614d29be : 0xbadca5fe) &&
+              b.ram(0x200) == source && b.writes.empty(), "TCM swap target or lanes");
+    }
+
+    // LCDC has its own reservation. ARM7 must get the video port as
+    // soon as the VRAM reply is consumed and the private store retires.
+    b.reset();
+    constexpr Access lcdc{0x06800200};
+    b.ram(0x8000) = instruction;
+    b.access(arm9, wramstat, 0x00820080, 15);
+    b.access(arm9, lcdc.addr, source, 15);
+    b.d.cp15_dtcm = 0x0680000a;
+    b.d.dtcm_enable = b.d.dtcm_load = 1;
+    b.d.lock_next = 1;
+    check(!b.step(lcdc) && b.step(lcdc, {wramstat}, true, true, false) == 1 &&
+          !b.d.reply9 && uint32_t(b.result) == source, "TCM SWP VRAM read");
+    private_write(15);
+    check(b.step(fetch, {wramstat}) == 3 && b.result >> 32 == 0x301 &&
+          uint32_t(b.result) == instruction, "TCM SWP retained video port");
+    b.d.dtcm_load = 0;
+    check(b.access(arm9, lcdc.addr) == 0x614d29be, "TCM SWP from VRAM lost private store");
+    b.d.dtcm_enable = 0;
+    check(!b.step(lcdc) && b.step(lcdc) == 1 && uint32_t(b.result) == source,
+          "TCM SWP overwrote VRAM");
+    std::puts("PASS ARM9 TCM load-mode swaps from RAM, VRAM and video registers under contention");
 }
 
 static void immediate(Bus& b) {
@@ -1007,6 +1098,7 @@ int main() {
         fetch_grants(b);
         contention(b);
         swaps(b);
+        tcm_swaps(b);
         immediate(b);
         triggered(b);
         geometry_dma(b);

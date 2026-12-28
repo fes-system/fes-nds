@@ -69,8 +69,11 @@ DMA takes over. The two ports alternate under contention, with slots for
 audio playback and capture. A pending grant locks the physical address even
 if the other processor changes WRAM ownership. Video memories arbitrate separately.
 A processor reserves its writable RAM or video port from a swap read
-through the matching write. The bus test races two swap requests against
-a pending DMA transfer and injects stalls between the beats.
+through the matching external write. In TCM load mode the ARM9 can read
+through to RAM or video and write privately. In that case the port is
+free as soon as the read completes. The bus test races two swaps against
+DMA, stalls individual beats and checks the next fetch and a competing
+ARM7 access after a private swap write.
 
 ARM9 reads of peripheral registers, palettes and OAM take effect on the
 bus tick. ARM9 consumes the registered value on the next enabled master
