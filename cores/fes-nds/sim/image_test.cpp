@@ -23,6 +23,7 @@ int main() try {
         check(rejected_input, "bad input accepted");
     }
     Bytes rom(0x210);
+    rom[0x14] = 8; // trimmed 32 MiB card
     store(rom, 0x20, 0x200);
     store(rom, 0x24, 0x02000000);
     store(rom, 0x28, 0x02000000);
@@ -74,8 +75,10 @@ int main() try {
     }
     Bytes profile(0x40000);
     store(profile, 0x20, 0x7fc0);
-    profile[0x3fe70] = 127;
+    // Valid CRC16 over each 112-byte record, with counters 127 and 0.
+    store(profile, 0x3fe70, 0xf0eb007f);
     profile[0x3ff06] = 42;
+    store(profile, 0x3ff70, 0xf64a0000);
     valid.profile(profile);
     check(valid.ram[0x3ffc86] == 42, "profile generation wrap");
     bool refused = false;
@@ -87,8 +90,33 @@ int main() try {
     check(refused, "capture must not overwrite ROM");
     Bytes save(65536, 0xff);
     save[0x1234] = 0x55;
-    commit_save("build/test.sav", save);
-    check(read_file("build/test.sav", 65536) == save, "EEPROM save round trip");
+    const std::string path = "build/test.sav";
+    commit_save(path, save);
+    check(read_backup(path) == save, "EEPROM save round trip");
+
+    // Two runs read the same image and edit different bytes. A late exit
+    // must not roll back a successful earlier commit or recreate a deletion.
+    Bytes newer(save), late(save);
+    newer[9] = 0x11;
+    late[7] = 0x22;
+    auto conflict = [&](const Bytes& original) {
+        try {
+            commit_backup(path, original, late);
+        } catch (const std::runtime_error& e) {
+            if (std::string(e.what()).find("backup changed") == std::string::npos) throw;
+            return;
+        }
+        throw std::runtime_error("stale backup replaced another run's progress");
+    };
+    commit_backup(path, save, newer);
+    conflict(save);
+    conflict({}); // absent when the other run started
+    check(read_backup(path) == newer, "newer backup changed");
+    std::filesystem::remove(path);
+    conflict(save);
+    check(!std::filesystem::exists(path), "deleted backup recreated");
+    commit_backup(path, {}, save);
+    check(read_backup(path) == save, "new backup not committed");
     std::cout << "PASS direct loader, RAM boundaries, Thumb, malformed headers, profile\n";
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << "\n";

@@ -118,7 +118,7 @@ def configure(fes, archive, output, machine, display, hps, audio, ddr, ramtest, 
         "machine_clock_hz": 100000000,
         "standard_sdc_sha256": digest(sdc), "identity": identity,
         "audio": sound, "audio_pll": display.pll_parameters((local / "av_pll.ip").read_bytes()),
-        "staged_source_sha256": machine.ZX81.standard_staged_sources(project),
+        "staged_source_sha256": machine.staged_sources(project),
         ddr.RECORD: memory, "window": {"contract": "fes.fabric.de25-hps-window 1.0",
             "control_offset": machine.window_offset(sources), "bridge": dict(machine.WINDOW_BRIDGE),
             "max_additional_latency": machine.WINDOW_MAX_ADDITIONAL_LATENCY}}

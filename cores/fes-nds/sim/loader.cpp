@@ -4,6 +4,7 @@
 #include "Vnds_loader.h"
 #include "image.h"
 #include <array>
+#include <initializer_list>
 #include <iostream>
 #include <memory>
 #include <random>
@@ -310,28 +311,101 @@ struct Test {
         check(d.running && !d.loaded,"launch rejected");
     }
 
-    void flash_stop(bool interrupt, bool lose_calibration=false) {
-        // A tiny ARM9 guest writes WREN, then page erase at address zero.
-        // Poll AUXSPIBUSY between transfers. ARM7 stays in a self-branch.
+    void card_ids() {
+        // ARM9 requests a single ID word, polls DRQ, and stores the result
+        // in main RAM. ARM7 stays in a self-branch.
         constexpr uint32_t program[] = {
-            0xe3a00301, 0xe28f101c, // mov r0,#0x04000000; adr r1,commands
-            0xe4912004, 0xe3520000, 0x0afffffe, // next: ldr r2,[r1],#4; cmp r2,#0; beq .
+            0xe3a00301,                         // mov r0,#0x04000000
+            0xe3a01902, 0xe58011a0,             // AUX = 0x8000
+            0xe3a01090, 0xe58011a8,             // CMD = 0x90
+            0xe3a014a7, 0xe58011a4,             // CTRL = 0xa7000000
+            0xe59011a4, 0xe3110502, 0x0afffffc, // wait for CTRL bit 23
+            0xe2800601, 0xe5901010,             // load DATA at 0x04100010
+            0xe3a00402, 0xe5801000, 0xeafffffe  // store at 0x02000000 and loop
+        };
+        write(12,512);
+        for (unsigned code : {0x3f,0xfe,0x07}) {
+            write(8,load);
+            if (code != 7) write(mem+0x3ff800,code<<8,2);
+            write(mem+0x3ff800,0x00c2,13); // other lanes must preserve size
+            for (unsigned i=0; i<512; i+=4) write(card+i,0);
+            unsigned at=mem+0x3ff900;
+            for (auto word : program) { write(at,word); at+=4; }
+            write(mem+0x3ffa00,0xeafffffe);
+            write(mem+0x3ffe24,0x027ff900);
+            write(mem+0x3ffe34,0x027ffa00);
+            write(8,run);
+            write(mem+0x3ff800,0x7fc2,15,true); // rejected while running
+            const auto before=writes;
+            for (int n=0; n<30000 && writes==before; ++n) step(rng()&all);
+            check(writes==before+1 && uint32_t(d.pc)==0x027ff938,"chip ID guest timed out");
+            write(8,stop);
+            check(read(mem)==((code<<8)|0xc2),"wrong staged chip ID");
+        }
+    }
+
+    void spi_guest(unsigned kind, unsigned op, std::initializer_list<uint32_t> payload) {
+        // ARM9 streams AUXSPI words until the zero terminator, then spins
+        // at 027ff928. ARM7 stays in a self-branch.
+        constexpr uint32_t program[] = {
+            0xe3a00301, 0xe28f1020, // mov r0,#0x04000000; adr r1,commands
+            0xe4912004, 0xe3520000, 0x0a000004, // next: ldr r2,[r1],#4; cmp r2,#0; beq done
             0xe58021a0,             // str r2,[r0,#0x1a0]
             0xe59021a0, 0xe3120080, // wait: ldr r2,[r0,#0x1a0]; tst r2,#128
             0x1afffffc, 0xeafffff7, // bne wait; b next
-            0x0006a000, 0x00dba040, 0x0000a040, 0x0000a040, 0x0000a000, 0
+            0xeafffffe              // done: b .
         };
         write(12,512);
-        write(16,3);
+        write(16,kind);
         write(8,load);
         for (unsigned i=0; i<512; i+=4) write(card+i,0);
-        for (unsigned i=0; i<256; i+=4) write(save+i,0);
+        for (unsigned i=0; i<256; i+=4) write(save+i,op==0xdb ? 0 : ~0u);
         unsigned at=mem+0x3ff900;
-        for (auto op : program) { write(at,op); at+=4; }
+        auto emit=[&](uint32_t word) { write(at,word); at+=4; };
+        for (auto word : program) emit(word);
+        emit(0x6a000); // WREN followed by the command and address zero
+        emit((op<<16)|0xa040);
+        if (kind>=3) emit(0xa040);
+        emit(0xa040);
+        emit(payload.size() ? 0xa040 : 0xa000);
+        for (auto word : payload) emit(word);
+        emit(0);
         write(mem+0x3ffa00,0xeafffffe);
         write(mem+0x3ffe24,0x027ff900);
         write(mem+0x3ffe34,0x027ffa00);
         write(8,run);
+    }
+
+    void page_stop(unsigned kind) {
+        for (bool held : {true,false}) {
+            // Held CS leaves two payload bytes in the open page. The next
+            // launch releases just one byte and must not flush the old tail.
+            if (held) spi_guest(kind,2,{0x11a040,0x22a040});
+            else spi_guest(kind,2,{0x33a000});
+            auto before=writes;
+            for (int n=0; n<30000 && uint32_t(d.pc)!=0x027ff928; ++n) step(rng()&all);
+            check(uint32_t(d.pc)==0x027ff928,"SPI guest timed out");
+            for (int n=0; n<60; ++n) step(); // still well inside the WIP timer
+            write(8,stop);
+            check(d.drained && !d.memory_fault && writes==before+!held,"premature or missing page write");
+            check(read(save)==(held ? ~0u : 0xffffff33u),"uncommitted page data leaked into save");
+        }
+
+        // Interrupt a released page after AW of the second store.
+        spi_guest(kind,2,{0x11a040,0x22a040,0x33a000});
+        auto before=writes;
+        for (int n=0; n<30000 && writes==before; ++n) step();
+        for (int n=0; n<100 && !aw; ++n) step(AR|R|AW);
+        check(aw && !w && addr==0x800000 && writes==before+1,"missing interrupted page store");
+        request(8,true,stop);
+        check(!step(0) && !step(W) && !d.drained,"early page STOP");
+        finish(true);
+        check(d.memory_fault && d.drained && (read(4)&4),"incomplete page not reported");
+        check(read(save)==0xffff2211,"interrupted page failed to drain exactly one byte");
+    }
+
+    void flash_stop(bool interrupt, bool lose_calibration=false) {
+        spi_guest(3,0xdb,{});
         unsigned target=writes+(interrupt ? 64 : 256);
         for (int n=0; n<30000 && writes<target; ++n) step(rng()&all);
         check(writes==target,"flash guest timeout");
@@ -356,6 +430,54 @@ struct Test {
             check(!d.memory_fault && d.drained,"completed erase reported a fault");
             for (unsigned i=0; i<256; i+=4) check(read(save+i)==0xffffffff,"incomplete page");
         }
+    }
+
+    void power_off() {
+        // ARM7 sends PM0=0x4d at the slowest SPI rate. ARM9 waits for
+        // that byte to start, then stores 0x5a to main RAM while W stalls.
+        constexpr uint32_t main[] = {
+            0xe3a00402, 0xe3a0105a, 0xe3a02060, // mov r0,#0x02000000; mov r1,#90; mov r2,#96
+            0xe2522001, 0x1afffffd,             // wait: subs r2,r2,#1; bne wait
+            0xe5801080, 0xeafffffe              // str r1,[r0,#128]; b .
+        };
+        constexpr uint32_t sub[] = {
+            0xe3a00301, 0xe3a01b22, 0xe58011c0, // mov r0,#0x04000000; send index 0 with CS held
+            0xe59021c0, 0xe3120080, 0x1afffffc, // poll SPICNT busy
+            0xe59f1004, 0xe58011c0, 0xeafffffe, // ldr r1,cmd; str r1,[r0,#0x1c0]; b .
+            0x004d8003
+        };
+        write(12,512);
+        write(16,0);
+        write(8,load);
+        for (unsigned i=0;i<512;i+=4) write(card+i,0);
+        unsigned at=mem+0x3ff900;
+        for (auto op : main) { write(at,op); at+=4; }
+        at=mem+0x3ffa00;
+        for (auto op : sub) { write(at,op); at+=4; }
+        write(mem+0x3ffe24,0x027ff900);
+        write(mem+0x3ffe34,0x027ffa00);
+        write(8,run);
+        const unsigned before=writes;
+        for (unsigned i=0;i<3000 && !aw;++i) step(AR|R|AW);
+        check(aw && !w && addr==0x80,"missing split write before PM shutdown");
+        bool visible=false;
+        for (unsigned i=0;i<2500;++i) {
+            step(0);
+            visible |= d.pixel_valid;
+        }
+        check(visible,"guest stopped before split write");
+        const auto pc=d.pc;
+        for (unsigned i=0;i<3000;++i) {
+            step(0);
+            check(d.running && !d.drained && d.pc==pc && !d.pixel_valid && !d.sample_valid,
+                  "PM shutdown released host ownership or advanced guest");
+        }
+        request(8,true,stop);
+        check(!step(0) && !step(W) && !step(0) && !d.drained,"early STOP after PM shutdown");
+        finish();
+        check(!d.running && d.drained && !d.memory_fault && writes==before+1 &&
+              read(mem+0x80)==0x5a,"lost or repeated write across PM shutdown");
+        std::cout << "PASS ARM7 PM shutdown during ARM9 split write, STOP and readback\n";
     }
 
     void probe(const std::string& path) {
@@ -444,10 +566,14 @@ int main(int argc, char** argv) try {
     auto test=std::make_unique<Test>();
     test->edges();
     test->tails();
+    test->page_stop(0);
+    test->page_stop(3);
     test->flash_stop(true,true);
     test->flash_stop(true);
     test->flash_stop(false);
+    test->power_off();
     test->probe(argv[1]);
+    test->card_ids();
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << "\n";
     return 1;

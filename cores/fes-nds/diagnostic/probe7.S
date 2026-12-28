@@ -19,6 +19,23 @@ init7:
     ldr r10, =irq7
     mov r12, #1
     str r12, [r4]
+    @ Read master and bias on consecutive beats, then swap through bias.
+    add r0, r8, #0x500
+    ldr r1, =0x807f
+    str r1, [r0]
+    ldr r2, =0x301
+    str r2, [r0, #4]
+    ldmia r0, {r3,r11}
+    cmp r1, r3
+    cmpeq r2, r11
+    bne fail7
+    add r0, #4
+    mov r3, #0x200
+    swp r11, r3, [r0]
+    ldr r1, [r0]
+    cmp r11, r2
+    cmpeq r1, r3
+    bne fail7
     mov r0, #0x8000
     str r0, [r8, #0x184]          @ enable IPC FIFO
     mov r0, #8
@@ -65,6 +82,19 @@ check_copy:
     add r1, #1
     subs r2, #1
     bne check_copy
+    @ ARM9 granted C as work RAM before the IPC request. Change one
+    @ high byte (including bit 15) and one low byte in the other half.
+    mov r0, #0x06000000
+    ldr r1, =0x55cc7fa5
+    str r1, [r0]
+    mov r2, #0x80
+    strb r2, [r0, #1]
+    mov r2, #0x36
+    strb r2, [r0, #2]
+    ldr r2, [r0]
+    ldr r3, =0x553680a5
+    cmp r2, r3
+    bne fail7
     ldr r0, [r11]
     eor r0, #0x70000000
     str r0, [r8, #0x188]
@@ -82,6 +112,8 @@ wait_blank:
     and r0, #0xbf
     cmp r0, #0x1f
     bne fail7
+
+.include "diagnostic/probe_shift.inc"
     ldr r0, =0x37534150
     str r0, [r4]
 done7:
@@ -112,6 +144,7 @@ irq7:
     subs pc, lr, #4
 bad_irq7:
     mov r12, #0xff
+bad_shift:
 fail7:
     ldr r0, =0xbad70000
     orr r0, r0, r12

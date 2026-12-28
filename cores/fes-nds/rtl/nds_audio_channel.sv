@@ -111,8 +111,13 @@ module nds_audio_channel #(
                 if (!control[15] || !next_control[15]) sample <= 0;
                 noise <= 15'h7fff;
             end else if (!next_control[31]) begin
-                // One-shot busy drops at the start of the final sample.
-                if (tail) begin
+                // BUSY drops at the start of the final one-shot sample.
+                // An explicit stop without HOLD still ends that sample
+                // before the mixer can apply a new gain or pan to it.
+                if (reg_id == 0 && wstrb[3] && !next_control[15]) begin
+                    tail <= 0;
+                    sample <= 0;
+                end else if (tail) begin
                     timer <= timer + 1'b1;
                     if (&timer) begin
                         tail <= 0;

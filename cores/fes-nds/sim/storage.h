@@ -2,6 +2,8 @@
 #pragma once
 #include "image.h"
 #include <filesystem>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 // Preserve the previous file on short writes and interrupted runs. Keep
@@ -21,6 +23,34 @@ inline void commit_save(const std::string& path, const Bytes& data) {
         std::remove(temp.c_str());
         throw std::runtime_error("could not commit file");
     }
+}
+
+// Empty denotes an absent file. read_file rejects zero-length files.
+inline Bytes read_backup(const std::string& path) {
+    namespace fs = std::filesystem;
+    if (path.empty()) return {};
+    const auto type = fs::symlink_status(path);
+    if (!fs::exists(type)) return {};
+    check(fs::is_regular_file(type), "backup must be a regular file");
+    return read_file(path, 1048576);
+}
+
+// Two runs can start from the same backup before either exits. Serialize
+// the comparison and atomic rename on the parent directory. Locking the
+// save inode would miss new files and replacements by rename.
+inline void commit_backup(const std::string& path, const Bytes& original, const Bytes& data) {
+    namespace fs = std::filesystem;
+    auto directory = fs::path(path).parent_path();
+    if (directory.empty()) directory = ".";
+    struct Lock {
+        int fd;
+        ~Lock() { if (fd >= 0) close(fd); }
+    } lock{open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
+    check(lock.fd >= 0 && flock(lock.fd, LOCK_EX) == 0, "could not lock backup directory");
+    const auto current = read_backup(path);
+    if (current == data) return;
+    check(current == original, "backup changed during this run, refusing to overwrite it");
+    commit_save(path, data);
 }
 
 inline void check_paths(const std::string& path, const std::string& backup,

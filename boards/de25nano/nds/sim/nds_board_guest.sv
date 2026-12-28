@@ -92,6 +92,18 @@ module nds_board_guest (
         .source_clk(ddram_clk), .audio_clk, .locked(!reset), .hold(exec_reset), .fault(clock_fault),
         .left_sample(left), .right_sample(right), .*
     );
+    // Independent unsigned phase model. Check the enable before any
+    // memory stalls, including the first cycle after either kind of pause.
+    logic [27:0] phase;
+    wire [27:0] total = phase + 28'd67027964;
+    always @(posedge clk) begin
+        if (dut.session.hold) phase <= 0;
+        else if (dut.session.active)
+            phase <= total >= 28'd100000000 ? total - 28'd100000000 : total;
+        if (!reset && !axi_reset)
+            assert (dut.session.ce == (dut.session.active && total >= 28'd100000000));
+    end
+
     always @(posedge clk) begin
         // This guest is driven only through touch. No stale HID snapshot.
         if (!reset && running) assert (dut.hid == 0);

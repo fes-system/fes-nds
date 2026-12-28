@@ -116,7 +116,7 @@ module nds_video (
         nds_video_bank #(.ID(b)) bank (
             .clk, .ce(ce && !reset), .control({banks[b][7], banks[b][4:0]}),
             .arm7, .cpu_access(vram && valid && shared_addr[1:0] == 0),
-            .addr(shared_addr[23:2]), .wdata, .half_en, .rdata(cpu_data[b]),
+            .addr(shared_addr[23:2]), .wdata, .wstrb, .rdata(cpu_data[b]),
             .fetch, .result(bank_data[b]), .capture, .compressed, .dest, .sample
         );
     end

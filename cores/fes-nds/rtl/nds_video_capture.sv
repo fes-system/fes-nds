@@ -42,8 +42,9 @@ module nds_video_capture (
                 control <= (control & ~mask) | (wdata & mask & MASK);
                 if (wstrb[3] && !wdata[31]) active <= 0;
             end
+            // A simultaneous high-byte store is effective at line zero.
             if (line == 262 && line_cycle == 2129)
-                active <= control[31];
+                active <= write_config && wstrb[3] ? wdata[31] : control[31];
             if (line == 191 && line_cycle == 2129 && active) begin
                 control[31] <= 0;
                 active <= 0;
@@ -57,8 +58,12 @@ module nds_video_capture (
     logic [2:0] count;
     wire pop = draw && dot[0] && count != 0 && (mode == 3 ||
         (active && source != 0 && control[25]));
-    wire push = write_fifo && &wstrb && (count < 4 || pop);
-    wire [31:0] word_data = count == 0 ? 0 : fifo[head];
+    wire write_word = write_fifo && &wstrb;
+    wire push = write_word && (count < 4 || pop);
+    // An empty FIFO can receive the pair on the even dot's draw edge.
+    // Forward only that low half. The odd dot reads the queued word.
+    wire [31:0] word_data = count != 0 ? fifo[head] :
+                            write_word ? {16'd0,wdata[15:0]} : 32'd0;
     wire [15:0] from_fifo = dot[0] ? word_data[31:16] : word_data[15:0];
     always_ff @(posedge clk) begin
         if (reset || (ce && line == 191 && line_cycle == 2129)) begin

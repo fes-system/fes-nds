@@ -6,7 +6,9 @@ module nds_io (
     input logic firmware_present,
     input logic [7:0] firmware_data,
     output logic [17:0] firmware_addr,
-    input  logic clk, reset, ce,
+    input  logic clk, reset, ce, sleep_tick,
+    output logic resume_request, power_off,
+    output logic [1:0] amplifier,
     input  logic [1:0] valid, swap_read,
     input  logic [1:0][31:0] addr, wdata,
     input  logic [1:0][3:0] wstrb,
@@ -22,7 +24,7 @@ module nds_io (
     input  logic signed [11:0] mic_sample,
 
     input  logic [11:0] keys, // active high, KEYINPUT[9:0], X, Y
-    input  logic pen_down, lid_closed,
+    input  logic pen_down, lid_closed, rtc_pin_low,
     output logic pixel_valid,
     output logic [7:0] pixel_x, pixel_y,
     output logic [14:0] top_rgb, bottom_rgb
@@ -33,19 +35,23 @@ module nds_io (
         IE = 32'h0400_0210, FLAGS = 32'h0400_0214;
 
     logic [1:0] request, write_stat, sync_write, send_word, read_word;
-    logic [1:0][1:0] byte_en, control_write;
-    logic [1:0][15:0] low_data, dispstat, sync_value, control;
+    logic [1:0][1:0] control_write;
+    logic [1:0][15:0] dispstat, sync_value, control;
+    logic [1:0][24:0] lcd_data;
     logic [1:0][31:0] receive;
     logic [1:0][2:0] ipc_events, lcd_events;
     logic [11:0] line_cycle;
-    logic [8:0] line;
+    logic [8:0] line /* verilator public_flat_rd */;
     logic gx_irq, video_hit, video_ready, video_owner, video_locked, round_robin;
+    logic pen_irq_n;
+    logic [1:0] backlight;
+    logic [14:0] panel_top, panel_bottom;
     logic [1:0] video_req, aux_hit;
     logic [1:0][31:0] aux_data, aux_events;
     logic [1:0][31:0] video_data;
 
     nds_lcd lcd (
-        .clk, .reset, .ce, .write_stat, .byte_en, .wdata(low_data),
+        .clk, .reset, .ce, .write_stat, .byte_en(wstrb), .wdata(lcd_data),
         .dispstat, .events(lcd_events), .line_cycle, .line
     );
     assign hblank_start = line < 192 && line_cycle == 1605;
@@ -54,9 +60,9 @@ module nds_io (
 
     nds_aux aux (
         .firmware_present, .firmware_data, .firmware_addr,
-        .clk, .reset, .ce, .valid(request), .addr, .wdata, .wstrb,
-        .keys, .pen_down, .touch_x, .touch_y, .mic_sample,
-        .hit(aux_hit), .rdata(aux_data), .events(aux_events)
+        .clk, .reset, .ce, .sleep_tick, .valid(request), .addr, .wdata, .wstrb,
+        .keys, .pen_down, .pen_irq_n, .touch_x, .touch_y, .mic_sample,
+        .backlight, .amplifier, .power_off, .hit(aux_hit), .rdata(aux_data), .events(aux_events)
     );
 
     // A video RAM read owns the port for its address and data cycles.
@@ -89,16 +95,23 @@ module nds_io (
         .wdata(wdata[chosen]), .wstrb(wstrb[chosen]),
         .gx_irq, .gx_request, .display_req, .display_first, .hit(video_hit), .ready(video_ready),
         .rdata(video_data[0]), .rdata7(video_data[1]), .vram9_data, .vram9_reply,
-        .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb
+        .pixel_valid, .pixel_x, .pixel_y, .top_rgb(panel_top), .bottom_rgb(panel_bottom)
     );
+    // Model an unlit panel as black. PM bits select physical panels
+    // after POWCNT1 swap, leaving scan timing and VRAM capture alone.
+    assign top_rgb = backlight[1] && !power_off ? panel_top : 15'd0;
+    assign bottom_rgb = backlight[0] && !power_off ? panel_bottom : 15'd0;
+
     nds_ipc ipc (
         .clk, .reset, .ce, .sync_write, .send_word, .read_word, .control_write,
         .wdata, .sync_value, .control, .receive, .events(ipc_events)
     );
 
     // ARM7 RCNT shares an aligned word with the read-only extended keys.
-    // Retain the GPIO mode and output latches. No link peer is attached.
+    // The RTC drives SI in GPIO input mode. Read the actual level even
+    // with edge interrupts masked. Switching direction keeps the latch.
     logic [15:0] rcnt;
+    wire si = rcnt[15:14] == 2'b10 && !rcnt[6] ? !rtc_pin_low : rcnt[2];
     always_ff @(posedge clk) begin
         if (reset) rcnt <= 0;
         else if (ce && request[1] && addr[1] == EXT) begin
@@ -110,7 +123,7 @@ module nds_io (
     logic lid_was_closed;
     always_ff @(posedge clk) begin
         if (reset) lid_was_closed <= 0;
-        else if (ce) lid_was_closed <= lid_closed;
+        else if (ce || sleep_tick) lid_was_closed <= lid_closed;
     end
 
     for (genvar i = 0; i < 2; i++) begin : port
@@ -126,8 +139,7 @@ module nds_io (
                              {9'd0, unfold, (i == 0 && gx_irq), 2'd0, ipc_events[i], 13'd0, lcd_events[i]};
 
         assign request[i] = valid[i] && !reset && a[1:0] == 0;
-        assign byte_en[i] = strobe[1:0];
-        assign low_data[i] = wdata[i][15:0];
+        assign lcd_data[i] = wdata[i][24:0];
         assign write_stat[i] = request[i] && a == STAT;
         assign sync_write[i] = request[i] && a == SYNC && strobe[1];
         assign control_write[i] = request[i] && a == FIFO ? strobe[1:0] : 0;
@@ -136,6 +148,13 @@ module nds_io (
 
         // Both interrupt controllers latch events even while delivery is
         // masked. A new event wins over simultaneous acknowledgement.
+        // Include an edge coincident with the sleep write. IME only
+        // controls IRQ delivery. The RTC event is already gated by RCNT.
+        if (i == 1) begin : g_sleep
+            assign resume_request = (enable[22] && (pending[22] || unfold)) ||
+                              (enable[12] && (pending[12] || aux_events[i][12])) ||
+                              (enable[7] && (pending[7] || external_events[i][7]));
+        end
         assign wake[i] = |(pending & enable);
         assign irq[i] = master && wake[i];
         always_ff @(posedge clk) begin
@@ -147,6 +166,11 @@ module nds_io (
                 if (request[i] && a == IME && strobe[0]) master <= wdata[i][0];
                 if (request[i] && a == IE) enable <= (enable & ~mask) | (wdata[i] & mask);
                 pending <= (pending & ~acknowledge) | raised;
+            end else if (sleep_tick && i == 1) begin
+                // Only asynchronous wake sources continue. Bus writes are frozen.
+                if (unfold) pending[22] <= 1;
+                if (aux_events[i][12]) pending[12] <= 1;
+                if (external_events[i][7]) pending[7] <= 1;
             end
         end
 
@@ -159,12 +183,13 @@ module nds_io (
             case (a)
                 STAT: begin
                     rdata[i] = {7'd0, line, dispstat[i]};
-                    hit[i] = request[i] && (reading || |strobe[1:0]);
+                    hit[i] = request[i] && (reading || |strobe[1:0] || &strobe[3:2]);
                 end
                 EXT: begin
                     hit[i] = i == 1 && request[i] && (reading || |strobe[1:0]);
                     if (i == 1)
-                        rdata[i] = {8'd0, lid_closed, !pen_down, 4'hf, ~keys[11:10], rcnt};
+                        rdata[i] = {8'd0, lid_closed, pen_irq_n, 4'hf, ~keys[11:10],
+                                    rcnt[15:3], si, rcnt[1:0]};
                 end
                 SYNC, FIFO: begin
                     rdata[i] = {16'd0, a == SYNC ? sync_value[i] : control[i]};

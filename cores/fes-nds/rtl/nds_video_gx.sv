@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // GBATEK DS 3D geometry commands, status and rear plane. The front list
 // stays immutable during scanout. SWAP_BUFFERS blocks subsequent commands
-// until vertical blank. Each of the two lists holds 256 triangles.
+// until vertical blank. Each of the two lists holds 512 triangles.
 module nds_video_gx (
     input  logic clk, reset, ce,
     input  logic [1:0] power,
@@ -29,7 +29,7 @@ module nds_video_gx (
     logic [7:0] opcode;
     logic [4:0] arg;
     logic [31:0] param, matrix_read;
-    logic fifo_ready, last, expanding, test_pending;
+    logic fifo_ready, last, expanding, test_pending, stack_pending;
     logic box_active, box_start, box_result, face_hit;
     logic [2:0][15:0] box_corner;
     logic vertex, test_busy, stack_busy, error_flag, proj_level;
@@ -38,8 +38,12 @@ module nds_video_gx (
     logic [4:0] stack_level;
     logic [3:0][31:0] transformed;
     logic [31:0] viewport, texcoord;
-    logic clipping, clip_first, clip_valid;
+    logic clipping, clip_first, clip_valid, repeated;
     logic [3:0] clip_added;
+    logic [31:0] nearest_w;
+    logic [14:0] dot_depth;
+    logic coincident, same_xy;
+    logic [2:0][18:0] subpixel;
     logic [2:0][101:0] projected;
     logic [31:0] texture;
     logic [12:0] pal_base;
@@ -53,7 +57,8 @@ module nds_video_gx (
     assign ready = !command || fifo_ready;
     nds_video_fifo command_fifo (
         .clk, .reset, .ce, .write(write && command), .port(addr[9:2]),
-        .wdata, .ready(fifo_ready), .expanding, .test_pending, .count, .consume, .opcode, .param, .arg, .last
+        .wdata, .ready(fifo_ready), .expanding, .test_pending, .stack_pending,
+        .count, .consume, .opcode, .param, .arg, .last
     );
     wire box_command = consume && opcode == 'h70;
     nds_video_box box_test (
@@ -73,47 +78,66 @@ module nds_video_gx (
     logic [15:0] ctrl;
     logic [31:0] clear_color;
     logic [14:0] clear_depth;
+    logic [15:0] image_offset;
     logic [4:0] alpha_test;
-    logic [8:0] length, front_length;
+    logic [9:0] length, front_length;
     logic [11:0] polygons;
     logic [12:0] vertices;
     logic front, late;
-    logic [7:0] index, order_request;
-    logic sorting;
-    (* ramstyle = "M20K, no_rw_check" *) logic [389:0] lists [0:511];
-    logic [389:0] triangle;
+    logic w_pending, w_build, w_front;
+    logic [8:0] index, order_request;
+    logic sorting, list_read, ordered_rectangle, rectangle;
+    (* ramstyle = "M20K, no_rw_check" *) logic [379:0] lists [0:1023];
+    logic [379:0] triangle;
     logic [31:0][14:0] toon_table;
-    logic [14:0] center_z;
+    logic [14:0] center_z, center_rgb;
+    logic [2:0] center_group;
+    logic [4:0] coverage;
+    logic [19:0] under;
     logic [20:0] scanout;
-    logic [3:0] mark;
+    logic mark, smooth_edge;
     logic [19:0] shaded;
     assign pixel = power[0] ? shaded : '0;
     nds_video_fx effects (
         .clk, .reset, .ce, .write(valid && write && power[0]),
-        .addr, .wdata, .wstrb, .control(ctrl[11:5]),
-        .center_z, .scanout, .mark, .toon_table, .pixel(shaded)
+        .addr, .wdata, .wstrb, .control(ctrl[11:4]),
+        .center_z, .center_rgb, .center_group, .coverage, .under,
+        .scanout, .mark, .smooth_edge, .toon_table, .pixel(shaded)
     );
     nds_video_raster raster (
         .clk, .reset, .ce, .line, .line_cycle, .phase, .read_x,
-        .list_length(sorting ? 9'd0 : front_length), .list_index(order_request), .polygon(triangle),
+        .list_length(sorting ? 10'd0 : front_length), .list_index(order_request), .list_read, .polygon(triangle),
+        .rectangle,
+        .w_buffer(w_front),
+        .clear_image(ctrl[14]), .image_offset,
         .rear({clear_color[29:24],clear_color[15],clear_depth,clear_color[20:16],clear_color[14:0]}),
         .texturing(ctrl[0]), .highlight(ctrl[1]), .toon_table, .compressed, .tex_addr, .tex_data,
-        .blend(ctrl[3]), .threshold(ctrl[2] ? alpha_test : 5'd0), .late, .center_z, .scanout, .mark
+        .blend(ctrl[3]), .threshold(ctrl[2] ? alpha_test : 5'd0), .late,
+        .center_z, .center_rgb, .center_group, .coverage, .under, .scanout, .mark, .smooth_edge
     );
 
+    // NITRO Programming Manual 6.2.16. GXSTAT bit 14 spans issue to
+    // completion of PUSH/POP. STORE/RESTORE share the transfer hardware
+    // but do not change the stack level.
+    logic push_pop;
+    wire level_busy = stack_pending || (push_pop && stack_busy);
+    always_ff @(posedge clk) begin
+        if (reset) push_pop <= 0;
+        else if (ce && consume) push_pop <= opcode == 'h11 || opcode == 'h12;
+    end
     always_comb begin
         rdata = matrix_read;
         case (reg_addr)
             'h060: rdata = {16'd0, ctrl};
             'h600: rdata = {irq_mode,2'd0,busy,empty,count < 128,count,
-                            error_flag,stack_busy,proj_level,stack_level,6'd0,box_result,
+                            error_flag,level_busy,proj_level,stack_level,6'd0,box_result,
                             (test_pending || test_busy || box_active)};
             'h604: rdata = {3'd0,vertices,4'd0,polygons};
             default: ;
         endcase
     end
 
-    // A vertex carries reciprocal W, S/T, validity, projected X/Y, Z and RGB.
+    // A vertex carries reciprocal W, S/T, validity, projected X/Y, depth and RGB.
     logic [14:0] color;
     logic [31:0] attr_pending, attr;
     logic [1:0] kind;
@@ -126,38 +150,73 @@ module nds_video_gx (
         .busy(lighting), .color
     );
     nds_video_3d_clip clipper (
-        .clk, .reset, .ce, .box_active, .face_hit,
+        .clk, .reset, .ce, .box_active, .face_hit, .w_buffer(w_build),
         .begin_list((consume && opcode == 'h40) || (box_command && last)),
         .vertex, .far_enable(attr[12]), .kind(box_active ? 2'd1 : kind), .transformed,
         .texcoord, .viewport, .color, .busy(clipping), .valid(clip_valid),
-        .first(clip_first), .added(clip_added), .ready(state == IDLE),
+        .first(clip_first), .repeated, .added(clip_added), .nearest_w, .subpixel, .ready(state == IDLE),
         .prior_counted(counted), .triangle(projected)
     );
-    wire signed [9:0] dx1 = $signed({1'b0,b[47:39]}) - $signed({1'b0,a[47:39]});
-    wire signed [9:0] dy1 = $signed({1'b0,b[38:30]}) - $signed({1'b0,a[38:30]});
-    wire signed [9:0] dx2 = $signed({1'b0,c[47:39]}) - $signed({1'b0,a[47:39]});
-    wire signed [9:0] dy2 = $signed({1'b0,c[38:30]}) - $signed({1'b0,a[38:30]});
-    wire signed [20:0] area = dx1 * dy2 - dy1 * dx2;
+    // A collapsed triangle can reuse the ordinary area multipliers for
+    // winding. Keep its raster area zero for the dot marker and weights.
+    wire [17:0] pa = same_xy ? subpixel[0][17:0] : a[47:30];
+    wire [17:0] pb = same_xy ? subpixel[1][17:0] : b[47:30];
+    wire [17:0] pc = same_xy ? subpixel[2][17:0] : c[47:30];
+    wire signed [9:0] dx1 = $signed({1'b0,pb[17:9]}) - $signed({1'b0,pa[17:9]});
+    wire signed [9:0] dy1 = $signed({1'b0,pb[8:0]}) - $signed({1'b0,pa[8:0]});
+    wire signed [9:0] dx2 = $signed({1'b0,pc[17:9]}) - $signed({1'b0,pa[17:9]});
+    wire signed [9:0] dy2 = $signed({1'b0,pc[8:0]}) - $signed({1'b0,pa[8:0]});
+    wire signed [20:0] winding = dx1 * dy2 - dy1 * dx2;
+    wire signed [20:0] area = same_xy ? 21'sd0 : winding;
     // At |area| >= 256 the high eight quotient bits would all be
     // zero except at exactly 256. Start with a numerator of 256 to
     // retain eight more fractional bits in the same 25 iterations.
     wire scale = area >= 21'sd256 || area <= -21'sd256;
-    wire visible = a[48] && b[48] && c[48] && area != 0 &&
-                   (area < 0 ? attr[7] : attr[6]);
+    // GBATEK DISP_1DOT_DEPTH. A single collapsed fan triangle does
+    // not make a point. Only emit once the entire clipped face agrees.
+    // Each truncated subpixel coordinate errs by <5 units (divide to
+    // 16 fraction bits, scale by <=511, truncate to nine). Per axis
+    // the three determinant coefficients sum to zero and the positive
+    // coefficients sum to <=511. Thus |error| < 2*511*5 + 2*5*5.
+    wire exact_dot = subpixel[0][18] && subpixel[1][18] && subpixel[2][18];
+    wire oriented = (exact_dot && winding != 0) || winding >= 21'sd8192 || winding <= -21'sd8192;
+    wire show_dot = &attr[7:6] || (oriented && (winding > 0 ? attr[7] : attr[6]));
+    wire single_dot = coincident && same_xy && !clipping && show_dot &&
+                      (attr[13] || nearest_w <= {8'd0,dot_depth,9'd0});
+    // GBATEK Line Segments. Repeated-vertex triangles with nonzero
+    // extent have no face to cull. Their two vectors from A are
+    // identical, or one is zero. OR selects the full signed vector.
+    // When both copies survive clipping, the two cut points form
+    // a four-vertex fan. Its two triangles describe the same line.
+    wire segment = repeated && !counted && a[48] && b[48] && c[48] && !same_xy;
+    wire signed [9:0] dx = dx1 | dx2, dy = dy1 | dy2;
+    wire [9:0] ax = dx < 0 ? -dx : dx;
+    wire [9:0] ay = dy < 0 ? -dy : dy;
+    wire visible = single_dot || segment || (a[48] && b[48] && c[48] && area != 0 &&
+                                             (area < 0 ? attr[7] : attr[6]));
     logic [20:0] magnitude;
     logic [21:0] remainder;
     logic [24:0] reciprocal;
     logic [4:0] bit_no;
     wire quotient_bit = remainder >= {1'b0,magnitude};
-    wire [24:0] quotient = {reciprocal[23:0],quotient_bit};
-    wire [101:0] second = area < 0 ? c : b;
-    wire [101:0] third  = area < 0 ? b : c;
+    // A dot stores zero. Ordinary reciprocals are at most 2^24.
+    // Mark lines with 11 in the top bits and keep 22 fractional
+    // bits of reciprocal length in the same record.
+    logic segment_q;
+    wire [24:0] quotient = {reciprocal[23:0],quotient_bit && |magnitude};
+    wire [24:0] packed_inverse = segment_q ? {2'b11,quotient[24:2]} : quotient;
+    // Align all three reciprocal W mantissas to the smallest exponent.
+    // The common scale cancels in S/T and is retained for W depth.
+    wire [4:0] exp_ab = a[101:97] < b[101:97] ? a[101:97] : b[101:97];
+    logic [4:0] w_exp;
+    wire [96:0] second = area < 0 ? c[96:0] : b[96:0];
+    wire [96:0] third  = area < 0 ? b[96:0] : c[96:0];
     wire store = state == RECIP && bit_no == 24;
-    wire skip = state == AREA && (!visible || length == 256);
-    wire rejected = state == AREA && visible && length == 256;
+    wire skip = state == AREA && (!visible || length == 512);
+    wire rejected = state == AREA && visible && length == 512;
 `ifdef VERILATOR
     // Sample on each bus enable, before the two DISP3DCNT flags latch.
-    wire [10:0] gx_trace /* verilator public_flat_rd */ = {late,rejected,front_length};
+    wire [11:0] gx_trace /* verilator public_flat_rd */ = {late,rejected,front_length};
 `endif
 
     // Classification happens when the polygon is submitted, including
@@ -165,25 +224,44 @@ module nds_video_gx (
     wire alpha_texture = (texture[28:26] == 1 || texture[28:26] == 6) && attr[5:4] != 1;
     wire translucent = (attr[20:16] > 0 && attr[20:16] < 31) || alpha_texture;
     logic manual, next_manual;
-    logic [7:0] first_index;
+    logic [8:0] first_index;
     logic [8:0] top_y, bottom_y;
     logic [1:0] fan_edges;
     wire [8:0] y0 = a[38:30], y1 = b[38:30], y2 = c[38:30];
     wire [8:0] low = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
     wire [8:0] high = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+    // For a two-triangle fan ABC, ACD, remember which way the
+    // first pair of sides runs. The other half must complete the
+    // opposite corner. Work from registered screen XY, independent
+    // of W, orientation and the original primitive type.
+    logic first_half, vertical_first, horizontal_first, rectangular;
+    always_ff @(posedge clk) if (ce) begin
+        if (clip_valid && state == IDLE) first_half <= clip_first;
+        if (state == AREA) begin
+            vertical_first <= first_half && a[47:39] == b[47:39] && b[38:30] == c[38:30];
+            horizontal_first <= first_half && a[38:30] == b[38:30] && b[47:39] == c[47:39];
+            rectangular <= !first_half && counted && !clipping &&
+                ((vertical_first && a[38:30] == c[38:30] && b[47:39] == c[47:39]) ||
+                 (horizontal_first && a[47:39] == c[47:39] && b[38:30] == c[38:30]));
+        end
+    end
     nds_video_fx_order order_ram (
         .clk, .reset, .ce, .front, .store, .swap(state == SWAP && vblank),
-        .translucent, .manual, .polygons(polygons[8:0]), .length,
+        .translucent, .manual, .polygons(polygons[9:0]), .length,
+        .rectangle(rectangular), .ordered_rectangle,
         .top_y, .bottom_y, .first_index, .request(order_request), .index, .busy(sorting)
     );
     always_ff @(posedge clk) begin
         if (ce) begin
-            triangle <= lists[{front,index}];
+            if (list_read) begin
+                triangle <= lists[{front,index}];
+                rectangle <= ordered_rectangle;
+            end
             if (store)
-                lists[{!front,length[7:0]}] <= {magnitude >= 256,fan_edges,attr[29:24],attr[15],attr[5:4],
-                    pal_base,texture[29:0],
-                    third[101:49],second[101:49],a[101:49],
-                    attr[14],attr[11],attr[20:16],quotient,third[47:0],second[47:0],a[47:0]};
+                lists[{!front,length[8:0]}] <= {magnitude >= 256,fan_edges,attr[29:24],attr[15],attr[5:4],
+                    pal_base,texture[29:0],w_exp,
+                    third[96:49],second[96:49],a[96:49],
+                    attr[14],attr[11],attr[20:16],packed_inverse,third[47:0],second[47:0],a[47:0]};
         end
     end
 
@@ -194,6 +272,8 @@ module nds_video_gx (
             irq_mode <= 0;
             clear_color <= 0;
             clear_depth <= 0;
+            image_offset <= 0;
+            dot_depth <= 0;
             alpha_test <= 0;
             texture <= 0;
             pal_base <= 0;
@@ -203,6 +283,9 @@ module nds_video_gx (
             counted <= 0;
             manual <= 0;
             next_manual <= 0;
+            w_pending <= 0;
+            w_build <= 0;
+            w_front <= 0;
             front <= 0;
             length <= 0;
             front_length <= 0;
@@ -215,9 +298,14 @@ module nds_video_gx (
                                   | (ctrl & 16'h3000 & ~wdata[15:0]);
                     'h340: if (power[0] && wstrb[0]) alpha_test <= wdata[4:0];
                     'h350: if (power[0]) clear_color <= (clear_color & ~mask) | (wdata & mask);
-                    'h354: if (power[0]) clear_depth <= (clear_depth & ~mask[14:0]) |
-                                                        (wdata[14:0] & mask[14:0]);
+                    'h354: if (power[0]) begin
+                        clear_depth <= (clear_depth & ~mask[14:0]) | (wdata[14:0] & mask[14:0]);
+                        if (wstrb[2]) image_offset[7:0] <= wdata[23:16];
+                        if (wstrb[3]) image_offset[15:8] <= wdata[31:24];
+                    end
                     'h600: if (wstrb[3]) irq_mode <= wdata[31:30];
+                    'h610: if (power[1]) dot_depth <= (dot_depth & ~mask[14:0]) |
+                                                      (wdata[14:0] & mask[14:0]);
                     default: ;
                 endcase
             end
@@ -233,8 +321,9 @@ module nds_video_gx (
                         attr <= attr_pending;
                     end
                     'h50: begin
-                        // The sorting flag applies to the NEXT geometry list.
+                        // Both SWAP_BUFFERS flags apply to the following list.
                         next_manual <= param[0];
+                        w_pending <= param[1];
                         state <= SWAP;
                     end
                     default: ;
@@ -242,29 +331,46 @@ module nds_video_gx (
             end
             if (clip_valid && state == IDLE) begin
                 {c,b,a} <= projected;
-                if (clip_first) counted <= 0;
+                same_xy <= projected[0][48] && projected[1][48] && projected[2][48] &&
+                           projected[0][47:30] == projected[1][47:30] &&
+                           projected[0][47:30] == projected[2][47:30];
+                if (clip_first) begin
+                    counted <= 0;
+                    coincident <= 1;
+                end
                 state <= AREA;
             end
+            if (state == AREA && !same_xy) coincident <= 0;
             if (state == AREA && !skip) begin
                 state <= RECIP;
                 bit_no <= 0;
-                magnitude <= area < 0 ? -area : area;
+                w_exp <= exp_ab < c[101:97] ? exp_ab : c[101:97];
+                segment_q <= segment;
+                magnitude <= segment ? {11'd0, ax >= ay ? ax : ay} : area < 0 ? -area : area;
                 remainder <= scale ? 22'd256 : 22'd1;
                 reciprocal <= 0;
                 // Suppress internal fan diagonals in wireframe mode. A
                 // winding reversal interchanges the first and last edges.
-                fan_edges <= area < 0 ? {!clipping,!counted} : {!counted,!clipping};
+                // A line has no fan diagonals. Save its major axis and
+                // which of A/B is distinct from C for interpolation.
+                fan_edges <= segment ? {ax >= ay,a[47:30] == c[47:30]} :
+                             area < 0 ? {!clipping,!counted} : {!counted,!clipping};
                 if (!counted || low < top_y) top_y <= low;
                 if (!counted || high > bottom_y) bottom_y <= high;
                 // RAM_COUNT tracks one original polygon per triangle fan.
                 if (!counted) begin
                     counted <= 1;
-                    first_index <= length[7:0];
+                    first_index <= length[8:0];
                     polygons <= polygons + 1'b1;
                     vertices <= vertices + {9'd0,clip_added};
                 end
             end
             if (state == RECIP) begin
+                // Shift in place while dividing the area. All 16 bits
+                // can shift out before the store at iteration 24.
+                if (bit_no < a[101:97] - w_exp) a[96:81] <= a[96:81] >> 1;
+                if (bit_no < b[101:97] - w_exp) b[96:81] <= b[96:81] >> 1;
+                if (bit_no < c[101:97] - w_exp) c[96:81] <= c[96:81] >> 1;
                 remainder <= (remainder - (quotient_bit ? {1'b0,magnitude} : 22'd0)) << 1;
                 reciprocal <= quotient;
                 bit_no <= bit_no + 1'b1;
@@ -273,6 +379,8 @@ module nds_video_gx (
             if (store || skip) state <= IDLE;
             if (state == SWAP && vblank) begin
                 manual <= next_manual;
+                w_build <= w_pending;
+                w_front <= w_build;
                 front <= !front;
                 front_length <= length;
                 length <= 0;

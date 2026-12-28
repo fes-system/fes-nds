@@ -6,14 +6,16 @@
 // can grow to ten vertices. Only then divide by W and emit a triangle fan.
 module nds_video_3d_clip (
     input  logic clk, reset, ce,
-    input  logic begin_list, vertex, far_enable, box_active,
+    input  logic begin_list, vertex, far_enable, box_active, w_buffer,
     output logic face_hit,
     input  logic [1:0] kind,
     input  logic [3:0][31:0] transformed,
     input  logic [31:0] texcoord, viewport,
     input  logic [14:0] color,
-    output logic busy, valid, first,
+    output logic busy, valid, first, repeated,
     output logic [3:0] added,
+    output logic [31:0] nearest_w,
+    output logic [2:0][18:0] subpixel,
     input  logic ready, prior_counted,
     output logic [2:0][101:0] triangle
 );
@@ -25,7 +27,7 @@ module nds_video_3d_clip (
     logic [4:0] step;
     logic [2:0] plane;
     logic [1:0] n;
-    logic flip, joined, reuse_pair;
+    logic flip, joined, reuse_pair, check_pair;
     logic [3:0][174:0] source;
     vertex_t previous, tail, head, intersection;
     // At only 16 entries, the full vertex width would occupy five M20Ks.
@@ -120,7 +122,19 @@ module nds_video_3d_clip (
     wire [8:0] x = {1'b0,viewport[7:0]} + (unity[0] ? width_px : x_scaled[24:16]);
     wire [8:0] y = 9'd192 - {1'b0,viewport[15:8]} - (unity[1] ? height_px : y_scaled[24:16]);
     wire [14:0] z = unity[2] ? 15'h7fff : fractions[2][15:1];
-    wire [101:0] screen = {exponent,mantissa,head[159:128],!w[31] && |w,x,y,z,head[174:160]};
+    // A W-buffered list has no use for projected Z. Keep the directly
+    // quantized vertex W in its place for constant-depth triangles.
+    wire [14:0] linear_w = |w[31:24] ? 15'h7fff : w[23:9];
+    wire [101:0] screen = {exponent,mantissa,head[159:128],!w[31] && |w,x,y,
+                           w_buffer ? linear_w : z,head[174:160]};
+    // Keep nine fractional bits of viewport X,Y before the Y reversal.
+    // Unity is an exact integer boundary. Clipping can introduce rounded
+    // intersections, so leave their subpixel winding indeterminate.
+    wire exact_x = unity[0] || !(|{rems[0],x_scaled[6:0]});
+    wire exact_y = unity[1] || !(|{rems[1],y_scaled[6:0]});
+    wire [18:0] fine = |any_out ? 19'd0 :
+        {exact_x && exact_y, unity[0] ? 9'd0 : x_scaled[15:7],
+                             unity[1] ? 9'd0 : y_scaled[15:7]};
     logic [101:0] origin, prior;
     assign triangle = {screen,prior,origin};
 
@@ -133,6 +147,11 @@ module nds_video_3d_clip (
         end else if (ce) begin
             if (pop) rd <= rd + 1'b1;
             if (push) wr <= wr + 1'b1;
+            // Compare original XYZW pairs on the first walk around
+            // the face. Both paths start with the closing edge. Later
+            // passes may introduce coincident cuts on ordinary faces.
+            if (check_pair && (state == EDGE || state == PROJECT) &&
+                previous[127:0] == head[127:0]) repeated <= 1;
             case (state)
                 IDLE: begin
                     if (begin_list) begin
@@ -152,6 +171,8 @@ module nds_video_3d_clip (
                             all_out <= '1;
                             // A culled face still supplies strip coordinates,
                             // but GX allocated no vertex RAM for that pair.
+                            check_pair <= !kind[0];
+                            repeated <= 0;
                             reuse_pair <= joined && prior_counted;
                             joined <= 0;
                         end
@@ -178,6 +199,7 @@ module nds_video_3d_clip (
                         added <= size - (reuse_pair && ~|any_out ? 4'd2 : 4'd0);
                         joined <= kind[1] && ~|any_out;
                         position <= 0;
+                        previous <= tail;
                         state <= PROJECT;
                     end else if (any_out[plane]) begin
                         remaining <= size;
@@ -227,11 +249,16 @@ module nds_video_3d_clip (
                     previous <= head;
                     remaining <= remaining - 1'b1;
                     if (remaining == 1) begin
+                        check_pair <= 0;
                         plane <= plane + 1'b1;
                         state <= SELECT;
                     end else state <= EDGE;
                 end
                 PROJECT: begin
+                    previous <= head;
+                    // Retain full precision for the inclusive 1-dot
+                    // cutoff. The last fan triangle sees every vertex.
+                    if (position == 0 || w < nearest_w) nearest_w <= w;
                     w_rem <= 32'd1 << exponent;
                     for (int i=0; i<3; i++) begin
                         rems[i] <= head[i*32+:32] + w;
@@ -251,8 +278,16 @@ module nds_video_3d_clip (
                     if (step == 15) state <= RESULT;
                 end
                 RESULT: if (!valid || ready) begin
-                    if (position == 0) origin <= screen;
-                    else prior <= screen;
+                    // GX consumes these registered positions in AREA, one
+                    // enable after accepting this triangle.
+                    if (position == 0) begin
+                        origin <= screen;
+                        subpixel[0] <= fine;
+                    end else begin
+                        prior <= screen;
+                        subpixel[1] <= subpixel[2];
+                        subpixel[2] <= fine;
+                    end
                     position <= position + 1'b1;
                     state <= size == 1 ? IDLE : PROJECT;
                 end
@@ -260,5 +295,5 @@ module nds_video_3d_clip (
             endcase
         end
     end
-    wire unused = &{1'b0,product,x_scaled[15:0],y_scaled[15:0]};
+    wire unused = &{1'b0,product};
 endmodule

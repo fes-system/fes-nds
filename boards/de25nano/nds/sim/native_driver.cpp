@@ -44,6 +44,60 @@ struct Board final : Mmio, Clock {
     bool ar=false, aw=false, w=false;
     unsigned beats=0, bresp=0, commands=0, ticks=0, writes=0, capture=0;
     uint32_t addr=0, strobe=0, payload[8]={};
+    static constexpr unsigned raw=0xa00000, slot=0x200000, pcm=0x1005000;
+    Bytes hps=Bytes(pcm+0x10010,0xac);
+    unsigned offset=0, epoch=0, frames=0, pixels=0, blocks=0;
+
+    // Follow accepted HPS bursts, including invalidation and final commit.
+    void capture_beat() {
+        if(!beats) {
+            beats=d.win_burstcount;
+            offset=d.win_address-0x30000000;
+            check(beats && offset>=raw && offset<=hps.size()-16*beats,"grant overflow");
+        }
+        for(unsigned i=0;i<4;i++)
+            store(hps,offset+4*i,d.win_writedata[i],(d.win_byteenable>>(4*i))&15);
+        if(offset<raw+3*slot) {
+            const unsigned index=(offset-raw)/slot;
+            const unsigned pos=(offset-raw)%slot;
+            if(pos<192*1600) {
+                check(index==frames && pos==pixels/512*1600+pixels%512*2 &&
+                      d.win_byteenable==0xffff,"unexpected FV56 row, gap or repeat");
+                // The first guest programs its palette during its first frame.
+                if(frames || epoch==2) {
+                    const uint32_t pair=epoch==2 ? 0xffffffff :
+                        pixels%512<256 ? 0x001f001f : 0x07e007e0;
+                    for(unsigned i=0;i<4;i++)
+                        check(d.win_writedata[i]==pair,"stale or corrupt panel pixels");
+                }
+                pixels+=8;
+            } else if(pos==slot-64 && word(hps,offset)) {
+                check(index==frames && pixels==512*192 && word(hps,offset)==frames+1 &&
+                      word(hps,offset+4)==(192<<16|512) && word(hps,offset+40)==frames+1 &&
+                      word(hps,offset+44)==0x36355646,"incomplete or stale FV56 publication");
+                ++frames;
+                pixels=0;
+            }
+        } else if(offset==pcm+0x10000) {
+            check(word(hps,offset)==blocks+1 && word(hps,offset+4)==0x324d4350,"PCM2 head");
+            ++blocks;
+        }
+        offset+=16;
+        if(!--beats) ++bresp;
+        ++capture;
+    }
+    void check_audio(unsigned pair) {
+        check(blocks>=2 && blocks<=64,"no complete PCM2 block");
+        unsigned base=pcm+1024*(blocks-1);
+        check(word(hps,base)==blocks && word(hps,base+4)==0x324d4350 &&
+              !word(hps,base+16) && word(hps,base+20)==48000,"PCM2 format or drops");
+        for(unsigned i=0;i<128;i++)
+            check(word(hps,base+64+4*i)==pair,"unexpected PCM2 stereo sample");
+    }
+    void raster(unsigned complete,unsigned rows) {
+        for(unsigned i=0;i<4000000 && (frames<complete || pixels<rows*512);++i) step();
+        check(frames==complete && pixels==rows*512,"FV56 progress timeout");
+    }
     Board() {
         d.reset_n=d.scanout_reset_n=d.window_reset_n=d.pixel_reset_n=0;
         d.axi_reset=1;
@@ -79,12 +133,7 @@ struct Board final : Mmio, Clock {
             d.eval();
             if(d.avm_read||d.win_read) throw std::runtime_error("unexpected display read");
             if(d.win_writeresponsevalid) --bresp;
-            if(d.win_write && !d.win_waitrequest) {
-                if(!beats) beats=d.win_burstcount;
-                check(beats && d.win_address>=0x30000000 && d.win_address<0x40000000,"grant overflow");
-                if(!--beats) ++bresp;
-                ++capture;
-            }
+            if(d.win_write && !d.win_waitrequest) capture_beat();
             if(d.axi_awvalid && d.axi_awready) { addr=d.axi_awaddr; aw=true; }
             if(d.axi_arvalid && d.axi_arready) { addr=d.axi_araddr; ar=true; }
             if(d.axi_wvalid && d.axi_wready) {
@@ -153,7 +202,9 @@ struct Board final : Mmio, Clock {
               !d.window_response,"bad window access");
         return d.window_readdata;
     }
-    void grant(unsigned epoch) {
+    void grant(unsigned next) {
+        epoch=next;
+        frames=pixels=blocks=0;
         check(window(8)==6,"window not idle");
         window(0x10,0x30000000); window(0x18,0x10000000); window(0x1c,epoch); window(12,1);
         step(15);
@@ -177,6 +228,20 @@ struct Board final : Mmio, Clock {
         std::puts("PASS complete memory upload, FF tail, readback and guest held");
         std::fflush(stdout);
     }
+    // ARM7 publishes unsigned ADC samples. Allow repeat conversions of
+    // the previous level, but never a skipped or torn sample.
+    void mic(unsigned expected) {
+        const auto previous=word(ram,0x10008);
+        for(unsigned i=0;i<8000;i++) {
+            const auto v=word(ram,0x10008);
+            if(v==(0x80000000u|expected)) return;
+            if(v!=previous) break;
+            step();
+        }
+        std::fprintf(stderr,"mic expected %03x received %08x at %u\n",
+                     expected,word(ram,0x10008),ticks);
+        throw std::runtime_error("guest microphone mismatch");
+    }
     void keys(uint32_t expected) {
         for(int i=0;i<4000;i++) {
             if(word(ram,0x10000)==(0x80000000u|(expected&1023)) &&
@@ -190,7 +255,7 @@ struct Board final : Mmio, Clock {
     }
 };
 int main(int argc,char** argv) try {
-    check(argc==2,"keys.nds required");
+    check(argc==3,"lid.nds and keys.nds required");
     Card card{read_file(argv[1],1<<20)};
     check(card.data.size()%4==0 && card.data.size()+32<0x10000,"unexpected fixture length");
     card.data.push_back(0xf1);
@@ -272,7 +337,24 @@ int main(int argc,char** argv) try {
     check(!display.Submit(0,1,deadline).ok(),"GP bypassed kernel scanout");
     pass(display.SetPresenterSuppressed(false,deadline),"CPU HDMI release");
     std::puts("PASS CPU HDMI presenter claim, crop, release, invalid state and kernel-only submission");
+    KeyboardHidRows blow{};
+    blow[1]=1; // HID M
+    b.reg(FesDe25NdsLoaderMicOffset,0x95a);
+    pass(driver.SetKeyboardHid(blow,deadline),"mic held");
     b.reg(FesDe25NdsLoaderKeysOffset,0); b.keys(0);
+    b.mic(0x15a); // loader sample until the first guest audio strobe
+    b.mic(0xa70); b.mic(0x938); b.mic(0x09c);
+    b.reg(FesDe25NdsLoaderKeysOffset,FesDe25NdsLoaderPause);
+    b.reg(FesDe25NdsLoaderMicOffset,0x3b0);
+    b.step(10000);
+    check(b.reg(FesDe25NdsLoaderMicOffset)==0x3b0 &&
+          word(b.ram,0x10008)==0x8000009c,"pause disturbed mic");
+    b.reg(FesDe25NdsLoaderKeysOffset,0);
+    b.mic(0x44e); b.mic(0x627); b.mic(0xb13);
+    pass(driver.SetKeyboardHid({},deadline),"mic released");
+    b.mic(0xbb0);
+    b.keys(0);
+    std::puts("PASS HID M, ARM7 PMIC/SPI samples, pause, independent loader mic and release");
     std::puts("PASS staged dual CPU program, RUN blocked until grant and release, pause, display enable");
     const unsigned hid[]={29,27,42,40,79,80,82,81,26,20,4,22};
     for(unsigned i=0;i<12;i++){
@@ -281,7 +363,15 @@ int main(int argc,char** argv) try {
         pass(driver.SetKeyboardHid(rows,deadline),"key");
         b.keys(1u<<i);
     }
+    KeyboardHidRows lid{};
+    lid[0]=1u<<15; // HID L
     pass(driver.SetKeyboardHid({},deadline),"keyboard neutral");
+    b.reg(FesDe25NdsLoaderKeysOffset,1); b.keys(1);
+    pass(driver.SetKeyboardHid(lid,deadline),"lid with loader button"); b.keys(0x1001);
+    b.reg(FesDe25NdsLoaderKeysOffset,0x1001); b.keys(0x1001);
+    pass(driver.SetKeyboardHid({},deadline),"keyboard neutral");
+    b.keys(0x1001); // The loader still holds the lid closed.
+    b.reg(FesDe25NdsLoaderKeysOffset,0); b.keys(0);
     const unsigned remap[]={6,7,5,4,0,1,2,3};
     for(unsigned port=0;port<2;port++){
         for(unsigned i=0;i<8;i++){
@@ -296,20 +386,64 @@ int main(int argc,char** argv) try {
     pass(driver.SetController(0,0,0,deadline),"pad up released"); b.keys(0x401);
     b.reg(FesDe25NdsLoaderKeysOffset,0); b.keys(1);
     check(!driver.SetController(0,0x100,0,deadline).ok(),"unrepresentable input accepted");
-    std::puts("PASS all 12 HID keys, both eight-button ports, simultaneous sources, loader keys, release and invalid mask");
+    std::puts("PASS all 12 HID keys, lid, both eight-button ports, simultaneous sources, loader keys, release and invalid mask");
+    pass(driver.SetController(1,0,0,deadline),"pad A released"); b.keys(0);
+
+    auto sleep = [&](unsigned complete,unsigned rows) {
+        b.raster(complete,rows);
+        b.check_audio(0x08000800);
+        pass(driver.SetKeyboardHid(lid,b.NowMs()+30000),"sleep with HID L alone");
+        b.keys(0x1000);
+        b.step(2000); // settle HALTCNT and any last capture burst
+        const unsigned frozen=b.pixels, blocks=b.blocks;
+        check(b.frames==complete && frozen>=rows*512 && frozen<192*512,"not a partial frame");
+        // Skip the block that may straddle sleep. The next 128 stereo
+        // samples must be silent even though the guest still owns audio.
+        for(unsigned i=0;i<600000 && b.blocks<blocks+2;i++) {
+            b.step();
+            if(b.d.exec_reset || b.d.audio_left || b.d.audio_right)
+                throw std::runtime_error("guest reset or audio during sleep");
+        }
+        check(b.blocks==blocks+2 && b.frames==complete && b.pixels==frozen &&
+              b.reg(FesDe25NdsLoaderSessionStatusOffset)==active,"capture advanced or stopped in sleep");
+        b.check_audio(0);
+        std::printf("PASS HID L sleep, FV56 frame %u frozen at %u pixels, silent PCM2 block %u\n",
+                    complete+1,frozen,b.blocks);
+    };
+    sleep(1,24);
+    pass(driver.SetKeyboardHid({},b.NowMs()+30000),"lid open"); b.keys(0);
+    b.raster(2,0);
+    b.check_audio(0x08000800);
+    std::puts("PASS wake resumed both panels without skipped or repeated rows and restored stereo PCM2");
+    sleep(2,48);
+    deadline=b.NowMs()+30000;
     b.reg(FesDe25NdsLoaderCmdOffset,FesDe25NdsLoaderCmdStop);
     check((b.reg(FesDe25NdsLoaderStatusOffset)&stop_mask)==held && b.d.exec_reset,"STOP failed");
+    check(b.reg(FesDe25NdsLoaderMicOffset)==0x3b0,"STOP disturbed loader mic");
     b.reg(FesDe25NdsLoaderCursorOffset,FesDe25NdsLoaderRamBase+0x10000);
-    check(b.reg(FesDe25NdsLoaderDataOffset)==0x80000001 &&
-          b.reg(FesDe25NdsLoaderDataOffset)==0x80000001,"guest output readback");
+    check(b.reg(FesDe25NdsLoaderDataOffset)==0x80000000 &&
+          b.reg(FesDe25NdsLoaderDataOffset)==0x80001000,"sleeping guest output readback");
     pass(driver.Quiesce(ctx,deadline).error,"normal quiesce");
     b.drain();
     const Bytes restored(512,0x5e);
-    b.stage(image,&restored);
+    check(b.frames==2 && !b.d.audio_left && !b.d.audio_right,"STOP published partial frame or kept audio");
+    Card replacement{read_file(argv[2],1<<20)};
+    b.stage(nds::LaunchImage<Card>(replacement,512),&restored);
     deadline=b.NowMs()+30000;
     b.grant(2);
     pass(driver.Start(ctx,deadline).error,"second release");
+    b.reg(FesDe25NdsLoaderMicOffset,0x95a);
+    pass(driver.SetKeyboardHid(blow,deadline),"mic after STOP");
     b.reg(FesDe25NdsLoaderCmdOffset,FesDe25NdsLoaderCmdRun); b.keys(0);
+    b.mic(0x15a); b.mic(0xa70); b.mic(0x938);
+    pass(driver.SetKeyboardHid({},deadline),"second mic release");
+    std::puts("PASS HID M reseeded on re-grant");
+    b.raster(1,0);
+    b.check_audio(0);
+    check(!word(b.hps,Board::raw+2*Board::slot-64) && !word(b.hps,Board::raw+3*Board::slot-64),
+          "old FV56 frame still published");
+    std::puts("PASS STOP in sleep, re-grant, neutral keys, fresh white FV56 and silent PCM2");
+    deadline=b.NowMs()+30000;
     pass(driver.SetController(0,0x80,0,deadline),"Start key"); b.keys(8);
     pass(driver.Quiesce(ctx,deadline).error,"hold live machine");
     b.drain();
@@ -321,6 +455,7 @@ int main(int argc,char** argv) try {
     pass(driver.Quiesce(ctx,deadline).error,"third quiesce");
     b.drain();
     b.d.reset_n=0; b.step(3); b.d.reset_n=1; b.step(3);
+    check(!b.reg(FesDe25NdsLoaderMicOffset),"reset left a stale loader mic");
     driver.BeginSession();
     check(!driver.Identify(ctx,deadline).error.ok() && b.d.exec_reset,"transport epoch loss ignored");
     std::printf("PASS STOP and readback, regrant, live Hold, no resume, reset fault commands=%u ticks=%u writes=%u capture=%u\n",

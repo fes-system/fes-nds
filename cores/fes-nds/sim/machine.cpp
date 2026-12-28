@@ -18,6 +18,7 @@
 #include "controls.h"
 
 static constexpr int dots = 256*192;
+static constexpr unsigned line_cycles = 2130, raster_cycles = line_cycles*263;
 using Panels = std::array<uint16_t, dots*2>;
 
 static void capture(const Panels& pixels, const std::string& path) {
@@ -43,19 +44,20 @@ static uint64_t wall_clock() {
 struct Machine {
     Vnds_machine dut;
     Image image;
+    const Bytes original_save;
     Bytes flash, save;
-    Panels pixels{};
+    Panels pixels{}, scan{};
     std::vector<int16_t> sound;
     uint64_t ticks = 0, waits = 0;
     unsigned rom_words = 0, save_reads = 0, save_writes = 0;
     unsigned gx_front_max = 0, gx_rejected = 0, gx_late = 0;
     unsigned main_writes = 0;
     std::bitset<1024> written_pages;
-    unsigned frames = 0, count = 0;
+    unsigned frames = 0, count = 0, raster = 0;
     bool dirty = false, stalls = false;
     bool blowing = false;
     uint16_t noise = 0xace1;
-    unsigned local_dma_writes = 0;
+    unsigned local_dma_writes = 0, stream_ticks = 0;
     std::map<uint32_t, unsigned> misses;
     bool trace = false;
     std::map<uint32_t, unsigned> accesses[2];
@@ -64,19 +66,20 @@ struct Machine {
 
     Machine(const std::string& path, const std::string& system, const std::string& backup,
             unsigned capacity)
-        : image(read_file(path, Image::max_size)) {
+        : image(read_file(path, Image::max_size)), original_save(read_backup(backup)),
+          save(original_save) {
         if (!system.empty()) {
             image.bios(false, system+"/bios9.bin");
             image.bios(true, system+"/bios7.bin");
             flash = read_file(system+"/firmware.bin", 0x40000);
             image.profile(flash);
         }
-        if (!backup.empty() && std::filesystem::exists(backup)) {
-            save = read_file(backup, 1048576);
+        if (!save.empty()) {
             check(!capacity || save.size() == capacity, "backup size mismatch");
             capacity = save.size();
         }
         if (!capacity) capacity = 65536;
+        dut.rom_size_code = image.ram.at(0x3ff801);
         dut.save_kind = nds::save_kind(capacity);
         if (save.empty()) save.resize(capacity, 0xff);
         dut.entry = Image::start;
@@ -98,26 +101,35 @@ struct Machine {
     }
 
     void frame(Controls* controls = nullptr) {
+        // Match nds_session. A press takes effect on the next audio sample,
+        // but releasing M restores silence before the next SPI conversion.
+        if (!blowing) dut.mic_sample = 0;
         sound.clear();
         rom_words = save_reads = save_writes = 0;
         gx_front_max = gx_rejected = gx_late = 0;
         main_writes = 0;
         written_pages.reset();
         for (auto& cpu : accesses) cpu.clear();
-        count = 0;
-        for (int i = 0; i < 2*2130*263; ++i) {
+        // A host frame always advances the same time, so --at and SDL can
+        // open the lid even when the LCD stops halfway through a scanline.
+        for (unsigned i = 0; i < 2*raster_cycles; ++i) {
             if (controls && !(i & 4095)) controls->poll();
             dut.clk = 0;
             dut.mem_ready = !stalls || ((ticks*37u % 19) > 4);
             dut.eval();
-            if (dut.bus_ce) {
+            const bool asleep = dut.sleeping;
+            if ((dut.thumb & 1) && uint32_t(dut.pc) >= 0x7ffc && uint32_t(dut.pc) < 0x8004)
+                ++stream_ticks;
+            const bool enabled = dut.bus_ce;
+            if (enabled != (!asleep && (i & 1))) throw std::runtime_error("unexpected bus clock");
+            if (enabled) {
                 // Sample before the enabled edge. A frame spans the VBlank
                 // list swap, and idle master clocks can repeat an event.
                 const unsigned gx = dut.rootp->
                     nds_machine__DOT__bus__DOT__peripherals__DOT__video__DOT__geometry__DOT__gx_trace;
-                gx_front_max = std::max(gx_front_max, gx & 511u);
-                gx_rejected += (gx >> 9) & 1;
-                gx_late += gx >> 10;
+                gx_front_max = std::max(gx_front_max, gx & 1023u);
+                gx_rejected += (gx >> 10) & 1;
+                gx_late += gx >> 11;
                 if (dut.mem_valid) {
                     check(!(dut.mem_addr & 3), "unaligned RAM request");
                     dut.mem_rdata = word(image.ram, dut.mem_addr);
@@ -136,7 +148,12 @@ struct Machine {
                 if (dut.rom_valid) {
                     ++rom_words;
                     size_t a = dut.rom_addr;
-                    dut.rom_rdata = a+4 <= image.rom.size() ? word(image.rom, a) : 0xffffffff;
+                    uint32_t data = 0;
+                    for (unsigned i = 0; i < 4; ++i) {
+                        uint32_t byte = a+i < image.rom.size() ? image.rom[a+i] : 0xff;
+                        data |= byte << (8*i);
+                    }
+                    dut.rom_rdata = data;
                 }
                 if (dut.save_valid) {
                     if (dut.save_write) ++save_writes;
@@ -170,11 +187,26 @@ struct Machine {
                 std::cerr << "undefined instruction on ARM" << (dut.fault & 1 ? 9 : 7)
                           << " at tick " << ticks << "\n";
             }
+            // The edge entering sleep can still deliver a pixel or sample.
+            if (asleep && (dut.pixel_valid || dut.sample_valid))
+                throw std::runtime_error("unexpected output while sleeping");
             if (dut.pixel_valid) {
                 check(count < dots && count == unsigned(dut.pixel_y*256 + dut.pixel_x), "raster order");
-                pixels[count] = dut.top_rgb;
-                pixels[count+dots] = dut.bottom_rgb;
-                ++count;
+                scan[count] = dut.top_rgb;
+                scan[count+dots] = dut.bottom_rgb;
+                if (++count == dots) pixels = scan;
+            }
+            // VCOUNT can advance or repeat blank lines. Host time stays
+            // fixed, but check complete screens at the actual LCD wrap.
+            if (enabled && ++raster % line_cycles == 0) {
+                const unsigned line = dut.rootp->nds_machine__DOT__bus__DOT__peripherals__DOT__line;
+                const unsigned old = raster / line_cycles - 1;
+                if (old >= 202 && old <= 212 && line >= 202 && line <= 212)
+                    raster = line * line_cycles;
+                else if (raster == raster_cycles) {
+                    check(!line && count == dots, "short frame");
+                    count = raster = 0;
+                } else check(line == old+1, "unexpected VCOUNT transition");
             }
             if (dut.sample_valid) {
                 // Optional synthetic blowing into the microphone. The runner
@@ -186,7 +218,6 @@ struct Machine {
             }
         }
         ++frames;
-        check(count == dots, "short frame");
         // Interactive play and some diagnostics only call report() on exit.
         if (trace)
             std::cout << "GX frame " << frames << " front max=" << gx_front_max
@@ -197,7 +228,8 @@ struct Machine {
         std::cout << "frame " << frames << " pc9=0x" << std::hex << uint32_t(dut.pc)
                   << " pc7=0x" << uint32_t(dut.pc >> 32) << std::dec
                   << " colors=" << std::set<uint16_t>(pixels.begin(), pixels.end()).size()
-                  << " audio=" << sound.size()/2 << " waits=" << waits << "\n";
+                  << " audio=" << sound.size()/2 << " waits=" << waits
+                  << (dut.sleeping ? " sleeping=1" : "") << "\n";
         if (trace) {
             std::cout << "ROM words=" << rom_words << " save reads=" << save_reads
                       << " writes=" << save_writes << " nonzero audio="
@@ -299,10 +331,15 @@ int main(int argc, char** argv) try {
     auto machine = std::make_unique<Machine>(argv[1], system, backup, capacity);
     auto& m = *machine;
     m.trace = trace;
+    if (trace) {
+        std::cout << "backup chip=" << (m.dut.save_kind >= 3 ? "flash" : "EEPROM")
+                  << " bytes=" << m.save.size()
+                  << " storage=" << (backup.empty() ? "volatile" : "file") << "\n";
+    }
     std::optional<checkpoint::Identity> identity;
     if (!resume.empty() || !snapshot.empty()) identity.emplace(m);
     if (!resume.empty()) {
-        checkpoint::restore(resume, m, *identity, !backup.empty() && std::filesystem::exists(backup));
+        checkpoint::restore(resume, m, *identity, !m.original_save.empty());
         std::cout << "resumed after frame " << m.frames << "\n";
     }
     m.stalls |= stalls;
@@ -324,6 +361,10 @@ int main(int argc, char** argv) try {
         check(a == 0x39534150 && b == 0x37534150 && !m.first_fault && m.misses.empty(),
               "guest probe failure, see diagnostic/probe.md");
         check(m.local_dma_writes > 1, "ITCM execution stopped for main memory DMA");
+        // Probe runs four Thumb additions twice across the ITCM mirror.
+        // Each takes one local fetch and one execution tick.
+        std::cout << "ITCM Thumb stream ticks=" << m.stream_ticks << "\n";
+        check(m.stream_ticks == 16, "sequential ITCM fetch waited for a demand read");
         if (trace) check(m.main_writes >= m.local_dma_writes && m.written_pages.count() >= 2,
                          "missing main memory writes in trace");
         std::cout << "PASS ITCM, DTCM, HALT, WFI, DMA and both IRQ stacks, "
@@ -358,8 +399,8 @@ int main(int argc, char** argv) try {
     // An optional snapshot or screen capture may point to a full or
     // unavailable volume. Persist guest progress before either export.
     if (!backup.empty() && !m.first_fault) {
-        check(!m.dut.save_erasing, "incomplete flash erase, previous save left intact");
-        if (m.dirty) commit_save(backup, m.save);
+        check(!m.dut.save_incomplete, "incomplete backup write or erase, previous save left intact");
+        if (m.dirty) commit_backup(backup, m.original_save, m.save);
     }
     if (!snapshot.empty() && !m.first_fault) checkpoint::write(snapshot, m, *identity);
     if (!path.empty()) capture(m.pixels, path);
@@ -405,9 +446,9 @@ static void play(Machine& m, unsigned limit) {
         }
         controls.sample(m);
         // Keep pumping SDL while the CPUs run. Quit, pause and input changes
-        // take effect at a complete frame boundary, including for checkpoints.
+        // take effect at a host frame boundary, including during sleep.
         m.frame(&controls);
-        if (audio) SDL_QueueAudio(audio, m.sound.data(), m.sound.size()*sizeof(int16_t));
+        if (audio && !m.sound.empty()) SDL_QueueAudio(audio, m.sound.data(), m.sound.size()*sizeof(int16_t));
         check(SDL_UpdateTexture(texture.get(), nullptr, m.pixels.data(), 512) == 0, SDL_GetError());
         check(SDL_RenderCopy(renderer.get(), texture.get(), nullptr, nullptr) == 0, SDL_GetError());
         SDL_RenderPresent(renderer.get());

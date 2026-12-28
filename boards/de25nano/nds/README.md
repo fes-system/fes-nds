@@ -139,6 +139,9 @@ distribution pin separately.
    grant while the guest is stopped. Wait for the synchronized grant and
    release the mailbox execution hold before issuing RUN. The guest waits for capture reset release. The clock accumulator
    schedules 67,027,964 master enables per 100 million user clocks.
+   It stores the phase minus 32,972,036. A nonnegative value enables
+   the next step. The board bench checks every enable against an
+   unsigned accumulator that wraps at 100 million.
    The external `pause` input and the host pause bit each freeze guest time
    while the two memory ports keep draining.
    A firmware buffer miss can delay guest execution.
@@ -205,6 +208,13 @@ nonempty byte masks. The key order matches the [runner](../../../README.md#scrip
 The controls reset to zero. Write a valid local clock seed while stopped.
 The low word reads the staging register, not the live serial RTC.
 
+Holding M (USB HID usage 16) simulates blowing into the microphone without
+recording host audio. The guest sees the [runner's](../../../cores/fes-nds/sim/machine.cpp)
+noise sequence from the next guest audio sample. It advances even with M
+released, freezes on pause or sleep and restarts on STOP or reset. Releasing
+M restores the latest sample written at `28`. The register remains readable
+and writable throughout. Bit 13 at `20` still means pause.
+
 Set the cursor to a loader memory address in `40000000–7ffffffc`. Each
 successful data transfer advances it by four bytes, including masked
 stores. A host that issues only 32-bit writes fills unused bytes in
@@ -259,11 +269,21 @@ python3 -B boards/de25nano/nds/test_native.py "$FES_ROOT" cores/fes-nds "$OUTPUT
 
 The test drives the RTL through the FES GP, display and DE25 MMIO drivers.
 The [original dual-CPU guest](sim/keys.S) reports inputs through shared
-memory. The session starts with stale backing data and uses the
-[streaming loader](https://github.com/fes-system/fes/blob/62731327b6f8ec1aed089cee2ba40c68c15af276/sources/libmister-runtime/src/native/de25_nds_stream.hpp) to initialize and
-read back both images, including an unaligned card tail. A second boot
-supplies a saved cartridge image. The test checks rejected identities,
-pause, stop, release, regrant and loss of the transport reset epoch.
+memory. ARM7 enables the microphone and reads SPI conversions while the
+test holds M, pauses, updates the loader sample and releases M. It checks
+the sequence again on the second boot.
+
+HID L closes the lid while held. The keyboard and host port can each hold
+it closed, and both must release it to open it. The session starts with
+stale backing data and uses the
+[streaming loader](https://github.com/fes-system/fes/blob/7808a5eaaa390a84a0fa2b84ccb3dcf6d18dbc6f/sources/libmister-runtime/src/native/de25_nds_stream.hpp) to initialize and
+read back both images, including an unaligned card tail. The first boot
+sleeps twice under HID L. The test checks a partial FV56 frame and silent
+PCM2 blocks, wakes the machine and checks every pixel through frame commit.
+During the second sleep it stops the guest with the lid still closed. A new
+grant and boot with a saved cartridge image must start with neutral keys,
+white panels and silence. The test also checks rejected identities, pause,
+release and loss of the transport reset epoch.
 It uses synthetic storage, a test descriptor and software memory models.
 
 ## Validation
@@ -403,11 +423,29 @@ With those nine arrays moved, placement at `90073465fd` used 44,081 ALMs
 and 345 M20Ks. That measurement predates the register port. Two engine
 palettes occupied eight blocks, four rolling raster rows used eight more,
 and sprite attributes occupied four. The revised engines share each
-palette read port across CPU and pixel reads, store the upper ten bits
-of each raster row in MLABs and request MLABs for the four sprite
-attribute arrays. The lower 40 bits of each raster row still use M20Ks.
-Retest placement and timing with the complete board before budgeting
-the remaining space for scanout and the host bridges.
+palette read port across CPU and pixel reads and request MLABs for the
+four sprite attribute arrays. Earlier fits split each raster row between
+a 40-bit M20K and ten bits of MLAB storage.
+
+With 512 triangles per list the rasterizer moves all four shallow
+rows into MLABs. This saves four blocks. Sharing one reciprocal W
+exponent per triangle reduces the list width from 390 to 380 bits.
+At 1024 words per block and 20 bits per word, the two lists together
+are expected to use 19 M20Ks. That leaves very little margin.
+Validate both memory placement and timing on a fresh board fit.
+
+The DS board component requests MLABs for the shared PCM2 writer's
+64 × 128-bit buffer. The full board at `8629e2f` used 42,589 ALMs and
+all 358 M20Ks, including four for this buffer. That fit missed 100 MHz
+setup by 0.016 ns. The amplifier can shift either sample into the low six bits,
+so the capture path must keep all 16 bits per channel. The component
+test checks that staging changes only the RAM hint. The standalone
+session uses the original shared source.
+
+With antialiasing at `24496bd` and FES `6b230b34f87`, a full DE25 fit
+used 42,918 ALMs, 355 M20Ks and 58 DSPs. The 100 MHz setup slack was
++0.245 ns with zero TNS. One placement advisory on the tick comparator
+prevented package export. That build predates the backup page buffer.
 
 The full board also needs the Bank B, scanout and host bridge memories.
 On the first board trial Quartus implemented the Wi-Fi banks and GX
@@ -415,18 +453,45 @@ command queue in registers. After placing those in M20Ks and MLABs
 respectively, the automatic allocator moved the cache, matrix stack and
 polygon groups into registers instead. Keep these assignments explicit.
 
+The first 512-entry sorter put the two group arrays in a generate
+loop. The board synthesis at `3c1f6dc` reported 38,163 dedicated
+registers in the sorter despite the MLAB attributes. Moving the arrays
+and their read ports to module scope at `7b497fd` restored inference.
+For these two revisions, isolated Quartus Pro 26.3 synthesis on
+A5EB013BB23BE4SCS at 100 MHz gave the following estimates.
+
+| Sorter | ALMs | Registers | Inferred simple dual-port MLAB arrays |
+| --- | ---: | ---: | --- |
+| Generated arrays | 16,858 | 38,163 | 512 × 9 |
+| Module-level arrays | 1,825 | 275 | 512 × 9 and two 512 × 37 |
+
+Check the synthesis RAM summary when changing this module. The Yosys
+memory checks passed on both versions. The current sorter divides the
+groups across four banks to finish during a shortened VBlank. Both the
+groups and the indices carry a bit to mark rectangular fans. These
+changes need their own fit and timing checks.
+
 | Storage | Depth × width | Instances | Requested memory |
 | --- | ---: | ---: | --- |
 | Backing cache | 512 × 145 | 1 | M20K |
-| GX triangle lists | 512 × 390 | 1 | M20K |
+| GX triangle lists | 1024 × 380 | 1 | M20K |
 | Wi-Fi RAM | 2048 × 16 | 2 | M20K |
 | GX command queue | 256 × 40 | 1 | MLAB |
 | Modelview stack | 512 × 64 | 1 | MLAB |
-| Polygon groups | 512 × 35 | 1 | MLAB |
+| Polygon groups | 256 × 38 | 4 | MLAB |
+| Sorted triangle indices and rectangle flags | 512 × 10 | 1 | MLAB |
+| Raster rows | 256 × 50 | 4 | MLAB |
+| Antialiasing background samples | 1024 × 20 | 1 | M20K |
+| Backup chip page buffer | 256 × 8 | 1 | MLAB |
 | Palette | 256 × 32 | 2 | MLAB |
 
 The cache has no lookups during a response or the second write of a
-refill. The stack alternates reads and writes. List writers use the bank
+refill. Idle cycles between consecutive ARM9 fetches retain the last
+sampled rows. A firmware miss, AXI transaction or reset invalidates that
+sample before the next lookup. Masked writes still wait for the AXI
+response before updating the resident bytes.
+
+The stack alternates reads and writes. List writers use the bank
 opposite the reader. A palette collision selects the saved old word,
 and the queue forwards an incoming command on a collision.
 `make synth` checks the requested memory types, dimensions and synchronous

@@ -36,6 +36,7 @@ updates the maps during VBlank.
 | 8 | Idle | 0 | 0 | 0 |
 | 9 | A | 1 | 5 | 0 |
 | 10 | Idle | 1 | 5 | 0 |
+| 11 | Idle | 1 | 5 | 0 |
 
 ARM9 publishes little-endian words in main RAM starting at 0x02010000
 (backing offset 0x10000). Offsets 0, 4 and 8 hold score, target (255
@@ -46,5 +47,18 @@ written last. The first pen sample above gives 0x58048004.
 
 In raw 15-bit panel color, frame 2 has 0x3985 at upper (40, 116),
 0x7fff at lower (64, 64), and 0x4e29 at lower (192, 128). Frame 3
-has 0x5bad, 0x4e29 and 0x7fff there. The noise pulse starts during
-frame 3 and ends during frame 4.
+has 0x5bad, 0x4e29 and 0x7fff there.
+
+The [guest test](../sim/beacon.h) checks the native stereo output before
+resampling. The two pen hits and A start noise in frames 3, 6 and 10
+and stop it in frames 4, 7 and 11. Holding the pen does not retrigger
+the first burst. B resets the score without starting a burst.
+
+Count one sample pair per 1,024 bus cycles across frame boundaries.
+ARM7 starts channel 14 at the next VBlank after a hit. Timer reload
+0xfc00 produces the first noise bit two sample periods later and advances
+the generator every two periods. Allow one sample of poll and mixer phase at
+the start and stop. Each burst starts with 14 negative bits followed by
+one positive bit. The next bit is the XOR of the oldest two of the last
+15 bits. Both channels must reproduce that pattern exactly. Centered pan
+and signed DAC truncation give −1024 and +960. All other samples are zero.

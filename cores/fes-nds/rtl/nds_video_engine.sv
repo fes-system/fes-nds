@@ -108,10 +108,48 @@ module nds_video_engine #(
         end
     end
 
+    // GBATEK LCD I/O BG Rotation/Scaling, Internal Reference Point
+    // Registers. Keep the CPU values for byte writes and frame reload.
+    // Step the live origins on entry to ARM9 HBlank, before its DMA.
+    logic [1:0][27:0] row_x, row_y, top_x, top_y;
+    wire [1:0][27:0] sample_x, sample_y;
+    logic [1:0][3:0] mx, my, next_mx, next_my;
+    wire frame_start = line == 262 && line_cycle == 2123;
+    wire row_step = line < 192 && line_cycle == 1605;
+    for (genvar n=0; n<2; n++) begin : g_origin
+        wire load_x = write && io && powered && reg_addr == (n == 0 ? 10'h28 : 10'h38);
+        wire load_y = write && io && powered && reg_addr == (n == 0 ? 10'h2c : 10'h3c);
+        always_ff @(posedge clk) begin
+            if (reset) begin
+                row_x[n] <= 0;
+                row_y[n] <= 0;
+                top_x[n] <= 0;
+                top_y[n] <= 0;
+            end else if (ce) begin
+                if (load_x) row_x[n] <= merged[27:0];
+                else if (frame_start) row_x[n] <= ref_x[n];
+                else if (row_step) row_x[n] <= row_x[n] + {{12{ab[n][31]}},ab[n][31:16]};
+                if (load_y) row_y[n] <= merged[27:0];
+                else if (frame_start) row_y[n] <= ref_y[n];
+                else if (row_step) row_y[n] <= row_y[n] + {{12{cd[n][31]}},cd[n][31:16]};
+
+                // Sample before stepping off the first row of a block.
+                // Later PB/PD writes affect future steps only. Reference
+                // writes replace the selected axis immediately.
+                if (load_x) top_x[n] <= merged[27:0];
+                else if (row_step && my[0] == 0) top_x[n] <= row_x[n];
+                if (load_y) top_y[n] <= merged[27:0];
+                else if (row_step && my[0] == 0) top_y[n] <= row_y[n];
+            end
+        end
+        wire repeat_row = cnt[n+2][6] && my[0] != 0;
+        assign sample_x[n] = repeat_row ? top_x[n] : row_x[n];
+        assign sample_y[n] = repeat_row ? top_y[n] : row_y[n];
+    end
+
     // GBATEK LCD I/O Mosaic Function. Both grids start at screen (0,0).
     // The counters give the distance to the block's upper left corner.
     // Tile map preload and OBJ evaluation work ahead of the visible line.
-    logic [1:0][3:0] mx, my, next_mx, next_my;
     for (genvar n = 0; n < 2; n++) begin : g_mosaic
         assign next_mx[n] = line_cycle == 2123 || mx[n] >= mosaic[n*8+:4] ?
                             4'd0 : mx[n] + 4'd1;
@@ -137,7 +175,7 @@ module nds_video_engine #(
     logic [31:0] attrs;
     nds_video_bg #(.SUB(SUB)) backgrounds (
         .clk, .ce, .phase, .line_cycle, .line, .dot, .display,
-        .cnt, .hofs, .vofs, .ab, .cd, .ref_x, .ref_y,
+        .cnt, .hofs, .vofs, .ab, .cd, .ref_x(sample_x), .ref_y(sample_y),
         .mx(mx[0]), .my(my[0]), .next_mx(next_mx[0]), .next_my(next_my[0]),
         .bg_addr, .bg_data, .bank, .index, .slot, .direct,
         .extended, .opaque, .rgb(bg_rgb)
@@ -168,20 +206,73 @@ module nds_video_engine #(
                     reg_addr == 'h50 || reg_addr == 'h6c)) rdata = old;
     end
 
-    function automatic is_in(input logic [7:0] p, input logic [15:0] bounds);
-        if (bounds[15:8] > bounds[7:0])
-            is_in = p >= bounds[15:8] || p < bounds[7:0];
+    function automatic is_in(input logic [7:0] p, input logic [15:0] bounds,
+                             input logic carried);
+        logic wraps;
+        wraps = bounds[15:8] > bounds[7:0];
+        if (p >= bounds[15:8])
+            is_in = wraps || p < bounds[7:0];
         else
-            is_in = p >= bounds[15:8] && p < bounds[7:0];
+            is_in = (wraps || carried) && p < bounds[7:0];
     endfunction
     wire [7:0] wx = line_cycle >= 2124 ? 8'd0 : dot + 8'd1;
-    wire [7:0] wy = line_cycle >= 2124 ? (line == 262 ? 8'd0 : line[7:0]+8'd1) : line[7:0];
+    // Vertical comparators see the low eight bits of LY, including
+    // 256..262 during VBlank. Latch each match before column zero's
+    // prefetch. An end match wins when both bounds are equal.
+    // In the VCOUNT sync interval a write through cycle 2129 can
+    // change the next line. Save the original prefetch-time controls,
+    // then compare on entry to the actual (still blank) line.
+    wire sync_line = line >= 202 && line <= 212;
+    logic deferred;
+    logic [1:0] saved_enable;
+    logic [1:0][15:0] saved_v;
+    always_ff @(posedge clk) begin
+        if (reset) deferred <= 0;
+        else if (ce && line_cycle == 2123) begin
+            deferred <= sync_line;
+            saved_enable <= display[14:13];
+            saved_v <= win_v;
+        end
+    end
+    wire entered = deferred && line_cycle == 0;
+    wire [7:0] next_y = entered ? line[7:0] : line == 262 ? 8'd0 : line[7:0] + 8'd1;
+    logic [1:0] win_active, from_right, inside_x;
+    for (genvar n=0; n<2; n++) begin : g_window
+        // NITRO 5.6.1, Note 2. A right edge of zero closes three clocks
+        // into the next line. A new end written in HBlank can keep the
+        // window open on the left until that end is reached.
+        always_ff @(posedge clk) begin
+            if (reset) from_right[n] <= 0;
+            else if (ce) begin
+                if (line_cycle == 1535)
+                    from_right[n] <= line < 191 && display[13+n] && win_active[n] &&
+                                     win_h[n][7:0] == 0 && |win_h[n][15:8];
+                else if (!display[13+n] ||
+                         (line_cycle < 1536 && phase == 2 && dot == win_h[n][7:0]))
+                    from_right[n] <= 0;
+            end
+        end
+        // Phase 1 consumes the region. Use the intervening free edge so
+        // phase-0 WINxH writes are visible without extending the mask path.
+        always_ff @(posedge clk)
+            if (!ce) inside_x[n] <= is_in(wx,win_h[n],from_right[n]);
+        wire enabled = entered ? saved_enable[n] : display[13+n];
+        wire [15:0] bounds = entered ? saved_v[n] : win_v[n];
+        always_ff @(posedge clk) begin
+            if (reset) win_active[n] <= 0;
+            else if (ce && (entered || (line_cycle == 2123 && !sync_line))) begin
+                if (!enabled || next_y == bounds[7:0]) win_active[n] <= 0;
+                else if (next_y == bounds[15:8]) win_active[n] <= 1;
+            end
+        end
+    end
     logic [5:0] region, saved_region;
     always_comb begin
         if (!(|display[15:13])) region = '1;
-        else if (display[13] && is_in(wx,win_h[0]) && is_in(wy,win_v[0])) region = windows[5:0];
-        else if (display[14] && is_in(wx,win_h[1]) && is_in(wy,win_v[1])) region = windows[13:8];
-        else if (display[15] && obj[25]) region = windows[29:24];
+        else if (display[13] && inside_x[0] && win_active[0]) region = windows[5:0];
+        else if (display[14] && inside_x[1] && win_active[1]) region = windows[13:8];
+        // A prefetched OBJ window still needs both DISPCNT enables at display time.
+        else if (display[15] && display[12] && obj[25]) region = windows[29:24];
         else region = windows[21:16];
     end
 
@@ -192,7 +283,7 @@ module nds_video_engine #(
     logic [4:0] rank_q;
     logic [2:0] id_q;
     logic [4:0] alpha_q;
-    logic semi_q, effects_q, effects;
+    logic auto_blend_q, effects_q, effects;
     wire [1:0] layer = phase == 1 ? 0 : phase == 2 ? 1 : phase == 4 ? 2 : 3;
     wire [5:0] mask = phase == 1 ? region : saved_region;
     wire [15:0] cfg = cnt[layer];
@@ -204,7 +295,7 @@ module nds_video_engine #(
             direct_q <= !backdrop && (object ? obj[20] : direct);
             direct_q_rgb <= object ? obj[14:0] : bg_rgb;
             extended_q <= !backdrop && (object ? obj[15] && display[31] : extended);
-            semi_q <= object && (obj[21] || obj[20]);
+            auto_blend_q <= object && (obj[21] || obj[20]);
             alpha_q <= object && obj[20] ? {1'b0,obj[19:16]} + 5'd1 : 0;
             if (!SUB && phase == 1 && display[3]) begin
                 visible_q <= mask[0] && display[8] && |gx_pixel[19:15];
@@ -212,7 +303,9 @@ module nds_video_engine #(
                 direct_q_rgb <= gx_pixel[14:0];
                 rank_q <= {cfg[1:0],3'd1};
                 id_q <= 0;
-                semi_q <= gx_pixel[19:15] < 31;
+                // NITRO Table 5-17: 3D over a second target always
+                // blends, even at alpha 31 (16:0), before brightness.
+                auto_blend_q <= 1;
                 alpha_q <= {1'b0,gx_pixel[19:16]} + {4'd0,gx_pixel[15]};
             end else if (object) begin
                 visible_q <= mask[4] && display[12] && obj[24];
@@ -235,7 +328,7 @@ module nds_video_engine #(
     // Order by priority, breaking ties OBJ before BG0 before BG1 etc.
     logic [4:0] best, runner;
     logic [14:0] first, second;
-    logic target1, best_target2, target2, semi;
+    logic target1, best_target2, target2, auto_blend;
     logic [4:0] alpha;
     always_ff @(posedge clk) begin
         if (ce) begin
@@ -247,7 +340,7 @@ module nds_video_engine #(
                 target1 <= blend[{2'd0,id_q}];
                 best_target2 <= visible_q && blend[8+id_q];
                 target2 <= 0;
-                semi <= semi_q;
+                auto_blend <= auto_blend_q;
                 alpha <= alpha_q;
             end else if (visible_q) begin
                 if (rank_q <= best) begin
@@ -258,7 +351,7 @@ module nds_video_engine #(
                     best <= rank_q;
                     target1 <= blend[{2'd0,id_q}];
                     best_target2 <= blend[8+id_q];
-                    semi <= semi_q;
+                    auto_blend <= auto_blend_q;
                     alpha <= alpha_q;
                 end else if (rank_q <= runner) begin
                     second <= color;
@@ -269,17 +362,26 @@ module nds_video_engine #(
         end
     end
 
-    function automatic [4:0] adjust(input logic [4:0] c, amount, input logic [1:0] op);
+    // MASTER_BRIGHT operates on six-bit intensities. 2D and direct
+    // display RGB555 expand by shifting left. Keep the low bit through
+    // the adjustment, then truncate for the RGB555 panel interface.
+    function automatic [4:0] adjust(input logic [4:0] c, amount, input logic [1:0] op,
+                                    input logic final_stage);
         logic [4:0] scale;
+        logic [9:0] intensity, maximum;
+        logic [5:0] level;
         logic [9:0] unused_change;
         begin
             scale = amount > 16 ? 16 : amount;
-            unused_change = (op == 1 ? 10'd31 - {5'b0,c} : {5'b0,c}) * scale;
+            intensity = final_stage ? {4'd0,c,1'b0} : {5'd0,c};
+            maximum = final_stage ? 10'd63 : 10'd31;
+            unused_change = (op == 1 ? maximum - intensity : intensity) * scale;
             case (op)
-                1: adjust = c + unused_change[8:4];
-                2: adjust = c - unused_change[8:4];
-                default: adjust = c;
+                1: level = intensity[5:0] + unused_change[9:4];
+                2: level = intensity[5:0] - unused_change[9:4];
+                default: level = intensity[5:0];
             endcase
+            adjust = final_stage ? level[5:1] : level[4:0];
         end
     endfunction
     function automatic [4:0] mix_channel(input logic [4:0] a, b, wa, wb);
@@ -291,17 +393,30 @@ module nds_video_engine #(
     endfunction
 
     logic [14:0] mixed;
-    wire mix_on = target2 && (semi || (target1 && blend[7:6] == 1));
+    // Only 3D BG0 can blend automatically through a window whose
+    // effects bit is clear. The next visible layer must be target 2.
+    wire gx_blend = !SUB && auto_blend && best[2:0] == 3'd1;
+    wire mix_on = target2 && (effects || gx_blend) && (auto_blend || (target1 && blend[7:6] == 1));
     wire [4:0] wa = alpha == 0 ? blend[20:16] : alpha;
     wire [4:0] wb = alpha == 0 ? blend[28:24] : 5'd16 - alpha;
     wire [14:0] source = display[17] ? direct_rgb : frame_color;
-    wire blank = !lcd_on || !powered || display[7] || display[17:16] == 0;
+    // NITRO DISPCNT bit 7. The CPU sees the request at once. Count
+    // three line starts from an active-picture rising edge. Repeated
+    // writes of one leave the deadline alone. Clearing cancels it.
+    logic [1:0] blank_delay;
+    always_ff @(posedge clk) begin
+        if (reset) blank_delay <= 0;
+        else if (write && io && reg_addr == 0 && wstrb[0] && wdata[7] != display[7])
+            blank_delay <= wdata[7] && line < 192 && line_cycle < 1536 ? 2'd3 : 2'd0;
+        else if (ce && line_cycle == 2129 && blank_delay != 0)
+            blank_delay <= blank_delay - 1'b1;
+    end
+    wire blank = !lcd_on || !powered || (display[7] && blank_delay == 0) || display[17:16] == 0;
     for (genvar n = 0; n < 15; n += 5) begin : g_channel
         wire [4:0] c = first[n+:5];
-        assign mixed[n+:5] = !effects ? c :
-            mix_on ? mix_channel(c, second[n+:5], wa, wb) :
-            target1 && blend[7] ? adjust(c,fade,blend[6] ? 2 : 1) : c;
-        assign rgb[n+:5] = blank ? 31 : adjust(source[n+:5],master[4:0],master[15:14]);
+        assign mixed[n+:5] = mix_on ? mix_channel(c, second[n+:5], wa, wb) :
+            effects && target1 && blend[7] ? adjust(c,fade,blend[6] ? 2 : 1,1'b0) : c;
+        assign rgb[n+:5] = blank ? 31 : adjust(source[n+:5],master[4:0],master[15:14],1'b1);
     end
     always_ff @(posedge clk)
         if (ce && phase == 2) frame_color <= mixed;

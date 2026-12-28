@@ -32,6 +32,31 @@ _start:
     cmp r2, r10
     bne fail9
 
+    @ Map DTCM underneath a different ITCM word. The code and
+    @ literals stay in main RAM, and interrupts remain masked.
+    mov r1, #0x4000
+    mov r0, #0x22
+    str r0, [r1]
+    mrc p15, 0, r11, c9, c1, 0
+    orr r0, r1, #0x0a
+    mcr p15, 0, r0, c9, c1, 0
+    ldr r2, [r1]                  @ data load sees ITCM
+    cmp r2, #0x22
+    bne fail9
+    mrc p15, 0, r3, c1, c0, 0
+    orr r0, r3, #0x80000          @ ITCM load mode
+    mcr p15, 0, r0, c1, c0, 0
+    mov r0, #0x33
+    str r0, [r1]                  @ still stores to ITCM
+    ldr r2, [r1]                  @ data load now sees DTCM
+    cmp r2, r10
+    bne fail9
+    mcr p15, 0, r3, c1, c0, 0
+    ldr r2, [r1]
+    cmp r2, #0x33
+    bne fail9
+    mcr p15, 0, r11, c9, c1, 0
+
     @ Start a main RAM fill from ITCM and increment a DTCM counter.
     @ The bench observes actual overlap on the PC and memory pins.
     adr r0, local_code
@@ -66,6 +91,43 @@ local_return:
     ldr r1, =0x02012000
     ldr r0, [r1, #508]
     cmp r0, #1
+    bne fail9
+
+    @ Change instruction sets at the physical ITCM wrap. Run the same
+    @ stream again after patching its last add through the low alias.
+    mov r12, #8
+    str r12, [r4]
+    adr r0, stream_code
+    mov r3, #0x8000
+    sub r2, r3, #3                @ Thumb entry at 0x7ffc
+    sub r3, r3, #8
+    ldmia r0, {r0, r1, r7, r11}
+    stmia r3, {r0, r1, r7, r11}
+    mov r7, #0
+    mov r0, #0
+    adr r11, first_stream
+    bx r3
+stream_code:
+    bx r2
+    .thumb
+    adds r0, #1
+    adds r0, #2
+    adds r0, #4
+    adds r0, #8
+    bx r11
+    .align 2
+    .arm
+first_stream:
+    cmp r0, #15
+    bne fail9
+    mov r1, #0
+    mov r0, #16
+    strb r0, [r1, #2]             @ adds r0, #16 at 0x8002
+    mov r0, #0
+    adr r11, second_stream
+    bx r3
+second_stream:
+    cmp r0, #23
     bne fail9
 
     mov r12, #2
@@ -167,8 +229,30 @@ check_block:
     cmp r3, #0
     bne fail9
 
+    @ The plain B7 stream wraps inside a 4 KiB page. Read one byte
+    @ from the end of the page and three from the start using PIO.
+    mov r0, #0x8000
+    str r0, [r8, #0x1a0]         @ disable completion IRQ
+    ldr r0, =0x0f0100b7
+    str r0, [r8, #0x1a8]
+    mov r0, #0xff
+    str r0, [r8, #0x1ac]         @ byte address 0x10fff
+    ldr r0, =0xa7000000
+    str r0, [r8, #0x1a4]
+wait_wrap:
+    ldr r0, [r8, #0x1a4]
+    tst r0, #0x800000
+    beq wait_wrap
+    ldr r0, =0x04100010
+    ldr r0, [r0]
+    ldr r1, =0xed0000a9
+    cmp r0, r1
+    bne fail9
+
     mov r12, #5
     str r12, [r4]
+    mov r0, #0x00820000
+    str r0, [r8, #0x240]          @ assign VRAM C to ARM7
     str r11, [r8, #0x188]         @ request ARM7 copy of the first eight words
 wait_reply:
     ldr r0, [r8, #0x184]
@@ -177,6 +261,14 @@ wait_reply:
     ldr r0, =0x04100000
     ldr r0, [r0]
     ldr r1, =0xe1ed0000
+    cmp r0, r1
+    bne fail9
+    mov r0, #0x00800000
+    str r0, [r8, #0x240]          @ reclaim C in LCDC mode
+    ldr r1, =0x06840000
+    strb r0, [r1]                 @ ARM9 byte writes are ignored
+    ldr r0, [r1]
+    ldr r1, =0x553680a5
     cmp r0, r1
     bne fail9
     mov r12, #6
@@ -193,6 +285,42 @@ wait_blank:
     and r0, #0xbf
     cmp r0, #0x1f
     bne fail9
+
+    @ CP15 advertises physical TCM capacity separately from the mapped
+    @ region sizes. Use both ID fields as register shifts of 512 bytes.
+    mov r12, #9
+    str r12, [r4]
+    mrc p15, 0, r0, c0, c0, 2
+    mov r2, #512
+    mov r1, r0, lsr #18
+    and r1, #15
+    mov r3, r2, lsl r1
+    cmp r3, #0x4000
+    bne fail9
+    mov r1, r0, lsr #6
+    and r1, #15
+    mov r3, r2, lsl r1
+    cmp r3, #0x8000
+    bne fail9
+    mrc p15, 0, r0, c9, c1, 0
+    ldr r1, =0x0300000a
+    cmp r0, r1
+    bne fail9
+    mrc p15, 0, r0, c9, c1, 1
+    cmp r0, #0x20
+    bne fail9
+
+    @ MRC to R15 copies the top nibble to NZCV. ARM's ID starts with 4.
+    mov r12, #10
+    str r12, [r4]
+    msr cpsr_f, #0xb0000000
+    mrc p15, 0, apsr_nzcv, c0, c0, 0
+    mrs r1, cpsr
+    mov r1, r1, lsr #28
+    cmp r1, #4
+    bne fail9
+
+.include "diagnostic/probe_shift.inc"
     ldr r0, =0x39534150
     str r0, [r4]
 done9:
@@ -234,6 +362,7 @@ check_mode:
     subs pc, lr, #4
 bad_irq9:
     mov r12, #0xff
+bad_shift:
 fail9:
     ldr r0, =0xbad90000
     orr r0, r0, r12
@@ -249,3 +378,7 @@ fail9:
     .word 0x91ed0000 + index
     .set index, index + 1
 .endr
+@ Last byte of the same 4 KiB page, followed by a different word.
+.org 0xcffc
+    .word 0xa9443322
+    .word 0x88776655

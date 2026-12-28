@@ -3,7 +3,7 @@
 #include <verilated_save.h>
 #include <cstring>
 
-// Private, same-executable snapshots, taken only between complete frames.
+// Private, same-executable snapshots, taken between host frames.
 // The checksum detects accidental mixups and damage. Never load a snapshot
 // from an untrusted source. Verilator's representation is build-specific.
 namespace checkpoint {
@@ -63,9 +63,14 @@ struct Identity {
 
 static void write(const std::string& path, Machine& m, const Identity& id) {
     Writer out;
-    out << std::string("FES-NDS-1") << id.executable << id.rom << id.bios
+    out << std::string("FES-NDS-2") << id.executable << id.rom << id.bios
         << id.firmware << id.capacity;
     out << m.frames << m.ticks << m.waits << m.noise << m.blowing << m.stalls;
+    // A stopped raster needs both the last complete screen and the prefix
+    // of the next one. Input can wake it in a later invocation.
+    out << m.raster << m.count;
+    out.write(m.pixels.data(), sizeof(m.pixels));
+    out.write(m.scan.data(), sizeof(m.scan));
     out.write(m.image.ram.data(), ram_size);
     out.write(m.save.data(), m.save.size());
     out << m.dut;
@@ -88,7 +93,7 @@ static void restore(const std::string& path, Machine& m, const Identity& id, boo
     in >> length;
     check(length == sizeof(tag), "invalid checkpoint");
     in.read(tag, sizeof(tag));
-    check(std::memcmp(tag, "FES-NDS-1", sizeof(tag)) == 0, "invalid checkpoint");
+    check(std::memcmp(tag, "FES-NDS-2", sizeof(tag)) == 0, "invalid checkpoint");
     uint64_t executable, rom, bios, firmware, capacity;
     in >> executable >> rom >> bios >> firmware >> capacity;
     check(id.executable == executable, "checkpoint requires the original simulator executable");
@@ -96,6 +101,10 @@ static void restore(const std::string& path, Machine& m, const Identity& id, boo
           "checkpoint ROM or system files differ");
     check(id.capacity == capacity, "use the checkpoint's original --save-size");
     in >> m.frames >> m.ticks >> m.waits >> m.noise >> m.blowing >> m.stalls;
+    in >> m.raster >> m.count;
+    check(m.raster < raster_cycles && m.count <= dots, "invalid checkpoint raster");
+    in.read(m.pixels.data(), sizeof(m.pixels));
+    in.read(m.scan.data(), sizeof(m.scan));
     in.read(m.image.ram.data(), ram_size);
     Bytes save(m.save.size());
     in.read(save.data(), save.size());

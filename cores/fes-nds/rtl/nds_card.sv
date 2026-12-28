@@ -2,17 +2,18 @@
 // GBATEK DS Cartridge I/O Ports. Direct-entry homebrew with a plain ROM
 // image. ROM and EEPROM requests are accepted on ce && valid && ready.
 module nds_card #(parameter int RTC_HZ = 33513982) (
-    input  logic clk, reset, ce,
+    input  logic clk, reset, ce, sleep_tick,
     input  logic [1:0] valid,
     input  logic [1:0][31:0] addr, wdata,
     input  logic [1:0][3:0] wstrb,
     output logic [1:0] hit, dma_req,
     output logic [1:0][31:0] rdata, events,
-    output logic rom_valid, wifi_power,
+    output logic rom_valid, wifi_power, speaker_power, rtc_pin_low,
     output logic [31:0] rom_addr,
     input  logic rom_ready,
     input  logic [31:0] rom_rdata,
-    output logic save_valid, save_write, save_erasing,
+    input  logic [7:0] rom_size_code,
+    output logic save_valid, save_write, save_incomplete,
     input logic [2:0] save_kind,
     output logic [19:0] save_addr,
     output logic [7:0] save_wdata,
@@ -30,6 +31,7 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
     logic [1:0] power7;
     logic [5:0] wifi_wait;
     assign wifi_power = power7[1];
+    assign speaker_power = power7[0];
     localparam logic [31:0] POWER = 32'h04000304;
     wire owner = shared[11];
     wire [31:0] a = addr[owner], data = wdata[owner];
@@ -37,7 +39,8 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
     wire [31:0] mask = {{8{be[3]}},{8{be[2]}},{8{be[1]}},{8{be[0]}}};
     wire request = valid[owner] && !reset;
     wire wr = request && |be;
-    wire rtc_write = valid[1] && addr[1] == RTC && wstrb[1][0];
+    wire rtc_ce = ce || sleep_tick;
+    wire rtc_write = ce && valid[1] && addr[1] == RTC && wstrb[1][0];
     logic [7:0] rtc_data;
     logic rtc_irq, rtc_irq_enabled;
     // The RTC shares the SIO SI pin. nds_io owns RCNT readback. Observe
@@ -48,8 +51,8 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
             rtc_irq_enabled <= wdata[1][15:14] == 2'b10 && wdata[1][8];
     end
     nds_card_rtc #(.HZ(RTC_HZ)) clock_chip (
-        .clk, .reset, .ce, .rtc_bcd, .wr(rtc_write), .data(wdata[1][7:0]),
-        .pins(rtc_data), .irq(rtc_irq)
+        .clk, .reset, .ce(rtc_ce), .rtc_bcd, .wr(rtc_write), .data(wdata[1][7:0]),
+        .pins(rtc_data), .irq(rtc_irq), .pin_low(rtc_pin_low)
     );
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -73,8 +76,8 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
 
     logic [15:0] aux;
     logic [31:0] control, command_lo, command_hi;
-    // The erase-status output is sampled even while STOP inhibits the
-    // bus. An unaccepted AUX write cannot deselect the flash chip.
+    // STOP samples save_incomplete even while inhibiting the bus.
+    // An unaccepted AUX write cannot deselect the backup chip.
     wire [15:0] aux_next = ce && wr && a == AUX ?
         ((aux & ~mask[15:0]) | (data[15:0] & mask[15:0])) & 16'he043 : aux;
     wire [31:0] next_control = ((control & ~mask) | (data & mask)) & 32'h7f7f7fff
@@ -86,7 +89,7 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
         .hold_cs(aux_next[6]), .rate(aux_next[1:0]),
         .start(wr && a == AUX && be[2]), .tx(data[23:16]),
         .busy(spi_busy), .rx(spi_data),
-        .save_kind, .save_valid, .save_write, .save_erasing, .save_addr, .save_wdata, .save_ready, .save_rdata
+        .save_kind, .save_valid, .save_write, .save_incomplete, .save_addr, .save_wdata, .save_ready, .save_rdata
     );
 
     logic active, drq, slow;
@@ -94,6 +97,12 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
     logic [12:0] words;
     logic [31:0] word_data;
     logic [7:0] command;
+    // B7 is byte addressed. Keep the high three bytes of the last
+    // aligned backing word, so a stream needs only one extra read.
+    logic [1:0] byte_offset;
+    logic [23:0] trailing;
+    logic prime;
+    wire [9:0] next_word = rom_addr[11:2] + 1'b1;
     wire [2:0] block_size = next_control[26:24];
     wire read_rom = command == 8'hb7 || command == 8'h00;
     wire chip_id = command == 8'hb8 || command == 8'h90;
@@ -111,6 +120,9 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
             command_lo <= 0;
             command_hi <= 0;
             command <= 0;
+            byte_offset <= 0;
+            trailing <= 0;
+            prime <= 0;
             word_data <= 0;
             rom_addr <= 0;
             active <= 0;
@@ -128,6 +140,8 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
                     if (be[3] && data[31] && aux[15] && !aux[13] && !data[30]) begin
                         active <= 1;
                         command <= command_lo[7:0];
+                        byte_offset <= command_lo[7:0] == 8'hb7 ? command_hi[1:0] : 0;
+                        prime <= command_lo[7:0] == 8'hb7 && |command_hi[1:0];
                         rom_addr <= {command_lo[15:8], command_lo[23:16],
                                      command_lo[31:24],command_hi[7:2],2'b00};
                         case (block_size)
@@ -146,11 +160,26 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
                 else if (consume) begin
                     drq <= 0;
                     words <= words - 1'b1;
-                    rom_addr <= rom_addr + 4;
+                    if (command == 8'hb7) rom_addr[11:2] <= next_word;
+                    else rom_addr <= rom_addr + 4;
                     delay_count <= slow ? 7'd31 : 7'd19;
                 end else if (!drq && words != 0 && (!read_rom || rom_ready)) begin
-                    word_data <= read_rom ? rom_rdata : chip_id ? 32'h00001fc2 : 32'hffffffff;
-                    drq <= 1;
+                    if (!read_rom) word_data <= chip_id ? {16'd0,rom_size_code,8'hc2} : 32'hffffffff;
+                    else begin
+                        trailing <= rom_rdata[31:8];
+                        case (byte_offset)
+                            1: word_data <= {rom_rdata[7:0], trailing};
+                            2: word_data <= {rom_rdata[15:0], trailing[23:8]};
+                            3: word_data <= {rom_rdata[23:0], trailing[23:16]};
+                            default: word_data <= rom_rdata;
+                        endcase
+                    end
+                    // Both the priming read and subsequent words wrap
+                    // in the original 4 KiB page. Only DATA consumes a word.
+                    if (prime) begin
+                        rom_addr[11:2] <= next_word;
+                        prime <= 0;
+                    end else drq <= 1;
                 end
                 if (complete) active <= 0;
             end
@@ -168,7 +197,7 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
             hit[i] = valid[i] && !reset;
             rdata[i] = 0;
             events[i] = 0;
-            events[i][7] = ce && !reset && i == 1 && rtc_irq_enabled && rtc_irq;
+            events[i][7] = rtc_ce && !reset && i == 1 && rtc_irq_enabled && rtc_irq;
             events[i][19] = ce && !reset && owner == i && complete && aux[14];
             case (addr[i])
                 POWER: begin

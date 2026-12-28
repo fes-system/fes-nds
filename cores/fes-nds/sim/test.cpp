@@ -65,10 +65,139 @@ static void inputs(Bench& b) {
     check(b.step({}, {0x04000134})[1] == 0x7f0000, "released input");
     b.step({}, {0x04000134, 0xffff, 3});
     check(b.step({}, {0x04000134})[1] == 0x7fc1ff, "RCNT and EXTKEYIN");
+    constexpr unsigned rcnt = 0x04000134;
+    b.step({}, {rcnt, 0x8000, 3});
+    check(b.step({}, {rcnt})[1] == 0x7f8004, "idle RTC SI input");
+    b.dut.rtc_pin_low = 1;
+    b.step({}, {rcnt, 4, 1});
+    check(b.step({}, {rcnt})[1] == 0x7f8000, "asserted RTC overrides SI latch");
+    b.step({}, {rcnt, 0x44, 1});
+    check(b.step({}, {rcnt})[1] == 0x7f8044, "SI output readback");
+    b.dut.rtc_pin_low = 0;
+    b.step({}, {rcnt, 0x40, 1});
+    check(b.step({}, {rcnt})[1] == 0x7f8040, "SI driven low");
+    b.step({}, {rcnt, 0xc100, 3});
+    check(b.step({}, {rcnt})[1] == 0x7fc100, "SI outside GPIO mode");
     auto flags = b.step({FLAGS}, {FLAGS});
     check(flags[0] == 0 && flags[1] == 0x400000, "ARM7 lid-open edge");
     b.step({}, {FLAGS, 0x400000, 4});
     check(!b.step({}, {FLAGS})[1], "held-open lid");
+
+    b.dut.lid_closed = 1;
+    b.step({}, {IE, 0x400000, 5});
+    b.dut.sleep_tick = 1;
+    b.dut.external_events = (uint64_t(0x88) << 32) | 8;
+    b.step({}, {}, false);
+    check(!b.dut.resume_request, "masked RTC woke system");
+    b.dut.external_events = 0;
+    b.dut.lid_closed = 0;
+    b.step({}, {}, false);
+    check(b.dut.resume_request && !b.dut.irq, "lid wake with IME clear");
+    b.dut.sleep_tick = 0;
+    check(b.step({FLAGS}, {FLAGS}) == std::array<uint32_t, 2>{0,0x400080},
+          "ARM7 RTC and lid events latch during sleep");
+    b.step({}, {FLAGS, 0x400080, 5});
+    check(!b.dut.resume_request, "lid wake after acknowledgement");
+}
+
+static void sleep_keypad(Bench& b) {
+    constexpr uint32_t keys = 0x04000130, keypad = 1u << 12;
+    b.reset();
+    b.dut.lid_closed = 1;
+    b.step({keys, 0x40010000, 12}, {keys, 0xc0030000, 12}); // A vs A and B
+    b.step({IE, keypad, 2}, {IE, keypad, 2});
+    b.dut.keys = 0xc01;
+    b.dut.pen_down = 1;
+    b.dut.sleep_tick = 1;
+    b.step({}, {keys, 0x40010000, 12}, false);
+    check(!b.dut.resume_request && !b.dut.wake, "touch, XY, partial chord or frozen KEYCNT");
+    b.dut.keys = 3;
+    b.dut.sleep_tick = 0;
+    b.step({}, {}, false);
+    check(!b.dut.resume_request && !b.dut.wake, "keypad changed during host pause");
+    b.dut.sleep_tick = 1;
+    b.dut.eval();
+    check(b.dut.resume_request, "ARM7 keypad did not wake on matching edge");
+    b.step({}, {}, false);
+    check(b.dut.resume_request && !b.dut.irq && b.dut.wake == 2, "keypad wake with IME clear");
+    b.dut.sleep_tick = 0;
+    check(b.step({FLAGS}, {FLAGS}) == std::array<uint32_t,2>{0,keypad}, "sleep keypad IF");
+    b.step({}, {FLAGS, keypad, 2});
+    check(!b.dut.resume_request, "held chord repeated after acknowledgement");
+
+    // Rearm on release while asleep. IF still latches with IE masked.
+    b.step({}, {IE, 0, 2});
+    b.dut.sleep_tick = 1;
+    b.dut.keys = 0;
+    b.step({}, {}, false);
+    b.dut.keys = 3;
+    b.step({}, {}, false);
+    check(!b.dut.resume_request, "masked keypad woke system");
+    b.dut.sleep_tick = 0;
+    check(b.step({}, {FLAGS})[1] == keypad, "masked keypad did not rearm");
+}
+
+static void sleep_rtc(Bench& b) {
+    b.reset();
+    b.dut.lid_closed = 1;
+    b.step({}, {IE, 0x88, 1});
+    b.dut.sleep_tick = 1;
+    b.dut.external_events = uint64_t(8) << 32;
+    b.step({}, {}, false);
+    check(!b.dut.resume_request, "timer woke system");
+    b.dut.external_events = uint64_t(0x80) << 32;
+    b.dut.eval();
+    check(b.dut.resume_request, "ARM7 RTC did not wake on interrupt edge");
+    b.step({}, {}, false);
+    b.dut.external_events = 0;
+    b.dut.sleep_tick = 0;
+    check(b.step({}, {FLAGS})[1] == 0x80 && b.dut.resume_request && !b.dut.irq,
+          "pending RTC wake with IME clear");
+    b.step({}, {FLAGS, 0x80, 1});
+    check(!b.dut.resume_request, "RTC wake after acknowledgement");
+}
+
+static void pen_irq(Bench& b) {
+    b.reset();
+    constexpr unsigned spi = 0x040001c0;
+    auto pen_up = [&] { return (b.step({}, {0x04000134})[1] >> 22) & 1; };
+    auto transfer = [&](unsigned byte, bool hold = true) {
+        b.step({}, {spi, hold ? 0x8a01u : 0x8201u, 3});
+        b.step({}, {spi, byte << 16, 4});
+        for (int i = 0; i < 128; ++i) b.step();
+    };
+
+    b.dut.pen_down = 1;
+    check(!pen_up(), "PENIRQ enabled at reset");
+    for (unsigned mode : {1, 2, 3, 0}) {
+        transfer(0xd0 | mode);
+        transfer(0);
+        transfer(0, false);
+        b.step({}, {spi, 0, 3});
+        check(pen_up() == (mode & 1), "TSC2046 PD0 controls EXTKEYIN after deselect");
+        b.dut.pen_down = 0;
+        check(pen_up(), "released pen");
+        b.dut.pen_down = 1;
+        check(pen_up() == (mode & 1), "PENIRQ mode persists on re-touch");
+    }
+
+    // The released pen distinguishes the conversion level from idle.
+    b.dut.pen_down = 0;
+    transfer(0x90);
+    check(!pen_up(), "Y measurement pulls PENIRQ low");
+    transfer(0);
+    check(!pen_up(), "12-bit measurement in progress");
+    transfer(0xd8); // start 8-bit X while clocking out 12-bit Y
+    check(!pen_up(), "X measurement overlaps Y reply");
+    transfer(0);
+    check(pen_up(), "8-bit measurement complete");
+    transfer(0, false);
+    b.dut.pen_down = 1;
+    transfer(0xe4);
+    check(pen_up(), "AUX measurement holds PENIRQ high");
+    transfer(0);
+    transfer(0, false);
+    check(!pen_up(), "AUX conversion restores pen sense");
 }
 
 static void raster(Bench& b) {
@@ -91,6 +220,61 @@ static void raster(Bench& b) {
     }
     check(b.cycle == 0 && b.step({STAT})[0] == 0x06b8, "frame wrap");
     check(b.step({FLAGS}, {FLAGS}) == std::array<uint32_t, 2>{7,7}, "display events");
+}
+
+// Both DISPSTAT ports observe one counter. Adjustments take effect
+// between lines, including a write accepted on the last bus enable.
+static void vcount(Bench& b) {
+    b.reset();
+    b.step({STAT, 0xd020, 3}, {STAT, 0xcd20, 3});  // compare 208 and 205
+    b.step({IE, 4, 1}, {IE, 4, 1});
+    b.step({IME, 1, 1}, {IME, 1, 1});
+    auto inspect = [&](unsigned y, unsigned match) {
+        auto r = b.step({STAT}, {STAT}, false);
+        check((r[0] >> 16) == y && (r[1] >> 16) == y, "shared VCOUNT");
+        check((r[0] & 7) == (1u | ((match & 1) << 2)) &&
+              (r[1] & 7) == (1u | ((match & 2) << 1)), "VBlank and LYC");
+        check(b.dut.irq == match, "VCOUNT interrupt");
+    };
+    auto end = [&](Access arm9 = {}, Access arm7 = {}) {
+        while (b.cycle % Bench::scanline != Bench::scanline-1) b.step();
+        b.step({}, {}, false);
+        check(!b.dut.vblank_start && !b.dut.hblank_start && !b.dut.line_start,
+              "display DMA triggered in VBlank");
+        b.step(arm9, arm7);
+    };
+    while (b.cycle < 201*Bench::scanline) b.step();
+    end({STAT, 208u<<16, 12});  // old line outside safe interval
+    inspect(202, 0);
+    end();
+    end();
+    b.step({STAT, 208u<<16, 12});
+    b.step({}, {STAT, 206u<<16, 12}, false);
+    inspect(204, 0);
+    end();
+    inspect(208, 1);  // skipped 205 must never set ARM7 IF
+    b.step({FLAGS, 4, 1});
+    end({}, {STAT, 205u<<16, 12});
+    inspect(205, 2);
+    b.step({}, {FLAGS, 4, 1});
+    b.step({STAT, 212u<<16 | 0xd020, 15});
+    b.step({}, {STAT, 213u<<16, 12});  // unsafe target
+    end();
+    inspect(212, 0);
+    b.step({}, {STAT, 202u<<16, 12});
+    end();
+    inspect(202, 0);
+    end();
+    inspect(203, 0);  // the override is consumed exactly once
+    end({STAT, 207u<<16, 12}, {STAT, 211u<<16, 12});
+    inspect(207, 0);  // deterministic simultaneous writes
+    for (unsigned y = 207; y < 262; ++y) end();
+    while (b.cycle % Bench::scanline != Bench::scanline-1) b.step();
+    b.step({}, {}, false);
+    check(b.dut.line_start && !b.dut.vblank_start, "missing line-zero DMA");
+    b.step();
+    check(b.step({STAT}, {STAT}) == std::array<uint32_t, 2>{0xd020,0xcd20},
+          "VCOUNT adjustment survived wrap");
 }
 
 static void video(Bench& b) {
@@ -147,7 +331,11 @@ int main() try {
     random_fifo(b);
     std::cout << "PASS IPC, IRQ and 10000 dual-port FIFO trials\n";
     inputs(b);
+    sleep_keypad(b);
+    sleep_rtc(b);
+    pen_irq(b);
     raster(b);
+    vcount(b);
     video(b);
     std::cout << "PASS 263-line LCD timing, both 256x192 panels and display swap\n";
 } catch (const std::exception& e) {

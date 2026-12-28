@@ -26,7 +26,7 @@ def verify(root, scanout, hps, display, machine, ddr, *, package_build_id=None):
             not selected["identity"]["family_revision"] or
             digest(project / "golden_top.v") != video["compiled_top_sha256"] or
             digest(project / "integrate-mailbox.tcl") != video["rendered_integration_sha256"] or
-            machine.ZX81.standard_staged_sources(project) != selected["staged_source_sha256"] or
+            machine.staged_sources(project) != selected["staged_source_sha256"] or
             digest(project / "fes_mailbox/nds-clocks.sdc") != selected["standard_sdc_sha256"] or
             display.pll_parameters((project / "fes_mailbox/av_pll.ip").read_bytes()) != selected["audio_pll"]):
         raise ValueError("DS board integration inputs changed during generation")

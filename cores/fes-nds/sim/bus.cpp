@@ -40,9 +40,10 @@ struct Bus {
     void reset() {
         d.reset = 1;
         d.itcm_load = d.dtcm_load = d.lock_next = 0;
-        d.ce = d.valid = d.fetch9 = d.cpu_ce = d.wstrb = d.mem_ready = 0;
+        d.ce = d.valid = d.fetch9 = d.thumb_low9 = d.cpu_ce = d.wstrb = d.mem_ready = 0;
         d.addr = d.wdata = d.mem_rdata = 0;
         d.itcm_enable = d.dtcm_enable = d.cp15_dtcm = d.cp15_itcm = 0;
+        d.rom_size_code = 0x1f;
         d.save_kind = 0;
         d.rom_ready = d.save_ready = d.firmware_present = 0;
         d.rom_rdata = d.save_rdata = d.firmware_data = d.rtc_bcd = 0;
@@ -91,6 +92,10 @@ struct Bus {
         d.cpu_ce = d.ce = ce;
         d.mem_ready = ready;
         d.eval();
+        // The slow enable still ticks while asleep. Backing storage and
+        // both CPUs may retire only when the machine exposes bus_ce.
+        const bool active = d.bus_ce;
+        check(active == (ce && !d.sleeping), "incorrect sleeping bus enable");
         if (waiting)
             check(d.mem_valid && held.addr == d.mem_addr && held.data == d.mem_wdata &&
                   held.strobe == d.mem_wstrb, "memory grant changed under wait");
@@ -99,7 +104,7 @@ struct Bus {
             d.mem_rdata = ram(d.mem_addr);
             d.eval();
             held = {d.mem_addr, d.mem_wdata, d.mem_wstrb};
-            if (ready && ce && d.mem_wstrb) {
+            if (ready && active && d.mem_wstrb) {
                 writes.push_back(d.mem_addr);
                 auto& value = ram(d.mem_addr);
                 for (int i = 0; i < 4; ++i) {
@@ -109,14 +114,14 @@ struct Bus {
                 }
             }
         }
-        if (ce) waiting = d.mem_valid && !ready;
-        auto accepted = ce ? d.ready : 0;
+        if (active) waiting = d.mem_valid && !ready;
+        auto accepted = active ? d.ready : 0;
         check(!(d.ready & d.hold_cpu), "CPU accepted while held");
         result = d.rdata;
         d.clk = 1;
         d.eval();
-        cycle += ce;
-        if (ce && d.reply9) {
+        cycle += active;
+        if (ce && !d.sleeping && d.reply9) {
             check(!(accepted & 1) && !a.strobe && a.addr, "unexpected ARM9 reply");
             if (retire) {
                 retire9();
@@ -212,11 +217,21 @@ static void maps(Bus& b) {
     check(b.access(arm9, main_ram + 0x200) == 0x66cc, "DTCM load missed target");
     b.d.itcm_load = 1;
     b.d.cp15_itcm = 0x22; // zero-based 64 MiB region over main RAM
+    b.access(arm9, main_ram + 0x200, 0xc3005522, 15);
+    check(b.access(arm9, main_ram + 0x200) == 0x66cc, "ITCM load mode overwrote DTCM");
+    check(b.access(arm9, main_ram + 0x200, 0, 0, true) == 0x12345678, "fetch leaked through to DTCM");
+    b.d.itcm_load = 0;
+    check(b.access(arm9, main_ram + 0x200) == 0xc3005522, "DTCM obscured ITCM");
+    b.access(arm9, main_ram + 0x200, 0x11887766, 10);
+    check(b.access(arm9, main_ram + 0x200, 0, 0, true) == 0x11007722, "ITCM overlap byte masks");
+    b.d.itcm_load = 1;
+    check(b.access(arm9, main_ram + 0x200) == 0x66cc, "ITCM store leaked to DTCM");
     b.access(arm9, main_ram + 0x4200, 0x1357, 15);
     check(b.access(arm9, main_ram + 0x4200, 0, 0, true) == 0, "ITCM load mode obscured code");
     b.d.itcm_load = 0;
     check(b.access(arm9, main_ram + 0x4200, 0, 0, true) == 0x1357, "ITCM load missed target");
     b.d.cp15_itcm = 0x20;
+    b.access(arm9, 0x8044, 0x8acde123, 15);
     b.setup(arm9, 0, main_ram + 0x200, main_ram + 0x204);
     b.access(arm9, dma(0) + 8, enable | words | 1, 15);
     check(b.d.hold_cpu, "DMA grant missing");
@@ -226,11 +241,48 @@ static void maps(Bus& b) {
     check(!b.step(fetch, {}, false, false), "TCM advanced with ce low");
     check(b.step(fetch, {}, false) == 1 && uint32_t(b.result) == 0xabcdef,
           "DMA wait blocked local execution");
+    b.step({}, {}, false); // Execute while DMA still holds the external grant.
+    check(b.step({0x8044, 0, 0, true}, {}, false) == 1 && uint32_t(b.result) == 0x8acde123,
+          "DMA wait blocked sequential ITCM fetch");
     check(b.step({main_ram+0x204, 0x88aa, 15}, {}, false) == 1, "concurrent DTCM store");
     b.step({}, {}, false); // Return to the external port while DMA still waits.
     b.drain();
     check(b.ram(0x204) == 0x12345678 && b.access(arm9, main_ram+0x204) == 0x88aa,
           "DMA and DTCM interfered");
+}
+
+static void fetch_grants(Bus& b) {
+    b.reset();
+    b.d.dtcm_enable = 1;
+    b.d.cp15_dtcm = main_ram | 0x0a;
+    const Access fetch{main_ram + 0x1c, 0, 0, true};
+    b.ram(0x1c) = 0x12345678;
+    b.ram(0x400004) = 0xaaaa5678;
+    b.ram(0x80) = 0x11223344;
+    b.setup(arm7, 3, local7 + 4, main_ram + 0x82);
+    b.access(arm7, dma(3) + 8, enable | 1, 15);
+    b.step(); // ARM7 DMA ready to read. ARM9 has the first turn.
+    check(!b.step(fetch, {}, false) && b.held.addr == 0x1c && !b.held.strobe,
+          "ARM9 fetch through DTCM lost to DMA");
+    b.step(fetch, {}, true, false);
+    check(b.step(fetch) == 1 && uint32_t(b.result) == 0x12345678, "stalled fetch data");
+    b.step(); // ARM7 DMA source read gives priority back to ARM9.
+    check(b.step({fetch.addr, 0xdeadbeef, 15}) == 1 && b.held.addr == 0x80 &&
+          b.held.strobe == 12 && b.ram(0x80) == 0x56783344 && b.ram(0x1c) == 0x12345678,
+          "DTCM store blocked or corrupted ARM7 DMA write");
+
+    // A private read must not yield the shared port on behalf of ARM9 DMA.
+    b.setup(arm9, 0, fetch.addr, main_ram + 0x100);
+    b.access(arm9, dma(0) + 8, enable | words | 1, 15);
+    b.step();
+    const Access store7{local7 + 8, 0x99887766, 15};
+    check(!b.step({fetch.addr}, store7) && b.held.addr == 0x1c && !b.held.strobe,
+          "DTCM read suppressed ARM9 DMA");
+    check(b.step({fetch.addr}, store7) == 3 && uint32_t(b.result) == 0xdeadbeef &&
+          b.ram(0x400008) == store7.data, "parallel DTCM reply and ARM7 store");
+    check(!b.step() && !b.d.hold_cpu && b.ram(0x100) == 0x12345678,
+          "ARM9 DMA write lost or observed private data");
+    std::puts("PASS contended ARM9 fetch, DTCM and both DMA ports");
 }
 
 static void contention(Bus& b) {
@@ -360,6 +412,60 @@ static void triggered(Bus& b) {
     }
 }
 
+static void geometry_dma(Bus& b) {
+    constexpr uint32_t fifo = 0x04000400, stat = 0x04000600;
+    constexpr uint32_t ctrl = enable | irq | words | (2u << 21) | (7u << 27);
+    constexpr unsigned vblank = 192*2130, done = 1u << 11;
+    auto count = [&]() { return (b.access(arm9, stat) >> 16) & 511; };
+    auto prepare = [&]() {
+        b.reset();
+        b.access(arm9, 0x04000304, 0x820f, 3);
+        b.access(arm9, 0x04000540, 0, 15); // SWAP_BUFFERS blocks until VBlank.
+        for (int i = 0; i < 127; ++i) b.access(arm9, 0x04000480, i, 15);
+        check(count() == 127, "geometry DMA threshold setup");
+        b.setup(arm9, 3, main_ram, fifo);
+        b.access(arm9, ie, done, 15);
+        b.access(arm9, ime, 1, 1);
+    };
+
+    // Request drops after one identity command. DMA0 takes the bus in
+    // HBlank, then DMA3 must finish all 112 words despite memory waits.
+    prepare();
+    for (unsigned i = 0; i < 113; ++i) b.ram(i*4) = 0x15;
+    b.ram(512) = 42;
+    b.setup(arm9, 0, main_ram + 512, main_ram + 516);
+    b.access(arm9, dma(0)+8, enable | words | (2u << 27) | 1, 15);
+    b.until(1560);
+    b.access(arm9, dma(3)+8, ctrl | 113, 15);
+    bool resumed = false;
+    for (int i = 0; i < 640; ++i) {
+        b.step({}, {}, i%3 != 0, i%7 != 0);
+        if (b.ram(516) == 42 && b.held.addr < 112*4) resumed = true;
+    }
+    check(!b.d.hold_cpu && !b.waiting && count() == 127+112, "geometry DMA burst length");
+    check(resumed && b.held.addr == 111*4, "geometry DMA priority or source position");
+    check((b.access(arm9, dma(3)+8) & enable) && !(b.access(arm9, flags) & done),
+          "geometry DMA completed before tail");
+    b.until(vblank + 512);
+    check(b.held.addr == 112*4 && !(b.access(arm9, dma(3)+8) & enable) &&
+          b.d.irq == 1 && (b.access(arm9, flags) & done), "geometry DMA tail or IRQ");
+
+    // Packed triples fill the 256 entries after 43 words. The 44th
+    // destination must wait for room before the completion interrupt.
+    prepare();
+    for (unsigned i = 0; i < 44; ++i) b.ram(i*4) = 0x00151515;
+    b.until(vblank - 300);
+    b.access(arm9, dma(3)+8, ctrl | 44, 15);
+    b.until(vblank - 50);
+    for (; b.cycle < vblank; b.step()) {
+        check((b.d.hold_cpu & 1) && b.held.addr == 43*4 && !b.d.irq &&
+              uint32_t(b.d.transaction_addr) == fifo && !(b.d.transaction_valid & 1),
+              "geometry DMA full FIFO backpressure");
+    }
+    b.drain();
+    check(b.d.irq == 1 && !(b.access(arm9, dma(3)+8) & enable), "geometry DMA stalled IRQ");
+}
+
 static void display(Bus& b) {
     b.reset();
     b.ram(0) = 0x1234;
@@ -373,14 +479,16 @@ static void display(Bus& b) {
 
     b.reset();
     constexpr unsigned frame = 2130*263;
-    constexpr uint32_t fixed_dest = 2u << 21;
+    constexpr uint32_t fifo_control = enable | words | repeat | (2u << 21) | (4u << 27) | 4;
     auto color = [](unsigned i) { return (i*19+5) & 0x7fff; };
     for (unsigned i = 0; i < 256*192; i += 2)
         b.ram(i*2) = color(i) | color(i+1) << 16;
     b.access(arm9, 0x04000304, 0x820f, 3);
     b.access(arm9, 0x04000000, 3 << 16, 15);
+    b.access(arm9, 0x04000240, 0x80, 1); // A as LCDC
+    b.access(arm9, 0x04000064, 0xa2300000, 15); // Capture the same FIFO into A
     b.setup(arm9, 3, main_ram, 0x04000068);
-    b.access(arm9, dma(3)+8, enable | words | repeat | fixed_dest | (4u << 27) | 4, 15);
+    b.access(arm9, dma(3)+8, fifo_control, 15);
     while (b.cycle < frame-25) {
         b.step();
         check(!b.d.hold_cpu, "display request before frame boundary");
@@ -388,7 +496,11 @@ static void display(Bus& b) {
     b.until(frame);
     unsigned samples = 0;
     while (b.cycle < frame + 192*2130) {
-        b.step({}, {}, b.cycle % 9 != 0);
+        // Hold the first read at byte 32 through cycle 99. The FIFO
+        // empties at x15 and the next word arrives on x16 (cycle 101).
+        bool stall = b.cycle >= frame+94 && b.cycle < frame+100;
+        b.step({}, {}, !stall && b.cycle % 9 != 0);
+        if (stall) check(b.waiting && b.held.addr == 32, "missed FIFO refill stall");
         if (!b.d.pixel_valid) continue;
         check(b.d.pixel_y*256u + b.d.pixel_x == samples, "FIFO scan order");
         check(b.d.top_rgb == color(samples), "display FIFO pixel mismatch");
@@ -396,6 +508,35 @@ static void display(Bus& b) {
     }
     check(samples == 256*192, "short display FIFO frame");
     check(!(b.access(arm9, dma(3)+8) & enable), "display DMA still active at VBlank");
+    const Access pair{0x06800020};
+    check(!b.step(pair) && b.step(pair) == 1 &&
+          (b.result & 0x7fff7fff) == b.ram(32), "FIFO capture lost refill pair");
+
+    // The final burst requests at dot 247, phase 2 (cycle 1484).
+    // Either hold its last read across VBlank, or finish the third
+    // write at 2128 so the last grant would coincide with VBlank.
+    for (bool in_flight : {true, false}) {
+        constexpr uint32_t done = 1u << 11;
+        const unsigned row = (in_flight ? 2 : 3)*frame + 191*2130;
+        const unsigned offset = 256*192*2 - (in_flight ? 4 : 8);
+        b.access(arm9, dma(3)+8, fifo_control | irq, 15);
+        b.until(row + 1480);
+        b.access(arm9, flags, done, 2);
+        check(!(b.access(arm9, flags) & done), "display IRQ not cleared before last burst");
+        b.until(row + (in_flight ? 1495 : 1492));
+        while (b.cycle < row + (in_flight ? 2131 : 2127)) {
+            b.step({}, {}, false);
+            check(b.waiting && b.held.addr == offset && !b.held.strobe, "lost display DMA read");
+        }
+        b.step();
+        check((b.d.transaction_valid & b.d.transaction_write & 1) &&
+              uint32_t(b.d.transaction_addr) == 0x04000068, "missing display FIFO write");
+        b.step();
+        if (!in_flight) b.step(); // Enter VBlank.
+        check(!(b.d.hold_cpu & 1) && !b.d.mem_valid, "new display DMA grant at VBlank");
+        check(bool(b.access(arm9, flags) & done) == in_flight, "display DMA completion IRQ");
+        check(!(b.access(arm9, dma(3)+8) & enable), "stalled display DMA still armed");
+    }
 }
 
 static void sound_reads(Bus& b) {
@@ -549,6 +690,37 @@ static void video_ports(Bus& b) {
           "paused ARM7 VRAM read after fetch");
 }
 
+static void vram_bytes(Bus& b) {
+    b.reset();
+    // Map C and D as distinct ARM7 work RAM. The last four words of
+    // each bank share a byte containing all eight halfword high bits.
+    b.access(arm9, wramstat, 0x8a820000, 12);
+    auto offset = [](unsigned i) { return (i / 4) * 0x20000 + (i % 4) * 4; };
+    uint32_t expected[8];
+    for (unsigned i = 0; i < 8; ++i) {
+        expected[i] = 0x874329ab ^ (i * 0x31557991u);
+        b.access(arm7, 0x0601fff0 + offset(i), expected[i], 15);
+    }
+    for (unsigned i = 0; i < 8; ++i) {
+        uint32_t addr = 0x0601fff0 + offset(i);
+        for (unsigned lane = 0; lane < 4; ++lane) {
+            b.access(arm7, addr, ~expected[i], 1u << lane);
+            expected[i] ^= 0xffu << (8 * lane);
+            check(!b.step({}, {addr}) && b.step({}, {addr}) == 2 &&
+                  b.result >> 32 == expected[i], "ARM7 VRAM byte merge");
+        }
+    }
+
+    // Switch both banks to LCDC. ARM9 must see the same packed data.
+    b.access(arm9, wramstat, 0x80800000, 12);
+    for (unsigned i = 0; i < 8; ++i) {
+        uint32_t addr = 0x0685fff0 + offset(i);
+        b.access(arm9, addr, ~expected[i], 1u << (i % 4));
+        check(!b.step({addr}) && b.step({addr}) == 1 &&
+              uint32_t(b.result) == expected[i], "ARM9 VRAM byte store ignored");
+    }
+}
+
 static void halt(Bus& b) {
     b.reset();
     b.access(arm7, 0x04000130, 0x40010000, 12);
@@ -564,21 +736,291 @@ static void halt(Bus& b) {
     check(b.access(arm7, flags) & (1 << 12), "key wake event lost");
 }
 
+static void sleep_mode(Bus& b) {
+    constexpr uint32_t lid = 1u << 22, haltcnt = 0x04000300;
+    const Access sleep{haltcnt, 0xc000, 2}, store{main_ram, 0x13572468, 15};
+    b.reset();
+    b.d.lid_closed = 1;
+    b.access(arm7, ie, lid, 4);
+    b.access(arm7, 0x04000504, 0x220, 3); // nonzero DAC bias
+    b.access(arm9, haltcnt, 0xc000, 2);
+    b.access(arm7, haltcnt, 0xc000, 1);
+    check(!b.d.sleeping, "lid close, wrong CPU or wrong byte entered sleep");
+    b.until(1023);
+    check(b.step(store, sleep, false) == 2 && b.d.sleeping, "ARM7 sleep entry");
+    check(b.d.sample_valid && b.d.left && b.d.right, "lost sample at sleep entry");
+    for (unsigned i=0; i<2200; ++i) {
+        check(!b.step(store) && b.d.sleeping && !b.d.pixel_valid && !b.d.sample_valid &&
+              !b.d.left && !b.d.right, "activity while asleep");
+    }
+    b.d.lid_closed = 0;
+    check(!b.step(store, {}, true, false) && b.d.sleeping, "opened during host pause");
+    check(!b.step(store) && !b.d.sleeping && !b.d.irq && b.writes.empty(),
+          "wake with IME clear must not consume held transfer");
+    check(b.step(store) == 1 && b.writes.size() == 1 && b.ram(0) == store.data, "lost held store");
+    check(b.access(arm7, flags) == lid, "missing wake event");
+    b.access(arm7, haltcnt, 0xc000, 2);
+    check(!b.d.sleeping, "entered sleep with pending enabled lid interrupt");
+    b.access(arm7, flags, lid, 4);
+    check(!b.access(arm7, flags), "lid W1C or repeat event");
+
+    // A reply already captured from a side-effecting read survives the
+    // stopped ARM9 clocks. The second word must still be in the FIFO.
+    constexpr uint32_t fifo = 0x04000184, send = 0x04000188, receive = 0x04100000;
+    b.d.lid_closed = 1;
+    for (int cpu : {arm9,arm7}) b.access(cpu, fifo, 0x8000, 3);
+    b.access(arm7, send, 0x1234, 15);
+    b.access(arm7, send, 0x5678, 15);
+    check(b.step({receive}, sleep) == 2 && b.d.reply9 && b.d.sleeping, "pending IPC on sleep");
+    b.step({receive});
+    check(b.d.reply9 && uint32_t(b.result) == 0x1234, "ARM9 IPC reply advanced");
+    b.d.lid_closed = 0;
+    check(b.step({receive}) == 1 && uint32_t(b.result) == 0x1234 &&
+          b.access(arm9, receive) == 0x5678, "IPC reply lost or repeated");
+
+    b.reset();
+    b.d.lid_closed = 1;
+    b.access(arm7, ie, lid, 4);
+    b.d.lid_closed = 0;
+    b.access(arm7, haltcnt, 0xc000, 2);
+    check(!b.d.sleeping && b.access(arm7, flags) == lid, "lost simultaneous wake");
+    b.d.lid_closed = 1;
+    b.access(arm7, ie, 0, 4);
+    b.access(arm7, flags, lid, 4);
+    b.access(arm7, haltcnt, 0xc000, 2);
+    b.d.lid_closed = 0;
+    b.step();
+    b.step();
+    check(b.d.sleeping, "masked lid woke system");
+    b.reset();
+    check(!b.d.sleeping && !b.access(arm7, flags), "sleep reset without enable");
+}
+
+static void key_sleep(Bus& b) {
+    constexpr uint32_t key = 1u << 12, haltcnt = 0x04000300;
+    b.reset();
+    b.d.lid_closed = 1;
+    b.access(arm7, ie, key, 2);
+    b.access(arm7, 0x04000130, 0xc0030000, 12);
+    b.access(arm7, haltcnt, 0xc000, 2);
+    b.d.pen_down = 1;
+    b.d.keys = 0xc01;
+    b.step();
+    check(b.d.sleeping, "partial chord woke bus");
+    b.d.keys = 3;
+    b.step({}, {}, true, false);
+    check(b.d.sleeping, "paused key woke bus");
+    b.step();
+    check(!b.d.sleeping && !b.d.irq && b.access(arm7, flags) == key, "key wake via bus");
+    b.access(arm7, flags, key, 2);
+    b.access(arm7, haltcnt, 0xc000, 2);
+    b.step();
+    check(b.d.sleeping, "held chord repeated after W1C");
+    b.d.keys = 1;
+    b.step();
+    b.d.keys = 3;
+    b.step();
+    check(!b.d.sleeping && b.access(arm7, flags) == key, "rearmed chord");
+    b.d.keys = 0;
+    b.access(arm7, flags, key, 2);
+    b.d.keys = 3;
+    b.access(arm7, haltcnt, 0xc000, 2);
+    check(!b.d.sleeping && b.access(arm7, flags)==key, "key wake on sleep entry");
+}
+
+static void rtc_clock_output(Bus& b) {
+    auto pin = [&](unsigned value) {
+        b.access(arm7, 0x04000138, value, 3);
+        b.until(b.cycle + 167);
+    };
+    pin(0x72);
+    pin(0x76);
+    // Status 2 mode 8 routes the 32.768 kHz signal to /INT.
+    for (unsigned value : {0x46,8})
+        for (int i=0; i<8; ++i) {
+            pin(0x74 | ((value>>i)&1));
+            pin(0x76 | ((value>>i)&1));
+        }
+    pin(0x72);
+}
+
+static void rtc_poll(Bus& b) {
+    constexpr unsigned rcnt = 0x04000134, serial = 1u << 7;
+    b.reset();
+    b.access(arm7, rcnt, 0x8100, 3);
+    rtc_clock_output(b);
+    for (unsigned mode : {0x8100, 0x8000}) {
+        // Only the upper byte changes. The SI direction stays input.
+        b.access(arm7, rcnt, mode, 2);
+        b.access(arm7, flags, serial, 1);
+        unsigned edges = 0;
+        bool prev = b.access(arm7, rcnt) & 4;
+        for (int i=0; i<2048; ++i) {
+            unsigned sample = b.access(arm7, rcnt);
+            check((sample & 0xfffb) == mode, "RTC changed other RCNT bits");
+            bool si = sample & 4;
+            edges += prev && !si;
+            prev = si;
+        }
+        check(edges == 2, "RTC input polling missed falling edges");
+        check((b.access(arm7, flags) & serial) == (mode & 256 ? serial : 0),
+              "RCNT interrupt enable affected SI or lost IF7");
+    }
+}
+
+static void rtc_sleep(Bus& b) {
+    for (unsigned rcnt : {0x8044,0x8144}) {
+        b.reset();
+        b.d.lid_closed = 1;
+        b.access(arm7, 0x04000134, rcnt, 3);
+        rtc_clock_output(b);
+        // Clear setup edges between two RTC transitions, then sleep.
+        b.until(8000);
+        b.access(arm7, ie, 128, 1);
+        b.access(arm7, flags, 128, 1);
+        b.access(arm7, 0x04000300, 0xc000, 2);
+        check(b.d.sleeping, "RTC early wake");
+        for (int n=0; n<2048 && b.d.sleeping; ++n) b.step();
+        if (rcnt & 256) check(!b.d.sleeping && !b.d.irq && b.access(arm7, flags)==128, "RTC wake");
+        else check(b.d.sleeping, "RTC woke without RCNT");
+    }
+}
+
+static void power_management(Bus& b) {
+    constexpr uint32_t spi=0x040001c0, power=0x04000304, bias=0x04000504;
+    auto byte = [&](unsigned control, unsigned value) {
+        b.access(arm7,spi,control,3);
+        b.access(arm7,spi,value<<16,4);
+        b.until(b.cycle+64);
+    };
+    auto pm = [&](unsigned reg, unsigned value=0) {
+        byte(0x8800,reg);
+        byte(0x8000,value);
+        return b.access(arm7,spi)>>16;
+    };
+    auto panel = [&](unsigned upper, unsigned lower) {
+        for (int n=0;n<640;++n) {
+            b.step();
+            if (!b.d.pixel_valid) continue;
+            check(b.d.top_rgb==upper && b.d.bottom_rgb==lower,"physical backlights or display swap");
+            return;
+        }
+        throw std::runtime_error("backlight stopped raster");
+    };
+    auto stereo = [&](int expected) {
+        b.until((b.cycle/1024+1)*1024);
+        check(b.d.sample_valid && int16_t(b.d.left)==expected && int16_t(b.d.right)==expected,
+              "speaker level or sample cadence");
+    };
+
+    b.reset();
+    check(pm(0x80)==0x0d && b.access(arm7,power)==1,"PM and speaker defaults");
+    b.access(arm9,power,0x8203,3);
+    b.access(arm9,0x04000000,0x10000,15);
+    b.access(arm9,0x04001000,0x10000,15);
+    b.access(arm9,0x05000000,31,3);
+    b.access(arm9,0x05000400,992,3);
+    b.until(b.cycle+12); // allow both palette writes to reach the pixel pipeline
+    panel(31,992);
+    pm(0,5);
+    panel(0,992);
+    b.access(arm9,power,0x0203,3);
+    panel(0,31);
+    pm(0,9);
+    panel(992,0);
+    pm(0,1);
+    panel(0,0);
+    pm(4,0xbd); // mirrored PM0, LED bits, reserved bit 7
+    check(pm(0x80)==0x3d,"power mirror or reserved bit");
+    panel(992,31);
+
+    // Nonzero bias produces sound even with SOUNDCNT master disabled.
+    b.access(arm7,bias,0x220,3);
+    stereo(2048);
+    pm(0,0x0f);
+    check(!b.d.left && !b.d.right,"mute left stale sample");
+    stereo(0);
+    pm(0,0x0c);
+    stereo(32);
+    b.access(arm7,bias,0x1e0,3);
+    pm(0,0x0e);
+    stereo(-32); // muted bit only acts with the amplifier enabled
+    pm(0,0x0d);
+    stereo(-2048);
+    b.access(arm7,power,2,1);
+    stereo(0);
+    b.access(arm7,power,3,1);
+    stereo(-2048);
+
+    // A withdrawn shutdown byte must not latch. A complete one holds
+    // the machine even across an enabled lid-open interrupt.
+    b.d.lid_closed=1;
+    b.access(arm7,ie,1u<<22,4);
+    for (bool cancel : {true,false}) {
+        byte(0x8800,0);
+        b.access(arm7,spi,0x004d8000,7);
+        b.until(b.cycle+63);
+        check(!b.d.sleeping && b.d.left,"early shutdown");
+        if (cancel) {
+            b.access(arm7,spi,0,3);
+            check(pm(0x80)==0x0d,"cancelled shutdown");
+        } else b.step();
+    }
+    check(b.d.sleeping && !b.d.left && !b.d.right,"power off");
+    b.d.lid_closed=0;
+    for (int n=0;n<2200;++n)
+        check(!b.step({main_ram,1,15}) && b.d.sleeping && !b.d.sample_valid &&
+              !b.d.pixel_valid && !b.d.left && !b.d.right,"activity after shutdown");
+    check(b.writes.empty(),"store escaped shutdown");
+    b.reset(); // synchronous reset without ce
+    check(!b.d.sleeping && pm(0x80)==0x0d && b.access(arm7,power)==1,"power reset");
+    panel(0x7fff,0x7fff);
+    stereo(0);
+
+    // Mute the speakers while a looping PCM16 voice plays on the left.
+    // The internal capture tap still has to write both samples unaltered.
+    pm(0,0x0f);
+    for (unsigned i=0;i<16;i+=4) b.ram(i)=0x20002000;
+    b.access(arm7,0x04000500,0x807f,3);
+    b.access(arm7,0x04000404,main_ram,15);
+    b.access(arm7,0x04000408,0xfe00,15);
+    b.access(arm7,0x0400040c,4,15);
+    b.access(arm7,0x04000400,0xa800007f,15);
+    for (int i=0;i<5;++i) stereo(0);
+    b.access(arm7,0x04000510,main_ram+0x100,15);
+    b.access(arm7,0x04000514,1,3);
+    b.access(arm7,0x04000418,0xfe00,3);
+    b.access(arm7,0x04000508,0x84,1);
+    for (int i=0;i<3;++i) stereo(0);
+    check(b.writes.size()==1 && b.ram(0x100)==0x20002000,"speaker mute affected capture");
+    pm(0,0x0d);
+    check(b.d.left==0x2000 && !b.d.right,"muted voice lost on release");
+    std::puts("PASS PM lights after LCD swap, speaker mute and gain, capture, shutdown, lid and cold reset");
+}
+
 int main() {
     try {
         Bus b;
         maps(b);
         video_ports(b);
+        vram_bytes(b);
+        fetch_grants(b);
         contention(b);
         swaps(b);
         immediate(b);
         triggered(b);
+        geometry_dma(b);
         display(b);
         sound_reads(b);
         wireless(b);
         replies(b);
         halt(b);
-        std::puts("PASS: DS mappings, waits, TCM, BIOS, two DMA controllers, priority, repeat, display FIFO, Wi-Fi and HALT");
+        sleep_mode(b);
+        key_sleep(b);
+        rtc_poll(b);
+        rtc_sleep(b);
+        power_management(b);
+        std::puts("PASS: DS mappings, waits, TCM, BIOS, two DMA controllers, priority, repeat, display FIFO, Wi-Fi, HALT and system sleep");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "FAIL: %s\n", e.what());
         return 1;

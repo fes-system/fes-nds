@@ -60,6 +60,22 @@ def check_ports(stage):
     return selected
 
 
+def check_pcm(fes, stage):
+    name = "fes_de25_pcm_capture.v"
+    original = (fes / c.SHELL / "shared-rtl" / name).read_bytes()
+    staged = (stage / name).read_bytes()
+    hint = b'(* ramstyle = "MLAB, no_rw_check" *) reg [127:0] data [0:63];'
+    assert staged.count(hint) == 1
+    assert staged.replace(hint, hint.replace(b"MLAB", b"M20K")) == original
+    for changed in (original + original, original.replace(b"data [0:63]", b"data [0:31]")):
+        try:
+            c.pcm_storage(changed)
+        except ValueError:
+            continue
+        raise AssertionError("accepted changed PCM2 storage")
+    print("PASS DS-only PCM2 RAM hint and rejection of changed bank layouts")
+
+
 def check_graph(fes, stage):
     board = fes / c.SHELL
     spec = importlib.util.spec_from_file_location("machine", board / "machine/board.py")
@@ -115,6 +131,7 @@ if __name__ == "__main__":
         (stage / "OWNER").write_text("owner: fes-nds / component test\npurpose: staged RTL\nwhen: after test\n")
         c.stage_component(fes, core, stage)
         files = check_ports(stage)
+        check_pcm(fes, stage)
         check_graph(fes, stage)
         subprocess.run(["verilator", "--lint-only", "-DFES_HPS_DDR_GUARD_RESET=1",
                         "--top-module", c.COMPONENT, *sorted(n for n in files if not n.endswith(".vh"))],

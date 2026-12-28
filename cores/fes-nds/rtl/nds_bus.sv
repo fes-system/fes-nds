@@ -6,7 +6,8 @@ module nds_bus (
     output logic [31:0] rom_addr,
     input  logic rom_ready,
     input  logic [31:0] rom_rdata,
-    output logic save_valid, save_write, save_erasing,
+    input  logic [7:0] rom_size_code,
+    output logic save_valid, save_write, save_incomplete,
     input logic [2:0] save_kind,
     output logic [19:0] save_addr,
     output logic [7:0] save_wdata,
@@ -17,14 +18,14 @@ module nds_bus (
     input logic [7:0] firmware_data,
     output logic [17:0] firmware_addr,
     input logic clk, reset, ce, cpu_ce,
-    output logic local9, reply9,
+    output logic local9, reply9, bus_ce, sleeping,
     input logic [1:0] valid, lock_next,
     input logic [1:0][31:0] addr, wdata,
     input logic [1:0][3:0] wstrb,
     output logic [1:0] ready, irq, unmapped, hold_cpu,
     output logic [1:0][31:0] rdata, transaction_addr,
     output logic [1:0] transaction_valid, transaction_write,
-    input logic fetch9,
+    input logic fetch9, thumb_low9,
     input logic dtcm_enable, itcm_enable, dtcm_load, itcm_load,
     input logic [31:0] cp15_dtcm, cp15_itcm,
     output logic mem_valid,
@@ -47,13 +48,14 @@ module nds_bus (
     logic [1:0][31:0] a, d, events, dma_addr, dma_data, dma_read, io_data;
     logic [1:0][3:0] lanes, dma_lanes, dma_irq;
     logic display_req, display_first, line_start;
-    logic vblank, hblank, sleep7, gx_request;
-    logic [1:0] mem_req;
+    logic vblank, hblank, halt7, gx_request;
+    logic [1:0] mem_req, candidate;
     logic [1:0][22:0] offset;
     logic locked, turn;
     logic [1:0] owner, grant;
     logic [1:0] card_hit, card_dma;
     logic [1:0][31:0] card_data, card_events;
+    logic rtc_pin_low;
     logic audio_hit, audio_req, audio_mapped, audio_ro;
     logic [3:0] audio_strobe;
     logic [31:0] audio_payload;
@@ -65,37 +67,57 @@ module nds_bus (
     logic [1:0][31:0] response;
     logic local_ready;
     logic [31:0] local_data;
+    // ce keeps the RTC and lid detector running. A pending transfer may
+    // finish in the backing store while asleep. Only bus_ce can retire it.
+    // Shutdown also stops guest clocks, but PM bit 6 stays set while
+    // SPI is stopped. Only guest reset can release it. Leave ownership
+    // and draining of issued transfers with the backing port and loader.
+    logic lid_sleep, power_off;
+    assign sleeping = lid_sleep || power_off;
+    assign bus_ce = ce && !sleeping;
+    wire sleep_tick = ce && sleeping;
+    wire arm9_ce = cpu_ce && !sleeping;
+    logic resume_request;
     nds_tcm tcm (
-        .clk, .reset, .ce(cpu_ce), .valid(valid[0]), .fetch(fetch9),
+        .clk, .reset, .ce(arm9_ce), .valid(valid[0]), .fetch(fetch9), .thumb_low(thumb_low9),
         .addr(addr[0]), .wdata(wdata[0]), .wstrb(wstrb[0]),
         .dtcm_enable, .itcm_enable, .dtcm_load, .itcm_load, .cp15_dtcm, .cp15_itcm,
         .hit(local9), .ready(local_ready), .rdata(local_data)
     );
-    logic wifi_hit, wifi_irq, wifi_power;
+    logic wifi_hit, wifi_irq, wifi_power, speaker_power;
     logic [31:0] wifi_data;
     nds_wifi wifi (
-        .clk, .reset, .ce, .power(wifi_power), .valid(io_sel[1]), .addr(a[1]),
+        .clk, .reset, .ce(bus_ce), .power(wifi_power), .valid(io_sel[1]), .addr(a[1]),
         .wdata(d[1]), .wstrb(lanes[1]), .hit(wifi_hit), .irq(wifi_irq), .rdata(wifi_data)
     );
     nds_card card (
-        .wifi_power,
-        .rom_valid, .rom_addr, .rom_ready, .rom_rdata,
-        .save_kind, .save_valid, .save_write, .save_erasing, .save_addr, .save_wdata, .save_ready, .save_rdata, .rtc_bcd,
-        .clk, .reset, .ce, .valid(io_sel), .addr(a), .wdata(d), .wstrb(lanes),
-        .hit(card_hit), .dma_req(card_dma), .rdata(card_data), .events(card_events)
+        .wifi_power, .speaker_power,
+        .rom_valid, .rom_addr, .rom_ready, .rom_rdata, .rom_size_code,
+        .save_kind, .save_valid, .save_write, .save_incomplete, .save_addr, .save_wdata, .save_ready, .save_rdata, .rtc_bcd,
+        .clk, .reset, .ce(bus_ce), .sleep_tick, .valid(io_sel), .addr(a), .wdata(d), .wstrb(lanes),
+        .rtc_pin_low, .hit(card_hit), .dma_req(card_dma), .rdata(card_data), .events(card_events)
     );
 
+    // Physical speakers, downstream of the DAC and internal sound capture.
+    // On the original DS mute only works with the amplifier enabled.
+    // Approximate its faint disabled output at 1/64 level. Preserve a
+    // sample coincident with lid sleep, then silence the held DAC value.
+    logic signed [15:0] dac_left, dac_right;
+    logic [1:0] amplifier;
+    wire mute = !speaker_power || (&amplifier) || power_off || (lid_sleep && !sample_valid);
+    assign left = mute ? 16'sd0 : amplifier[0] ? dac_left : dac_left >>> 6;
+    assign right = mute ? 16'sd0 : amplifier[0] ? dac_right : dac_right >>> 6;
     // ARM7 and its DMA present the next address before the intervening
     // master edge. Sound registers change only on bus enables. Sample
     // the channel mux here, leaving RAM and live input reads untouched.
     always_ff @(posedge clk)
-        if (!ce) audio_data <= audio_read;
+        if (!bus_ce) audio_data <= audio_read;
     nds_audio sound (
-        .clk, .reset, .ce, .valid(io_sel[1]), .addr(a[1]), .wdata(d[1]), .wstrb(lanes[1]),
+        .clk, .reset, .ce(bus_ce), .valid(io_sel[1]), .addr(a[1]), .wdata(d[1]), .wstrb(lanes[1]),
         .hit(audio_hit), .rdata(audio_read), .mem_valid(audio_req), .mem_addr(audio_addr),
         .mem_wstrb(audio_strobe), .mem_wdata(audio_payload),
         .mem_ready(!audio_ram || (grant == 2 && mem_ready)),
-        .mem_rdata(audio_mapped ? mem_rdata : 0), .sample_valid, .left, .right
+        .mem_rdata(audio_mapped ? mem_rdata : 0), .sample_valid, .left(dac_left), .right(dac_right)
     );
     nds_memory #(.ARM7(1)) audio_memory (
         .addr(audio_addr), .wramcnt,
@@ -107,24 +129,33 @@ module nds_bus (
     wire [1:0] swap_ram;
     wire [1:0] swap_read = lock_next & ~use_dma;
     nds_io peripherals (
-        .swap_read, .display_req, .display_first, .line_start, .vram9_data, .vram9_reply,
+        .rtc_pin_low, .swap_read, .display_req, .display_first, .line_start, .vram9_data, .vram9_reply,
         .firmware_present, .firmware_data, .firmware_addr,
-        .clk, .reset, .ce, .valid(io_sel), .addr(a), .wdata(d), .wstrb(lanes),
-        .rdata(io_data), .hit(io_hit), .stall(io_stall), .irq, .wake(unused_wake),
+        .clk, .reset, .ce(bus_ce), .sleep_tick, .valid(io_sel), .addr(a), .wdata(d), .wstrb(lanes),
+        .rdata(io_data), .hit(io_hit), .stall(io_stall), .irq, .wake(unused_wake), .resume_request, .amplifier, .power_off,
         .external_events(events), .wramcnt, .gx_request, .vblank_start(vblank), .hblank_start(hblank),
         .mic_sample, .keys, .pen_down, .lid_closed, .touch_x, .touch_y,
         .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb
     );
 
+    // ARM7 HALTCNT. Halt waits for any enabled interrupt. In system
+    // sleep, only enabled hinge, keypad and RTC events can wake ARM7.
+    wire haltcnt = io_sel[1] && a[1] == 32'h04000300 && lanes[1][1];
     always_ff @(posedge clk) begin
-        if (reset) sleep7 <= 0;
-        else if (ce) begin
-            if (unused_wake[1]) sleep7 <= 0;
-            else if (io_sel[1] && a[1] == 32'h04000300 && lanes[1][1] && d[1][15:14] == 2)
-                sleep7 <= 1;
+        if (reset) begin
+            halt7 <= 0;
+            lid_sleep <= 0;
+        end else if (ce) begin
+            if (resume_request) lid_sleep <= 0;
+            else if (haltcnt && d[1][15:14] == 3) lid_sleep <= 1;
+            if (unused_wake[1]) halt7 <= 0;
+            else if (bus_ce && haltcnt && d[1][15:14] == 2) halt7 <= 1;
         end
     end
 
+    // A private ARM9 cycle takes only the CPU off the shared bus.
+    // Its DMA controller can still contend for the external port.
+    wire private9 = !use_dma[0] && (local9 || reply9);
     for (genvar i = 0; i < 2; i++) begin : port
         logic mapped, readonly;
         // A pending ARM9 reply retires between bus ticks. Like TCM it
@@ -132,8 +163,12 @@ module nds_bus (
         wire off_bus = i == 0 && (local9 || reply9);
         wire boot_flag = a[i] == 32'h04000300;
         assign use_dma[i] = dma_active[i] && !cpu_wait[i];
-        assign hold_cpu[i] = (!off_bus && !cpu_wait[i] && (dma_active[i] || queued[i])) || (i == 1 && sleep7);
-        assign req[i] = !reset && (use_dma[i] || (valid[i] && !off_bus && !hold_cpu[i]));
+        wire dma_hold = !cpu_wait[i] && (dma_active[i] || queued[i]);
+        wire halted = i == 1 && halt7;
+        wire presented = !reset && (use_dma[i] || (valid[i] && !dma_hold && !halted));
+        wire external_access = i != 0 || !private9;
+        assign hold_cpu[i] = (!off_bus && dma_hold) || halted;
+        assign req[i] = presented && external_access;
         assign a[i] = use_dma[i] ? dma_addr[i] : addr[i];
         assign d[i] = use_dma[i] ? dma_data[i] : wdata[i];
         assign lanes[i] = use_dma[i] ? dma_lanes[i] : wstrb[i];
@@ -142,14 +177,14 @@ module nds_bus (
             if (reset) begin
                 cpu_wait[i] <= 0;
                 post[i] <= 1;
-            end else if (ce) begin
+            end else if (bus_ce) begin
                 cpu_wait[i] <= !use_dma[i] && req[i] && (!done[i] || lock_next[i]);
                 if (io_sel[i] && boot_flag && lanes[i][0]) post[i] <= d[i][0];
             end
         end
         nds_dma #(.ARM7(i==1)) dma (
             .display_req, .display_first, .line_start, .wifi_irq,
-            .clk, .reset, .ce, .vblank, .hblank, .gx_request, .card(card_dma[i]),
+            .clk, .reset, .ce(bus_ce), .vblank, .hblank, .gx_request, .card(card_dma[i]),
             .sel(io_sel[i]), .addr(a[i]), .wdata(d[i]), .wstrb(lanes[i]),
             .hit(dma_hit[i]), .rdata(dma_read[i]), .events(dma_irq[i]),
             .busy(dma_active[i]), .queued(queued[i]), .bus_addr(dma_addr[i]),
@@ -164,7 +199,8 @@ module nds_bus (
         // WRAMCNT may change on the other port during a memory wait.
         wire ram = mapped || (locked && owner == i);
         assign swap_ram[i] = swap_read[i] && !readonly;
-        assign mem_req[i] = req[i] && ram && !(readonly && |lanes[i]);
+        assign candidate[i] = presented && ram && !(readonly && |lanes[i]);
+        assign mem_req[i] = candidate[i] && external_access;
         assign io_sel[i] = req[i] && !ram;
         assign done[i] = req[i] && (mem_req[i] ? (grant == i && mem_ready) : !io_stall[i]);
         wire [31:0] peripheral = io_hit[i] ? io_data[i] : dma_hit[i] ?
@@ -181,8 +217,8 @@ module nds_bus (
             wire read_io = !ram && !vram9_reply && !(|lanes[i]);
             always_ff @(posedge clk) begin
                 if (reset) reply9 <= 0;
-                else if (cpu_ce) reply9 <= ce && done[i] && !use_dma[i] && read_io;
-                if (ce) payload <= peripheral;
+                else if (arm9_ce) reply9 <= bus_ce && done[i] && !use_dma[i] && read_io;
+                if (bus_ce) payload <= peripheral;
             end
             assign ready[i] = reply9 || (local9 ? local_ready : done[i] && !use_dma[i] && !read_io);
             assign rdata[i] = reply9 ? payload : local9 ? local_data :
@@ -201,11 +237,17 @@ module nds_bus (
     // Audio has priority. Use the other slots round-robin for CPU/DMA
     // traffic and lock the grant through waits.
     wire sound_access = audio_req && audio_ram;
-    assign grant = locked ? owner : sound_access ? 2 : mem_req[1] && (!mem_req[0] || turn) ? 1 : 0;
+    // Consider both candidates in parallel with ARM9 TCM decode.
+    // Select ARM7 last so a late private hit need not pass through
+    // the audio and held-address muxes on the way to the cache.
+    wire slot7 = !locked && !sound_access && candidate[1];
+    wire take7 = slot7 && (turn || !candidate[0] || private9);
+    assign grant = locked ? owner : {sound_access,take7};
     assign mem_valid = !reset && (locked || sound_access || |mem_req);
-    assign mem_addr = locked ? saved_addr : grant == 2 ? audio_offset : offset[grant[0]];
-    assign mem_wstrb = grant == 2 ? audio_strobe : lanes[grant[0]];
-    assign mem_wdata = grant == 2 ? audio_payload : d[grant[0]];
+    assign mem_addr = take7 ? offset[1] : locked ? saved_addr :
+                      sound_access ? audio_offset : offset[0];
+    assign mem_wstrb = grant[0] ? lanes[1] : grant[1] ? audio_strobe : lanes[0];
+    assign mem_wdata = grant[0] ? d[1] : grant[1] ? audio_payload : d[0];
 
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -213,7 +255,7 @@ module nds_bus (
             owner <= 0;
             locked <= 0;
             saved_addr <= 0;
-        end else if (ce && mem_valid) begin
+        end else if (bus_ce && mem_valid) begin
             owner <= grant;
             // A successful SWP read reserves its physical word for the
             // write beat, even if a DMA or audio request arrives meanwhile.

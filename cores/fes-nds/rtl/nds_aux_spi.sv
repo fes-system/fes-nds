@@ -11,20 +11,34 @@ module nds_aux_spi (
     input  logic pen_down,
     input  logic [11:0] touch_x, touch_y,
     input  logic signed [11:0] mic_sample,
+    output logic [1:0] backlight, amplifier,
+    output logic power_off,
     output logic hit,
     output logic [31:0] rdata,
-    output logic irq
+    output logic irq, pen_irq_n
 );
     logic [15:0] control;
     logic [9:0] cycles;
     logic [7:0] response, tx, command;
     logic [2:0] phase;
     logic [15:0] adc_reply;
+    // Original DS TSC2046, Table 5 and PENIRQ Output. During conversion
+    // X/Y/Z drive the pin low and other channels high. Between conversions
+    // PD0 masks the active-low pen sense, even across chip deselect.
+    logic pen_disabled, measuring_touch;
+    wire converting = control[9:8] == 2 && phase != 0;
+    assign pen_irq_n = converting ? !measuring_touch : pen_disabled || !pen_down;
     logic [17:0] flash_addr;
     assign firmware_addr = flash_addr;
     logic [6:0] power;
     logic mic;
     logic [1:0] gain;
+
+    // Original DS PM register 0. A write takes effect at the end of
+    // the data byte, never on a cancelled transfer or an index byte.
+    assign power_off = power[6];
+    assign backlight = power[3:2];
+    assign amplifier = power[1:0];
 
     assign hit = valid && addr == 32'h0400_01c0;
     wire [15:0] config_next = {
@@ -59,26 +73,27 @@ module nds_aux_spi (
     end
 
     // Synthetic, read-only user profile. No boot code. Both copies contain
-    // "FES", English, and calibration xADC=256+14*x, yADC=256+18*y.
+    // "FES", English. Screen points are one-based. The stored second
+    // point (255,191) represents LCD (254,190) at 256+14*x, 256+18*y.
     function automatic [7:0] flash_byte(input logic [17:0] offset);
         if (offset == 18'h20) flash_byte = 8'hc0;  // 0x3fe00 / 8
         else if (offset == 18'h21) flash_byte = 8'h7f;
         else if (offset < 18'h3fe00 || offset[7:0] > 8'h73) flash_byte = 8'hff;
         else case (offset[7:0])
             8'h00: flash_byte = 5;
-            8'h03, 8'h04, 8'h59, 8'h5b, 8'h64: flash_byte = 1;
+            8'h03, 8'h04, 8'h59, 8'h5b, 8'h5c, 8'h5d, 8'h64: flash_byte = 1;
             8'h06: flash_byte = "F";
             8'h08: flash_byte = "E";
             8'h0a: flash_byte = "S";
             8'h1a: flash_byte = 3;
-            8'h5e: flash_byte = 8'hf2;
+            8'h5e: flash_byte = 8'he4;
             8'h5f, 8'h61: flash_byte = 8'h0e;
-            8'h60: flash_byte = 8'h6e;
+            8'h60: flash_byte = 8'h5c;
             8'h62: flash_byte = 255;
             8'h63: flash_byte = 191;
             8'h70: flash_byte = {7'd0, offset[8]};
-            8'h72: flash_byte = 8'ha1; // CRC16 of bytes 00..6f
-            8'h73: flash_byte = 8'h3e;
+            8'h72: flash_byte = 8'hd0; // CRC16 of bytes 00..6f
+            8'h73: flash_byte = 8'h2a;
             default: flash_byte = 0;
         endcase
     endfunction
@@ -94,6 +109,8 @@ module nds_aux_spi (
             gain <= 0;
             command <= 0;
             adc_reply <= 0;
+            pen_disabled <= 0;
+            measuring_touch <= 0;
             flash_addr <= 0;
             tx <= 0;
         end else if (ce) begin
@@ -141,7 +158,15 @@ module nds_aux_spi (
                             endcase
                         end
                         2: begin
+                            // At byte boundaries, conversion finishes after
+                            // the high reply byte (8 bits) or low byte (12).
                             // A new command may overlap the previous low byte.
+                            if (tx[7]) begin
+                                phase <= tx[3] ? 1 : 2;
+                                pen_disabled <= tx[0];
+                                measuring_touch <= tx[6:4] == 1 || tx[6:4] == 3 ||
+                                                   tx[6:4] == 4 || tx[6:4] == 5;
+                            end else phase <= phase == 2 ? 1 : 0;
                             response <= adc_reply[15:8];
                             adc_reply <= tx[7] ? {1'b0, sample, 3'd0} :
                                                  {adc_reply[7:0], 8'd0};

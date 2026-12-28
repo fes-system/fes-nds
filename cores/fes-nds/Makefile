@@ -30,7 +30,7 @@ SESSION := $(RTL) $(ARM) $(DISPLAY) $(HOST_PORT) ../../boards/de25nano/nds/nds_s
 LINT_CONFIG := $(shell $(VERILATOR) -Wno-PROCASSINIT --version >/dev/null 2>&1 && echo sim/verilator-5054.vlt)
 VFLAGS := -Wall $(LINT_CONFIG)
 COMMON := --cc --exe --build -j $(JOBS)
-BLOCKS := aux audio video video_matrix video_palette card wifi bus backing tcm
+BLOCKS := aux audio video video_matrix video_palette video_fx_order card wifi bus backing tcm
 IO := rtl/nds_io.sv rtl/nds_ipc.sv rtl/nds_lcd.sv $(wildcard rtl/nds_aux*.sv rtl/nds_video*.sv)
 SIM := build/machine/Vnds_machine
 SDL_FLAGS := $(shell sdl2-config --cflags 2>/dev/null)
@@ -122,6 +122,7 @@ $(eval $(call block,tcm))
 $(eval $(call block,video))
 $(eval $(call block,video_matrix))
 $(eval $(call block,video_palette))
+$(eval $(call block,video_fx_order))
 build/bus/Vnds_bus: $(filter-out rtl/nds_machine.sv rtl/nds_loader.sv rtl/nds_system.sv rtl/nds_backing.sv,$(RTL))
 $(eval $(call block,bus))
 $(eval $(call block,card,-GRTC_HZ=65536 -CFLAGS -DTEST_RTC_HZ=65536))
@@ -131,9 +132,20 @@ build/%.bin: diagnostic/%.S Makefile | build/OWNER
 	$(CROSS)ld -Ttext=$(if $(filter %9,$*),0x02000000,0x03800000) -o build/$*.elf build/$*.o
 	$(CROSS)objcopy -O binary -j .text build/$*.elf $@
 
+build/probe9.bin build/probe7.bin: diagnostic/probe_shift.inc
+
 build/clock7.bin: diagnostic/clock9.S Makefile | build/OWNER
 	$(CROSS)as --defsym ARM7=1 -o build/clock7.o $<
 	$(CROSS)objcopy -O binary -j .text build/clock7.o $@
+
+build/services7.bin build/sync7.bin: build/%7.bin: diagnostic/%9.S Makefile | build/OWNER
+	$(CROSS)as --defsym ARM7=1 -o build/$*7.o $<
+	$(CROSS)ld -Ttext=0x03800000 -o build/$*7.elf build/$*7.o
+	$(CROSS)objcopy -O binary -j .text build/$*7.elf $@
+
+.PHONY: check-system
+check-system: $(SIM) build/services.nds
+	python3 -B sim/services.py $(SIM) build/services.nds
 
 .PHONY: check-bootstrap
 check-bootstrap:
@@ -142,8 +154,20 @@ check-bootstrap:
 build/panels.nds: build/arm9.bin build/arm7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/arm7.bin $@
 
-build/cube.nds build/overload.nds: build/%.nds: build/%9.bin build/arm7.bin diagnostic/image.py
+build/cube.nds build/overload.nds build/gxdma.nds build/wdepth.nds build/kites.nds build/ribbons.nds build/regatta.nds: build/%.nds: build/%9.bin build/arm7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/arm7.bin $@
+
+# A trimmed 32 MiB card. The seven-byte marker starts at 0x004001f8.
+build/capacity.nds: build/capacity9.bin build/arm7.bin diagnostic/image.py
+	python3 diagnostic/image.py $< build/arm7.bin $@
+	printf '\010' | dd of=$@ bs=1 seek=20 conv=notrunc status=none
+	printf 'NDS-FES' | dd of=$@ bs=1 seek=4194808 conv=notrunc status=none
+
+build/flash.nds: build/save9.bin build/flash7.bin diagnostic/image.py
+	python3 diagnostic/image.py $< build/flash7.bin $@
+
+build/mic.nds: build/lid9.bin build/mic7.bin diagnostic/image.py
+	python3 diagnostic/image.py $< build/mic7.bin $@
 
 build/%.nds: build/%9.bin build/%7.bin diagnostic/image.py
 	python3 diagnostic/image.py $(filter %.bin,$^) $@
@@ -153,32 +177,29 @@ $(SIM): $(RTL) $(ARM) $(LOADER_HEADER) sim/machine.cpp sim/panels.h sim/beacon.h
 		-CFLAGS "-std=c++17 -I$(RUNTIME)/src $(SDL_FLAGS)" -LDFLAGS "$(SDL_LIBS)" \
 		$(RTL) $(ARM) $(abspath sim/machine.cpp)
 
-machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/clock.nds build/overload.nds
+machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/flash.nds build/clock.nds build/overload.nds build/gxdma.nds build/wdepth.nds build/kites.nds build/ribbons.nds build/regatta.nds build/capacity.nds build/lid.nds build/mic.nds build/loopback.nds build/services.nds build/sync.nds
 
 # Boot through the actual computer transport and loader, with simulated
 # Bank B, HPS capture and scanout memories. The emif target models calibration.
 BOARD_COMMON := $(FES_ROOT)/sources/misteross/cores/fes-common
 BOARD_GUEST := $(BOARD)/sim/nds_board_guest.sv $(BOARD)/fes_de25_nds.sv \
-	build/fes_de25_computer_transport.v $(DE25)/shared-rtl/fes_computer_mailbox.v \
+	$(DE25)/shared-rtl/fes_de25_computer_transport.v $(DE25)/shared-rtl/fes_computer_mailbox.v \
 	$(DE25)/shared-rtl/fes_menu_control.v $(DE25)/scanout/fes_de25_min_session_display.v \
 	$(DE25)/scanout/fes_de25_min_scanout.v $(DE25)/shared-rtl/fes_de25_machine_audio.v \
 	$(BOARD_COMMON)/rtl/fes_display_cdc.v $(BOARD_COMMON)/rtl/fes_audio_output.v \
 	$(BOARD_COMMON)/rtl/fes_audio_i2s.v
 BOARD_HEADERS := $(DE25)/scanout/generated/fes_de25_scanout.vh \
-	$(DE25)/zx81-hps/generated/fes_de25_computer.vh $(BOARD_COMMON)/generated/fes_computer.vh \
+	$(DE25)/shared-rtl/generated/fes_de25_computer.vh $(BOARD_COMMON)/generated/fes_computer.vh \
 	$(BOARD_COMMON)/generated/fes_application.vh $(BOARD_COMMON)/generated/fes_display_plane.vh
 
 .PHONY: board-guest
 board-guest: build/board_guest/Vnds_board_guest build/touch.nds
 	$< build/touch.nds
 
-build/fes_de25_computer_transport.v: $(DE25)/zx81-hps/fes_de25_computer.v $(DE25)/machine/transport.py Makefile | build/OWNER
-	python3 -B -c 'from pathlib import Path; import runpy,sys; Path(sys.argv[3]).write_bytes(runpy.run_path(sys.argv[1])["transport"](Path(sys.argv[2]).read_bytes())[0])' "$(DE25)/machine/transport.py" "$<" "$@"
-
 build/board_guest/Vnds_board_guest: $(SESSION) $(SESSION_HEADERS) $(BOARD_GUEST) $(BOARD_HEADERS) \
 	sim/session.vlt sim/session.cpp sim/board_guest.h sim/image.h $(IMAGE_HEADERS) sim/panels.h Makefile $(LINT_CONFIG) | build/OWNER
 	$(VERILATOR) $(VFLAGS) -Wno-PINCONNECTEMPTY --assert $(SHARED_INCLUDE) -I$(DE25)/scanout \
-		-I$(DE25)/zx81-hps -I$(BOARD_COMMON)/generated $(GUARD_RESET) \
+		-I$(BOARD_COMMON)/generated $(GUARD_RESET) \
 		--top-module nds_board_guest $(COMMON) --Mdir $(@D) \
 		-CFLAGS "-std=c++17 -I$(RUNTIME)/src -DNDS_BOARD_GUEST" \
 		sim/session.vlt $(SESSION) $(BOARD_GUEST) $(abspath sim/session.cpp)
@@ -197,9 +218,18 @@ diagnostic: check-bootstrap machine build/session/Vnds_session build/loader/Vnds
 	build/session/Vnds_session build/probe.nds build/save.nds build/cube.nds build/cube.ppm build/panels.nds build/touch.nds
 	build/inspect build
 	python3 sim/save.py $(SIM) build/save.nds
+	python3 -B sim/flash.py $(SIM) build/flash.nds
 	$(SIM) build/probe.nds --probe --stalls --trace
 	$(SIM) build/clock.nds --clock --stalls
 	python3 sim/overload.py $(SIM) build/overload.nds
+	python3 sim/green.py $(SIM) build/gxdma.nds build/loopback.nds build/sync.nds
+	python3 sim/wdepth.py $(SIM) build/wdepth.nds
+	python3 sim/kites.py $(SIM) build/kites.nds
+	python3 sim/ribbons.py $(SIM) build/ribbons.nds
+	python3 sim/regatta.py $(SIM) build/regatta.nds
+	python3 sim/capacity.py $(SIM) build/capacity.nds 0x1f
+	python3 sim/lid.py $(SIM) build/lid.nds
+	python3 sim/mic.py $(SIM) build/mic.nds
 	$(SIM) build/panels.nds --panels --capture build/panels.ppm
 	$(SIM) build/touch.nds --beacon --capture build/beacon.ppm
 	python3 sim/replay.py $(SIM) build/touch.nds
@@ -214,14 +244,20 @@ RAM_CHECK = select -assert-count $(2) $(1)/t:$$mem_v2 $(1)/a:ramstyle=$(3)*no_rw
 # rows share one module and the 36 VRAM lanes share eight parameter sets.
 MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
 	$(call RAM_CHECK,nds_backing,1,M20K,145,512) \
-	$(call RAM_CHECK,nds_video_gx,1,M20K,390,512) \
+	$(call RAM_CHECK,nds_card_backup,1,MLAB,8,256) \
+	$(call RAM_CHECK,nds_video_gx,1,M20K,380,1024) \
 	$(call RAM_CHECK,nds_video_matrix,1,MLAB,64,512) \
-	$(call RAM_CHECK,nds_video_fx_order,1,MLAB,35,512) \
+	select -assert-count 5 nds_video_fx_order/t:$$mem_v2; \
+	$(call RAM_CHECK,nds_video_fx_order,4,MLAB,38,256) \
+	$(call RAM_CHECK,nds_video_fx_order,1,MLAB,10,512) \
 	$(call RAM_CHECK,nds_video_palette,1,MLAB,32,256) \
 	select -assert-count 36 *nds_video_bank*/t:*nds_video_bank_ram*; \
 	select -assert-count 8 *nds_video_bank_ram*/t:$$mem_v2; \
+	$(call RAM_CHECK,nds_video_raster,1,M20K,20,1024) \
 	select -assert-count 4 nds_video_raster/t:nds_video_raster_row; \
-	select -assert-count 2 nds_video_raster_row/t:$$mem_v2; \
+	select -assert-count 1 nds_video_raster_row/t:$$mem_v2; \
+	$(call RAM_CHECK,nds_video_raster_row,1,MLAB,50,256) \
+	select -assert-none nds_video_texture/t:$$div nds_video_texture/t:$$mod nds_video_texture/t:$$mem_v2; \
 	select -assert-count 1 nds_video_palette/t:$$mem_v2; \
 	select -assert-count 2 *nds_video_engine*/t:nds_video_palette; \
 	select -assert-count 6 *nds_video_obj*/t:$$mem_v2; \

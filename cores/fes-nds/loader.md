@@ -1,6 +1,6 @@
 # Stopped-machine loader
 
-[LaunchImage](https://github.com/fes-system/fes/blob/62731327b6f8ec1aed089cee2ba40c68c15af276/sources/libmister-runtime/src/native/de25_nds_stream.hpp) shares the [boot layout](https://github.com/fes-system/fes/blob/62731327b6f8ec1aed089cee2ba40c68c15af276/sources/libmister-runtime/src/native/de25_nds_image.hpp) with
+[LaunchImage](https://github.com/fes-system/fes/blob/7808a5eaaa390a84a0fa2b84ccb3dcf6d18dbc6f/sources/libmister-runtime/src/native/de25_nds_stream.hpp) shares the [boot layout](https://github.com/fes-system/fes/blob/7808a5eaaa390a84a0fa2b84ccb3dcf6d18dbc6f/sources/libmister-runtime/src/native/de25_nds_image.hpp) with
 the simulator. The caller supplies an immutable card file, save capacity
 and optional system files. It reads the card in blocks up to 16 KiB and
 writes every mapped range, including unused RAM and erased backup bytes.
@@ -17,7 +17,7 @@ Stop the machine to read back RAM or save data. Stopping resets both CPUs,
 so a later launch starts a new session.
 
 The host follows the single-word Avalon convention of the
-[FES DE25 Dreamcast loader](https://github.com/fes-system/fes/blob/62731327b6f8ec1aed089cee2ba40c68c15af276/sources/misteross/boards/de25nano/dreamcast/fes_dreamcast_loader.sv).
+[FES DE25 Dreamcast loader](https://github.com/fes-system/fes/blob/7808a5eaaa390a84a0fa2b84ccb3dcf6d18dbc6f/sources/misteross/boards/de25nano/dreamcast/fes_dreamcast_loader.sv).
 The DS host port uses the generated FES fabric contract
 `fes.fabric.de25-nds-loader` 1.0 at peripheral offset `0x10800`. Confirm
 both the ID and version before any writes. Reading the version has no
@@ -69,9 +69,13 @@ These are the only host windows. Unmapped and unaligned accesses fail.
    media, then write LOAD. Each configuration write cancels prior staging.
 2. Validate the file as in [Image](sim/image.h). The host supplies the
    initialized RAM image including both executable ranges, the header,
-   startup records and the original [bootstrap](https://github.com/fes-system/fes/blob/62731327b6f8ec1aed089cee2ba40c68c15af276/sources/libmister-runtime/src/native/de25_nds_bootstrap.S)
+   startup records and the original [bootstrap](https://github.com/fes-system/fes/blob/7808a5eaaa390a84a0fa2b84ccb3dcf6d18dbc6f/sources/libmister-runtime/src/native/de25_nds_bootstrap.S)
    at RAM offsets `3ff900` and `3ffa00`. Initialize unused RAM, BIOS,
    firmware and save bytes as required. LOAD does not erase memory.
+   A successful write of lane 1 at host address `403ff800` sets the
+   card ID size byte from the first boot record. A new LOAD clears
+   the selection to the 8 MiB code. The byte count at `0c` continues
+   to bound the actual upload and guest reads.
 3. Upload the card in ascending aligned word order starting at `60000000`.
    Multiple byte masks may complete one word. The cursor advances only
    after every required lane has succeeded. For a partial final word,
@@ -116,11 +120,15 @@ response requires a new LOAD. Memory faults remain visible until LOAD
 or reset. If a malformed read lacks its final beat, the controller must
 supply that beat or both endpoints must reset.
 
-A failed response during STOP, an unfinished flash erase or loss of
-calibration during execution or outstanding traffic sets the sticky memory
-fault. STOP returns a host error if the fault is set or memory is unavailable.
+STOP discards any page still held under chip select. After deselection,
+a page write or erase is incomplete until the last byte is acknowledged.
+STOP during that interval sets the sticky memory fault. A remaining write
+timer alone is safe. A failed response during STOP or loss of calibration
+during execution or outstanding traffic also sets the fault.
+
+STOP returns a host error if the fault is set or memory is unavailable.
 Restoring calibration leaves the fault set. Discard that session's save
-export. A prefix of the erase may have reached RAM. Retain the last
+export. A prefix of the operation may have reached RAM. Retain the last
 successful host save and stage it again with the next LOAD.
 
 ## Standalone check
@@ -132,8 +140,9 @@ and AXI strobes for each final word length, early launch rejection,
 canceled reads, split writes, response errors and
 reset during the first guest instruction fetch. It interrupts later
 instruction reads with calibration loss, a joint AXI reset and a response
-error, checking both CPU addresses through reset. It exercises completed and
-interrupted flash erases, calibration loss during a split erase write and
+error, checking both CPU addresses through reset. An ARM9 guest tests STOP
+with a held, completed or interrupted page on EEPROM and flash. The bench
+also checks flash erases, calibration loss during a split erase write and
 failed writes during STOP. It stops during a guest
 store, relaunches the [Probe](diagnostic/probe.md) after upload and
 reads both success words through the host port. Its sparse AXI model

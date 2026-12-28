@@ -18,7 +18,7 @@ module nds_dma #(parameter bit ARM7 = 0) (
 );
     logic [3:0][31:0] source, dest, control, fill, src, dst;
     logic [3:0][21:0] remaining;
-    logic [3:0] pending;
+    logic [3:0] pending, eligible;
     logic [1:0] channel;
     logic writing;
     logic [31:0] data;
@@ -64,8 +64,8 @@ module nds_dma #(parameter bit ARM7 = 0) (
             data <= 0;
         end else if (ce) begin
             if (!busy) begin
-                busy <= |pending;
-                channel <= pending[0] ? 0 : pending[1] ? 1 : pending[2] ? 2 : 3;
+                busy <= |eligible;
+                channel <= eligible[0] ? 0 : eligible[1] ? 1 : eligible[2] ? 2 : 3;
             end else if (ack) begin
                 if (!writing) begin
                     data <= word_size ? bus_rdata : current[1] ?
@@ -90,10 +90,15 @@ module nds_dma #(parameter bit ARM7 = 0) (
         wire [21:0] length = next_ctrl[21:0] & (LIMIT-1);
         wire [2:0] timing = ARM7 ? {1'b0,control[i][29:28]} : control[i][29:27];
         wire geometry = !ARM7 && timing == 7;
+        logic [6:0] gx_words;
         // The display FIFO takes one programmed burst (normally four
         // words, fixed destination and repeat) per group of eight pixels.
         // A newly enabled channel must wait until the following frame.
         logic displaying;
+        // VBlank retires the queue on this edge. Exclude its old value
+        // from arbitration while keeping any granted unit intact.
+        wire end_display = displaying && vblank;
+        assign eligible[i] = pending[i] && !end_display;
         always_ff @(posedge clk) begin
             if (reset) displaying <= 0;
             else if (ce) begin
@@ -120,7 +125,10 @@ module nds_dma #(parameter bit ARM7 = 0) (
                 src[i] <= 0;
                 dst[i] <= 0;
                 remaining[i] <= 0;
+                gx_words <= 0;
             end else if (ce) begin
+                if (!pending[i]) gx_words <= 0;
+                else if (complete) gx_words <= gx_words + 1'b1;
                 if (hit && addr == BASE) source[i] <= ((source[i] & ~mask) | regbits) & SRC_MASK;
                 if (hit && addr == BASE + 4) dest[i] <= ((dest[i] & ~mask) | regbits) & DST_MASK;
                 if (!ARM7 && hit && addr == 32'h040000e0 + i*4)
@@ -135,7 +143,7 @@ module nds_dma #(parameter bit ARM7 = 0) (
                         remaining[i] <= length == 0 ? LIMIT : length;
                         pending[i] <= next_ctrl[29:27] == 0;
                     end
-                end else if (displaying && vblank) begin
+                end else if (end_display) begin
                     // Repeat spans the groups of one framebuffer. Only
                     // disarm a channel that actually started this frame.
                     control[i][31] <= 0;
@@ -144,9 +152,9 @@ module nds_dma #(parameter bit ARM7 = 0) (
                     src[i] <= advance(src[i], control[i][24:23], word_size) & SRC_MASK;
                     dst[i] <= advance(dst[i], control[i][22:21], word_size) & DST_MASK;
                     remaining[i] <= remaining[i] - 1'b1;
-                    // Recheck the geometry FIFO request between words. Do
-                    // not hold the CPU while waiting for the FIFO to drain.
-                    if (geometry) pending[i] <= 0;
+                    // A geometry request admits up to 112 words. Count
+                    // accepted writes, even across stalls and preemption.
+                    if (geometry && gx_words == 7'd111) pending[i] <= 0;
                     if (remaining[i] == 1) begin
                         pending[i] <= 0;
                         if (control[i][25] && timing != 0) begin

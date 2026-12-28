@@ -226,6 +226,59 @@ static void compressed(Bench& b) {
     b.sample(8128); // index clamped after the first nibble
 }
 
+static void fast_pcm16(Bench& b) {
+    // At TMR=fffc, two samples consume a word every 16 bus clocks.
+    // BUSY drops at the start of the final sample, even with HOLD.
+    constexpr unsigned count = 32;
+    auto start_fast = [&](unsigned id) {
+        const auto a = channel(id);
+        b.step(a + 4, ram, 15);
+        b.step(a + 8, 0xfffc, 3);
+        b.step(a + 12, count, 15);
+        b.step(a, start | pcm16 | oneshot | hold | 127, 15);
+        return b.cycle + (2 + 2 * count) * 8;
+    };
+    for (unsigned id = 0; id < 16; ++id) {
+        b.reset();
+        b.immediate = true;
+        b.words.fill(0);
+        b.words[count - 1] = 0x30000000;
+        const auto a = channel(id);
+        const unsigned deadline = start_fast(id);
+        while (b.cycle + 1 < deadline) {
+            if (b.cycle % 11 == 0) b.step(0, 0, 0, false);
+            b.step();
+        }
+        check(b.step(a) & start, "fast PCM16 finished early");
+        check(!(b.step(a) & start), "fast PCM16 missed sample deadline");
+        b.sample(12288);
+        check(b.reads.size() == count, "fast PCM16 word count");
+        for (unsigned i = 0; i < count; ++i)
+            check(b.reads[i] == ram + 4 * i, "fast PCM16 read order");
+    }
+    // Same bandwidth on four even or four odd channels. An idle even
+    // slot before every odd request makes a 17-clock round instead of 13.
+    // Repeat with the last voice at the mixer snapshot on tick 991.
+    // A one-sample slip then affects the DAC output at tick 1024.
+    for (unsigned lead : {0u, 445u}) for (unsigned first : {0u, 1u}) {
+        b.reset();
+        b.immediate = true;
+        b.words.fill(0);
+        b.words[count - 1] = 0x10000000;
+        b.idle(lead);
+        unsigned deadline[4]{};
+        for (unsigned i = 0; i < 4; ++i) deadline[i] = start_fast(first + 2 * i);
+        for (unsigned i = 0; i < 4; ++i) {
+            const auto a = channel(first + 2 * i);
+            while (b.cycle + 1 < deadline[i]) b.step();
+            check(b.step(a) & start, "four PCM16 voices finished early");
+            check(!(b.step(a) & start), "four PCM16 voices missed sample deadline");
+        }
+        b.sample(4 * 4096);
+        check(b.reads.size() == 4 * count, "four PCM16 voice word count");
+    }
+}
+
 static void fast_adpcm(Bench& b) {
     // At TMR=fffc a nibble expires every eight bus clocks. Align four
     // voices to the same timer phase to exercise competing decoder requests.
@@ -309,6 +362,148 @@ static void mixing(Bench& b) {
     b.step(bias, 0x1ff, 3);
     b.sample(-64, -64);
     check(b.reads.size() >= 16, "channel starvation");
+}
+
+static void atomic_mix(Bench& b) {
+    // Change SOUNDCNT in the middle of the final 32-clock mixer sweep.
+    // The two constant voices have identical levels on either route.
+    b.reset();
+    b.words.fill(0x10001000);
+    b.voice(1, pcm16 | loop | 127);
+    b.voice(3, pcm16 | loop | pan_right | 127);
+    b.silent(3);
+    b.sample(4096, 4096);
+    for (unsigned phase : {3u, 5u, 18u}) {
+        b.step(master, 0xb97f, 3); // bypass mixer on both sides, exclude 1 and 3
+        b.idle(991 + phase);
+        b.step(master, 0x807f, 3, false);
+        b.step(master, 0x807f, 3); // include both, take the mixer output
+        b.sample(4096, 4096);
+    }
+    // Master disabled at full gain and enabled at zero gain are both silent.
+    b.step(master, 0x007f, 3);
+    b.idle(1010);
+    b.step(master, 0x8000, 3);
+    b.sample();
+
+    // Enabling both pre-pan adders swaps the odd voices' stereo positions
+    // through silent, oppositely panned even partners. Each side must still
+    // receive exactly one voice, including the first recorded sample.
+    b.reset();
+    b.words.fill(0x10001000);
+    b.voice(0, pcm16 | loop | pan_right);
+    b.voice(1, pcm16 | loop | 127);
+    b.voice(2, pcm16 | loop);
+    b.voice(3, pcm16 | loop | pan_right | 127);
+    b.silent(3);
+    b.sample(4096, 4096);
+    b.words[16] = b.words[17] = 0;
+    b.recorder(0, 16, 1, 0xfff0);
+    b.recorder(1, 17, 1, 0xfff0);
+    b.idle(989); // between the two pair additions at phase 3
+    b.step(capture, 0x8585, 3);
+    b.sample(4096, 4096);
+    b.idle(120);
+    check(b.writes.size() == 2 && b.words[16] == 0x10001000 &&
+          b.words[17] == 0x10001000, "partial stereo update in mixer capture");
+}
+
+static void oneshot_tail(Bench& b) {
+    // The eighth PCM16 sample starts ten timer periods after START.
+    // BUSY has just cleared, but the final sample still spans a DAC tick.
+    auto tail = [&](uint32_t settings) {
+        b.reset();
+        b.words = {0, 0, 0, 0x60000000};
+        b.voice(2, pcm16 | oneshot | settings);
+        b.silent(10);
+        b.idle(64);
+        check(!(b.step(channel(2)) & start), "one-shot tail still busy");
+    };
+
+    tail(pan_right | 127);
+    b.step(channel(2), 0, 8, false); // paused stop
+    b.step(channel(2) + 4, ram + 16, 15);
+    b.step(channel(2), 64, 1); // gain only, no stop
+    b.sample(0, 12288);
+    b.sample();
+
+    tail(hold | 127);
+    b.step(channel(2), 0, 8); // HOLD remains set
+    b.sample(24576);
+    b.sample(24576);
+    b.step(channel(2), 0, 2);
+    b.sample();
+
+    // Stopping a muted voice must not replay its last sample at a new
+    // gain or pan, whether the control is written all at once or in parts.
+    for (unsigned lanes : {15u, 8u}) {
+        tail(pan_right);
+        b.step(channel(2), pcm16 | 127, lanes);
+        if (lanes == 8) b.step(channel(2), 127, 7);
+        b.idle(64);
+        b.words[16] = b.words[17] = 0xffffffff;
+        b.recorder(0, 16, 1, 0xfff0);
+        b.recorder(1, 17, 1, 0xfff0);
+        b.step(capture, 0x8684, 3);
+        b.sample();
+        check(b.writes.size() == 2 && !b.words[16] && !b.words[17],
+              "stopped tail leaked to mixer or direct capture");
+    }
+}
+
+static void silent_retrigger(Bench& b) {
+    // At the last mixer snapshot (991) channel 2 has a nonzero sample
+    // at zero gain. Its slot is 995. Neither a full-word stop nor a
+    // restart on silent data can make that sample audible at the new gain.
+    for (unsigned phase : {991u, 992u, 993u}) for (bool restart : {false, true}) {
+        b.reset();
+        b.words = {0x60006000, 0x60006000, 0x60006000, 0x60006000};
+        b.words[16] = b.words[17] = 0xffffffff;
+        b.voice(2, pcm16 | loop | pan_right);
+        b.recorder(0, 16, 1, 0xfff0);
+        b.recorder(1, 17, 1, 0xfff0);
+        b.silent(4);
+        b.idle(phase);
+        if (restart) {
+            b.step(channel(2), 0, 8);
+            b.step(channel(2) + 4, ram + 16, 15);
+        }
+        b.step(channel(2), pcm16 | 127 | (restart ? start | loop : 0), 15);
+        b.step(capture, 0x8684, 3); // left mixer and pre-pan channel 2
+        b.sample();
+        b.idle(96);
+        check(b.writes.size() == 2 && !b.words[16] && !b.words[17],
+              "stale channel sample in mixer or direct capture");
+        b.silent(4);
+    }
+
+    // A paused stop cannot discard a held tail. A real HOLD restart
+    // keeps it for the first period, including the pending DAC tick.
+    b.reset();
+    b.words = {0x60006000, 0x60006000, 0x60006000, 0x60006000};
+    constexpr auto held = pcm16 | oneshot | hold | pan_right | 127;
+    b.voice(14, held);
+    b.silent(3);
+    for (int i = 0; i < 9; ++i) b.sample(0, 24576);
+    b.idle(992);
+    b.step(channel(14), 0, 15, false);
+    b.sample(0, 24576);
+    b.idle(992);
+    b.step(channel(14), start | held, 15);
+    b.sample(0, 24576);
+    b.sample(0, 24576);
+    b.silent(2);
+    b.sample(0, 24576);
+
+    // An ordinary right-only stream can stop before or after this
+    // snapshot reaches the DAC. Its old sample must never move left.
+    b.idle(992);
+    b.step(channel(14), 0, 8);
+    b.step(channel(14) + 4, ram + 16, 15);
+    b.step(channel(14), start | pcm16 | loop | 127, 15);
+    do b.step(); while (!b.d.sample_valid);
+    check(!b.d.left && (!b.d.right || b.d.right == 24576), "old sample repanned on restart");
+    b.silent(4);
 }
 
 static void stalled(Bench& b) {
@@ -448,6 +643,46 @@ static void capture_pairs(Bench& b) {
     check(b.words[16] == 0x60006000, "direct addition with disabled even partner");
 }
 
+static void direct_start(Bench& b) {
+    // All four voices are steady. Direct capture must add the partner
+    // even when it is excluded from the speaker mix. At a 32-enable
+    // period the first sample can precede the next mixer result.
+    for (unsigned phase = 0; phase < 32; ++phase) {
+        b.reset();
+        b.immediate = true;
+        b.step(master, 0xb07f, 3);
+        for (unsigned i = 0; i < 4; ++i) {
+            for (unsigned j = 0; j < 4; ++j)
+                b.words[4*i+j] = i < 2 ? 0x10001000 : 0xb000b000;
+            b.voice(i, pcm16 | loop | 127, ram + 16*i);
+        }
+        b.silent(3);
+        b.sample(-16384);
+        b.recorder(0, 16, 1, 0xfff0);
+        b.recorder(1, 17, 1, 0xfff0);
+        for (unsigned mode : {0x8787u, 0x8686u, 0x8f8fu, 0x8e8eu, 0x8e87u, 0x878eu}) {
+            b.words[16] = b.words[17] = 0;
+            b.writes.clear();
+            b.idle((phase - b.cycle) & 31);
+            b.step(capture, mode, 3);
+            // Pause just before the first timer event.
+            b.idle(31);
+            b.step(0, 0, 0, false);
+            b.idle(116);
+            check(b.writes.size() == 2, "short direct capture length");
+            uint32_t lo = mode & 1 ? 0x20002000 : 0x10001000;
+            uint32_t hi = mode & 0x100 ? 0x60006000 : 0x80008000;
+            if (mode & 8) lo |= lo >> 8;
+            if (mode & 0x800) hi |= hi >> 8;
+            if (b.words[16] != lo || b.words[17] != hi) {
+                std::fprintf(stderr, "phase %u mode %04x captured %08x %08x expected %08x %08x\n",
+                             phase, mode, b.words[16], b.words[17], lo, hi);
+                throw std::runtime_error("first direct capture sample");
+            }
+        }
+    }
+}
+
 static void capture_stalls(Bench& b) {
     b.reset();
     b.words.fill(0xabcdef01);
@@ -496,13 +731,18 @@ int main() {
         Bench b;
         pcm(b);
         compressed(b);
+        fast_pcm16(b);
         fast_adpcm(b);
         generators(b);
         mixing(b);
+        atomic_mix(b);
+        oneshot_tail(b);
+        silent_retrigger(b);
         stalled(b);
         capture_mix(b);
         capture_rounding(b);
         capture_pairs(b);
+        direct_start(b);
         capture_stalls(b);
         std::puts("PASS: DS PCM8/16, fast and looped IMA ADPCM, PSG/noise, stereo mix, two captures, DMA waits and restart");
     } catch (const std::exception& e) {

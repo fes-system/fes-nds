@@ -7,10 +7,13 @@ module nds_video_fx (
     input  logic [11:2] addr,
     input  logic [31:0] wdata,
     input  logic [3:0] wstrb,
-    input  logic [11:5] control,
-    input  logic [14:0] center_z,
+    input  logic [11:4] control,
+    input  logic [14:0] center_z, center_rgb,
+    input  logic [2:0] center_group,
+    input  logic [4:0] coverage,
+    input  logic [19:0] under,
     input  logic [20:0] scanout, // fog flag, alpha, RGB
-    input  logic [3:0] mark,     // boundary flag, polygon ID / 8
+    input  logic mark, smooth_edge,
     output logic [31:0][14:0] toon_table,
     output logic [19:0] pixel
 );
@@ -81,8 +84,33 @@ module nds_video_fx (
     wire [10:0] complement = 11'd1024 - {1'b0,fraction};
     wire [16:0] interp = lo * complement + hi * fraction;
     wire [6:0] amount = interp[16:10];
-    wire [14:0] rgb = control[5] && mark[3] ? edge_color[mark[2:0]] : scanout[14:0];
-    wire [19:0] rgba = {scanout[19:15],rgb};
+    // NITRO Table 6-20. Resolve both possible edge colors on the
+    // first free edge, before the right neighbor selects the outline.
+    // A transparent destination affects only alpha. Edge marking
+    // uses half coverage independent of the slope.
+    wire [19:0] front = {5'd31,center_rgb};
+    wire [19:0] ink = {5'd31,edge_color[center_group]};
+    logic [14:0] ink_q;
+    logic [19:0] soft_rgb, soft_ink;
+    always_ff @(posedge clk) if (center_pending) ink_q <= ink[14:0];
+    for (genvar n=0; n<20; n+=5) begin : g_aa
+        wire [5:0] a = {front[n+:5],n != 15 && |front[n+:5]};
+        wire [5:0] b = {under[n+:5],n != 15 && |under[n+:5]};
+        wire [5:0] c = {ink[n+:5],n != 15 && |ink[n+:5]};
+        wire signed [6:0] delta = $signed({1'b0,b}) - $signed({1'b0,a});
+        wire signed [11:0] weighted = delta * $signed({1'b0,~coverage});
+        wire [11:0] mixed = {1'b0,a,5'd0} + $unsigned(weighted);
+        wire [6:0] half_sum = {1'b0,c} + {1'b0,b};
+        wire transparent = n != 15 && under[19:15] == 0;
+        always_ff @(posedge clk) if (center_pending) begin
+            soft_rgb[n+:5] <= transparent ? front[n+:5] : mixed[10:6];
+            soft_ink[n+:5] <= transparent ? ink[n+:5] : half_sum[6:2];
+        end
+        wire unused = &{1'b0,mixed[11],mixed[5:0],half_sum[1:0]};
+    end
+    wire outline = control[5] && mark;
+    wire [19:0] rgba = control[4] && smooth_edge ? (outline ? soft_ink : soft_rgb) :
+                       outline ? {scanout[19:15],ink_q} : scanout[19:0];
     for (genvar n=0; n<20; n+=5) begin : g_fog
         wire [4:0] base = rgba[n+:5];
         wire [4:0] fog = fog_color[n+:5];

@@ -9,7 +9,7 @@ module nds_video_bank #(
     input  logic arm7, cpu_access,
     input  logic [23:2] addr,
     input  logic [31:0] wdata,
-    input  logic [1:0] half_en,
+    input  logic [3:0] wstrb,
     output logic [31:0] rdata,
     input  logic [11:0][18:2] fetch,
     output logic [11:0][31:0] result,
@@ -28,6 +28,7 @@ module nds_video_bank #(
     logic [3:0] target;
     logic [18:2] render;
     logic selected;
+    localparam bit ARM7_RAM = ID == 2 || ID == 3;
 
     assign mst = control[2:0];
     assign ofs = control[4:3];
@@ -80,7 +81,7 @@ module nds_video_bank #(
         selected = 0;
         if (cpu_access && control[5]) begin
             if (arm7)
-                selected = (ID == 2 || ID == 3) && mst == 2 && addr[17] == ofs[0];
+                selected = ARM7_RAM && mst == 2 && addr[17] == ofs[0];
             else case (target)
                 0: selected = addr[23:21] == 0 && ({1'b0, addr[18:14]} & DECODE) == base;
                 1: selected = addr[23:21] == 1 && ({3'b0, addr[16:14]} & DECODE) == base;
@@ -102,7 +103,11 @@ module nds_video_bank #(
     // even if the guest is paused, or the bank remapped in the meantime.
     logic pending = 0;
     logic [N-1:2] cpu_addr, video_addr;
-    logic [1:0] lanes;
+    // Only C and D mapped as ARM7 work RAM accept byte stores.
+    // ARM9 writes still require a complete halfword on each lane.
+    wire [3:0] byte_en = ARM7_RAM && arm7 ? wstrb :
+        {{2{&wstrb[3:2]}}, {2{&wstrb[1:0]}}};
+    logic [3:0] lanes;
     logic [31:0] data;
     logic [15:0] pixel;
     logic save_q, upper;
@@ -112,7 +117,7 @@ module nds_video_bank #(
             cpu_match <= selected;
             cpu_addr <= addr[N-1:2];
             video_addr <= render[N-1:2];
-            lanes <= selected ? half_en : 0;
+            lanes <= selected ? byte_en : 0;
             data <= wdata;
             pixel <= sample;
             save_q <= save;
@@ -133,14 +138,17 @@ module nds_video_bank #(
         // A collision is merged into the CPU write. Capture wins on
         // the overlapping half only. The other half can still change.
         wire take_pixel = save_q && upper == h;
-        assign cpu_next[15*h+:15] = take_pixel && same_word ? pixel[14:0] :
-            lanes[h] ? data[16*h+:15] : cpu_q[15*h+:15];
+        wire [14:0] merged_data = {
+            lanes[2*h+1] ? data[16*h+8+:7] : cpu_q[15*h+8+:7],
+            lanes[2*h]   ? data[16*h+:8]   : cpu_q[15*h+:8]
+        };
+        assign cpu_next[15*h+:15] = take_pixel && same_word ? pixel[14:0] : merged_data;
         assign video_next[15*h+:15] = take_pixel ? pixel[14:0] : video_q[15*h+:15];
         for (genvar k=0; k<4; k++) begin : g_slot
             localparam int BIT = 30 + 2*k + h;
             wire put = take_pixel && video_addr[3:2] == k;
             assign cpu_next[BIT] = put && same_row ? pixel[15] :
-                lanes[h] && cpu_addr[3:2] == k ? data[16*h+15] : cpu_q[BIT];
+                lanes[2*h+1] && cpu_addr[3:2] == k ? data[16*h+15] : cpu_q[BIT];
             assign video_next[BIT] = put ? pixel[15] : video_q[BIT];
         end
     end

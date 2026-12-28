@@ -21,10 +21,15 @@ def proof(fes, core, output):
 
     run("make", "-s", f"FES_ROOT={fes}", "check-bootstrap", cwd=core)
     c.stage_component(fes, core, stage)
-    for cpu in (9, 7):
-        run("arm-none-eabi-as", "--defsym", f"ARM{cpu}=1", "-o", f"keys{cpu}.o", board / "sim/keys.S")
-        run("arm-none-eabi-objcopy", "-O", "binary", "-j", ".text", f"keys{cpu}.o", f"keys{cpu}.bin")
-    run(sys.executable, "-B", core / "diagnostic/image.py", "keys9.bin", "keys7.bin", "keys.nds")
+    for name in ("lid", "keys"):
+        flags = ["--defsym", "LID_TEST=1"] if name == "lid" else []
+        for cpu in (9, 7):
+            run("arm-none-eabi-as", "--defsym", f"ARM{cpu}=1", *flags,
+                "-o", f"{name}{cpu}.o", board / "sim/keys.S")
+            run("arm-none-eabi-objcopy", "-O", "binary", "-j", ".text",
+                f"{name}{cpu}.o", f"{name}{cpu}.bin")
+        run(sys.executable, "-B", core / "diagnostic/image.py",
+            f"{name}9.bin", f"{name}7.bin", f"{name}.nds")
     includes = " ".join("-I" + str(p) for p in (runtime / "src", runtime / "include",
                       runtime / "tests/support", core / "sim"))
     sources = [runtime / "src/native" / (f + ".cpp") for f in ("fes_gp", "artifacts", "diagnostic", "menu_display")]
@@ -34,7 +39,7 @@ def proof(fes, core, output):
         "-GBUILD_ID=128'h00112233445566778899aabbccddeeff",
         "-CFLAGS", f"-std=c++17 -pthread {includes}", "-LDFLAGS", "-pthread",
         *rtl, board / "sim/native_driver.cpp", *sources, cwd=stage, timeout=480)
-    run(obj / ("V" + c.COMPONENT), "keys.nds", timeout=1300)
+    run(obj / ("V" + c.COMPONENT), "lid.nds", "keys.nds", timeout=1300)
 
 
 if __name__ == "__main__":

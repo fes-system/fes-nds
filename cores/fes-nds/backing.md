@@ -3,7 +3,7 @@
 [nds_backing](rtl/nds_backing.sv) connects the machine's RAM, card, save and
 firmware ports to one AXI4 manager. [nds_system](rtl/nds_system.sv) wires
 the clock enables and resets. The target is the
-[DE25 FPGA-side LPDDR4 Bank B user port](https://github.com/fes-system/fes/blob/62731327b6f8ec1aed089cee2ba40c68c15af276/sources/misteross/boards/de25nano/mister_shell/fes_mister_lpddr_board.v#L65).
+[DE25 FPGA-side LPDDR4 Bank B user port](https://github.com/fes-system/fes/blob/7808a5eaaa390a84a0fa2b84ccb3dcf6d18dbc6f/sources/misteross/boards/de25nano/mister_shell/fes_mister_lpddr_board.v#L65).
 The shell supplies the controller, calibration, loader and clock.
 
 ## Byte addresses
@@ -17,10 +17,13 @@ The shell supplies the controller, calibration, loader and clock.
 
 Load the guest RAM, boot records, save and any ROM or firmware while the
 machine is held in reset and the bridge has drained. Supply the actual card
-byte length on `rom_bytes` and keep it stable during the run. A card word
-extending beyond the image returns `ffffffff` without any AXI access. The
-last valid word can still fetch a whole 32-byte line, so reserve the image
-extent rounded up to 32 bytes. Set `firmware_present` only with a full image.
+byte length on `rom_bytes` and keep it stable during the run. A card
+word starting beyond the image returns `ffffffff` without any AXI access.
+When a final word contains one to three bytes, the bridge retains them
+and returns `ff` in each missing lane on either a cache hit or a refill.
+The card assembles unaligned reads from these padded words. Reserve the
+image extent rounded up to 32 bytes for the final line fetch. Set
+`firmware_present` only with a full image.
 Other Bank B clients must leave these regions alone during execution.
 
 ## Transfers and cache
@@ -51,6 +54,14 @@ row while fetching its neighbour so consecutive words can cross byte 16
 without losing a bus slot. If a new arbitration winner hits the same set
 but needs a half that has yet to be sampled, it waits one more lookup.
 The grant stays in place and the bridge issues no extra AXI transaction.
+
+Sampled rows stay valid across idle clocks. An ARM9 execute tick can
+immediately precede a bus tick, leaving no intervening clock to sample
+the next fetch address. A matching read can then complete on that bus
+tick. A conflicting tag in the sampled set can also start a miss one
+lookup earlier. The normal arbitration, tag and half checks still apply.
+Reset, a firmware miss or an outstanding AXI transfer invalidates the
+sample before the next lookup. A write always waits for its AXI response.
 
 Firmware has its own 32-byte buffer because the SPI byte port cannot wait
 locally. A miss pauses the entire guest through `firmware_ready`. Keep the
@@ -87,10 +98,11 @@ a pending write.
 Run `make build/backing/Vnds_backing && build/backing/Vnds_backing` in
 `cores/fes-nds`. The [standalone test](sim/backing.cpp) uses two sparse
 software memories and checks masked writes, colliding tags, a hot instruction
-stream, card bounds, simultaneous firmware and RAM requests, independent
-AXI stalls, half changes during arbitration, reset between fill rows or
-write handshakes, errors and 12,288 seeded mixed transfers. The cache and
-bridge have no dependency on generated EMIF files.
+stream, fetches after idle gaps, card bounds, simultaneous firmware and
+RAM requests, independent AXI stalls, half changes during arbitration,
+reset between fill rows or write handshakes, errors and 12,288 seeded
+mixed transfers. The cache and bridge have no dependency on generated
+EMIF files.
 
 These are functional tests. Real-time throughput, cache conflict rates for
 guest workloads, FPGA resource use and board timing still need measurement.

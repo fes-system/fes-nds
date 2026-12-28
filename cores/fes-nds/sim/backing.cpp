@@ -148,7 +148,11 @@ struct Bench {
         if (d.bus_ce && c) {
             check(d.rom_valid,"stale ROM response");
             uint64_t a=d.rom_addr;
-            uint32_t expected=a+4<=d.rom_bytes && a<rom ? reference.word(rom+a) : 0xffffffff;
+            uint32_t expected=0;
+            for (unsigned i=0; i<4; ++i) {
+                unsigned byte=a+i<d.rom_bytes && a+i<rom ? reference.byte(rom+a+i) : 0xff;
+                expected|=byte<<(8*i);
+            }
             check(d.rom_rdata==expected,"ROM word or bounds");
             ++nc;
         }
@@ -203,7 +207,17 @@ static void cache(Bench& b) {
         b.ram(a); b.finish();
     }
     b.card(rom-4); b.finish();
-    b.d.rom_bytes=0x123;
+    for (unsigned n=1; n<=3; ++n) {
+        // Fresh AXI reply, then a cache hit on each half of a line.
+        const unsigned last=0x120+0x40*n+(n&1)*16;
+        b.d.rom_bytes=last+n;
+        before=b.reads;
+        b.card(last); b.finish();
+        b.card(last); b.finish();
+        b.card(last+4); b.finish();
+        check(b.reads==before+1,"trimmed line refill or open bus");
+    }
+    b.d.rom_bytes=0x120;
     b.card(0x11c); b.finish();
     before=b.reads;
     for (unsigned a : {0x120u,0x124u,rom,0xfffffffcu}) { b.card(a); b.finish(); }
@@ -298,8 +312,9 @@ static void halves(Bench& b) {
         // Interrupt the deposit edge with a new image at a colliding tag.
         unsigned next=first+0x2000;
         b.tick(false);
-        b.ram(next); b.tick(); b.tick(); b.tick();
-        check(b.ar,"missing read before interrupted fill");
+        b.ram(next);
+        for (int n=0; n<3 && !b.ar; ++n) b.tick();
+        check(b.ar && b.read_addr==(next&~31u),"missing read before interrupted fill");
         b.tick(false);
         check(b.d.mem_ready && b.d.mem_valid,"no pending reply at reset");
         b.reset(first==20);
@@ -311,6 +326,81 @@ static void halves(Bench& b) {
         b.ram(next); b.finish();
         check(b.reads==reads+4,"partial fill survived reset");
     }
+}
+
+// On the board an ARM9 execute tick can be immediately followed by
+// the next bus tick. No address is available to sample in between.
+static void gaps(Bench& b) {
+    auto idle = [&](unsigned clocks) {
+        for (unsigned i=0; i<clocks; ++i) {
+            b.tick(i&1);
+            check(b.d.drained && !b.d.mem_ready && !b.d.rom_ready && !b.d.save_ready,
+                  "idle clocks produced a transfer");
+        }
+    };
+    b.reset();
+    unsigned reads=b.reads;
+    for (unsigned a : {32u,0u}) {
+        idle(3);
+        b.ram(a); b.tick();
+        check(b.d.mem_valid,"cold line acknowledged on first clock");
+        b.finish();
+    }
+    // A one-clock open-bus read samples just the low half of set 0.
+    b.card(rom+0x1000); b.tick();
+    check(!b.d.rom_valid,"open bus stalled");
+    idle(1);
+    b.ram(16); b.tick();
+    check(b.d.mem_valid && !b.d.axi_arvalid,"unsampled half hit or refilled");
+    b.tick();
+    check(!b.d.mem_valid,"neighbour missing on second clock");
+    for (unsigned i=0; i<32; ++i) {
+        idle(1+i%7);
+        b.ram((i&7)*4); b.tick();
+        check(!b.d.mem_valid,"hot ARM9 fetch stalled after execute");
+    }
+    idle(4);
+    b.ram(32); b.tick();
+    check(b.d.mem_valid && !b.d.axi_arvalid,"same tag, different set hit or refilled");
+    b.tick();
+    check(!b.d.mem_valid && b.reads==reads+2,"resident set switch lost a cycle");
+
+    // A masked store must not complete from either retained half.
+    idle(1);
+    b.ram(48,9,0x76543210); b.tick();
+    b.tick(false,AW); b.tick(false,W); b.tick(true,0);
+    check(b.d.mem_valid && b.aw && b.w,"hit bypassed pending write");
+    b.finish();
+    idle(2);
+    b.ram(48); b.finish();
+    idle(1);
+    b.ram(32); b.tick();
+    check(!b.d.mem_valid && b.reads==reads+2,"store evicted neighbouring row");
+
+    // A hot RAM word must yield to the next owners. The card shares
+    // RAM's set but has a different tag. The save byte has another set.
+    idle(3);
+    b.ram(48); b.card(0x1020); b.backup(13); b.tick();
+    check(b.d.mem_valid && b.d.rom_valid && b.d.save_valid,"false hit on colliding card tag");
+    for (int n=0; n<12 && b.d.rom_valid; ++n) b.tick();
+    check(!b.d.rom_valid && b.d.mem_valid && b.d.save_valid,"idle gap rotated card grant");
+    for (int n=0; n<12 && b.d.save_valid; ++n) b.tick();
+    check(!b.d.save_valid && b.d.mem_valid,"save lost priority after card");
+    b.finish();
+    check(b.reads==reads+5,"colliding card did not displace RAM");
+
+    b.ram(32); b.finish();
+    idle(2);
+    b.flash(64); b.ram(48); b.tick();
+    check(!b.d.mem_ready && b.d.mem_valid,"hot fetch bypassed firmware miss");
+    b.finish();
+    check(b.reads==reads+6,"firmware pause lost resident RAM");
+    idle(1);
+    b.reset();
+    b.external.store(48,0xddaaffcc,15);
+    b.reference.store(48,0xddaaffcc,15);
+    b.ram(48); b.finish();
+    check(b.reads==reads+7,"retained row survived reset");
 }
 
 static void arbitration(Bench& b) {
@@ -428,8 +518,9 @@ int main() try {
     mixed(b);
     halves(b);
     arbitration(b);
-    std::cout << "PASS LPDDR4 bridge, 128 hot words in 128 bus slots, 12288 mixed transfers, "
-              << b.reads << " AXI reads, " << b.writes << " writes, " << b.stalls
+    gaps(b);
+    std::cout << "PASS LPDDR4 bridge, 128 hot words in 128 bus slots, 32 hot fetches after gaps, "
+              << "12288 mixed transfers, " << b.reads << " AXI reads, " << b.writes << " writes, " << b.stalls
               << " stalled cycles, firmware, coherency, reset drain and faults\n";
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << '\n';

@@ -6,6 +6,7 @@ module nds_system (
     input  logic clk, running, backing_reset, axi_reset, ce,
     input  logic [1:0][31:0] entry,
     input  logic [29:0] rom_bytes,
+    input  logic [7:0] rom_size_code,
     input  logic [2:0] save_kind,
     input  logic firmware_present,
     input  logic [55:0] rtc_bcd,
@@ -19,7 +20,7 @@ module nds_system (
     output logic [14:0] top_rgb, bottom_rgb,
     output logic [1:0] fault, unmapped,
     output logic [1:0][31:0] pc,
-    output logic guest_ce, drained, memory_fault, save_erasing,
+    output logic guest_ce, drained, memory_fault, save_incomplete,
 
     output logic [29:0] axi_araddr, axi_awaddr,
     output logic [7:0] axi_arlen, axi_awlen,
@@ -32,6 +33,7 @@ module nds_system (
     input  logic [255:0] axi_rdata,
     output logic axi_bready, axi_rready
 );
+    logic unused_sleeping;
     logic bus_ce, mem_valid, mem_ready, rom_valid, rom_ready;
     logic save_valid, save_ready, save_write, firmware_ready;
     logic [22:0] mem_addr;
@@ -48,9 +50,9 @@ module nds_system (
     // run bit fans out to the processors, bus and peripheral resets.
     assign guest_ce = ce && firmware_ready;
     nds_machine machine (
-        .clk, .reset(!running), .ce(guest_ce), .entry,
-        .rom_valid, .rom_addr, .rom_ready, .rom_rdata,
-        .save_valid, .save_write, .save_erasing, .save_kind, .save_addr, .save_wdata, .save_ready, .save_rdata,
+        .clk, .reset(!running), .ce(guest_ce), .entry, .sleeping(unused_sleeping),
+        .rom_valid, .rom_addr, .rom_ready, .rom_rdata, .rom_size_code,
+        .save_valid, .save_write, .save_incomplete, .save_kind, .save_addr, .save_wdata, .save_ready, .save_rdata,
         .firmware_present, .firmware_addr, .firmware_data, .rtc_bcd,
         .bus_ce, .mem_valid, .mem_ready, .mem_addr, .mem_wstrb, .mem_wdata, .mem_rdata,
         .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,

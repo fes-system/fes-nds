@@ -83,15 +83,14 @@ module nds_video_bg #(
     wire [7:0] sample_y = cfg[6] ? fy - {4'd0,my} : fy;
     wire [8:0] tx = hofs[layer] + {1'b0, sample_x};
     wire [8:0] ty = vofs[layer] + {1'b0, sample_y};
-    wire [31:0] ab_sel = ab[layer[0]], cd_sel = cd[layer[0]];
+    // The engine supplies the selected row origin, including mosaic.
     function automatic [19:0] affine(input logic [27:0] origin,
-                                     input logic [31:0] matrix,
-                                     input logic [7:0] x, y);
-        affine = 20'(($signed(origin) + $signed(matrix[15:0]) * $signed({1'b0,x})
-                                      + $signed(matrix[31:16]) * $signed({1'b0,y})) >>> 8);
+                                     input logic [15:0] step,
+                                     input logic [7:0] x);
+        affine = 20'(($signed(origin) + $signed(step) * $signed({1'b0,x})) >>> 8);
     endfunction
-    wire [19:0] ax = affine(ref_x[layer[0]], ab_sel, sample_x, sample_y);
-    wire [19:0] ay = affine(ref_y[layer[0]], cd_sel, sample_x, sample_y);
+    wire [19:0] ax = affine(ref_x[layer[0]], ab[layer[0]][15:0], sample_x);
+    wire [19:0] ay = affine(ref_y[layer[0]], cd[layer[0]][15:0], sample_x);
 
     logic [3:0] width_log, height_log;
     always_comb begin

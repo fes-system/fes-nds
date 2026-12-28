@@ -10,18 +10,43 @@ and collects the two panel streams and stereo samples. Simulation is much
 slower than real time. A sealed development package has run original
 homebrew on DE25. There is no qualified game list yet.
 
-| [Beacon](cores/fes-nds/diagnostic/touch.md) | [Cube](cores/fes-nds/diagnostic/cube.md) | Input panels |
-| --- | --- | --- |
-| ![Beacon game after scoring one point](.github/beacon.png) | ![Solid cube rendered by the geometry engine](.github/cube.png) | ![ARM9 and ARM7 panel labels, A and pen down](.github/panels.png) |
+| [Beacon](cores/fes-nds/diagnostic/touch.md) | [Cube](cores/fes-nds/diagnostic/cube.md) | Input panels | [Ribbons](cores/fes-nds/diagnostic/ribbons9.S) |
+| --- | --- | --- | --- |
+| ![Beacon game after scoring one point](.github/beacon.png) | ![Solid cube rendered by the geometry engine](.github/cube.png) | ![ARM9 and ARM7 panel labels, A and pen down](.github/panels.png) | ![Two scanline DMA curves](.github/ribbons.png) |
 
-These are unscaled captures from original test programs. The [fourth program](cores/fes-nds/diagnostic/probe.md)
+These are unscaled captures from original test programs. [Probe](cores/fes-nds/diagnostic/probe.md)
 tests both IRQ stacks, sleep, timers, TCM, card transfers, DMA and IPC.
-A [fifth program](cores/fes-nds/diagnostic/save.md) boots twice to check that
-a save made through ARM7 serial I/O survives a process restart. The
-[clock program](cores/fes-nds/diagnostic/clock9.S) sets and rolls back a leap
+[Capacity](cores/fes-nds/diagnostic/capacity9.S) compares the declared
+card size with four boot records and two replies from the cartridge.
+It also checks aligned and unaligned reads at the trimmed end of the image.
+The upper and lower panels encode the size in different colors.
+[The EEPROM test](cores/fes-nds/diagnostic/save.md) boots twice to check that
+a save made through ARM7 serial I/O survives a process restart.
+[Loopback](cores/fes-nds/diagnostic/loopback9.S) checks stereo capture
+in RAM while the speaker output stays muted.
+The [flash guest](cores/fes-nds/diagnostic/save.md#flash-detection-and-recovery)
+identifies a flash chip, programs its final page and leaves damaged data
+untouched. The [clock program](cores/fes-nds/diagnostic/clock9.S) sets and rolls back a leap
 date and tests the ARM7 interrupt line.
 The [Overload test](cores/fes-nds/diagnostic/overload9.S) submits more
 triangles than the prototype can hold and measures missed scanlines.
+The [geometry DMA guest](cores/fes-nds/diagnostic/gxdma9.S) measures a
+112-word burst while the FIFO cannot drain. It checks the two-word tail
+and completion interrupt after VBlank.
+The [depth test](cores/fes-nds/diagnostic/wdepth.md) uses ARM9 display
+capture to compare Z and W buffering in both draw orders.
+[Kites](cores/fes-nds/README.md#kites) compares unfiltered, antialiased and
+outlined faces, then magnifies the second kite on the lower display.
+[Ribbons](cores/fes-nds/diagnostic/ribbons9.S) drives two scrolling
+backgrounds with different DMA operations on every visible scanline.
+[Regatta](cores/fes-nds/README.md#regatta) sets different sprite budgets
+on the two LCDs. Hold **A** to reverse the wind and watch which boats
+still have pennants.
+[Sync](cores/fes-nds/diagnostic/sync9.S) shortens and lengthens
+consecutive frames. It verifies skipped and repeated scanline interrupts
+on both processors.
+[The lid test](cores/fes-nds/README.md#lid-and-system-sleep) sleeps
+mid-scan, saves a checkpoint and checks wake-up after a restart.
 
 The [DE25 session simulation](boards/de25nano/nds/README.md) runs the same
 machine through an Avalon host port, external memory bridge and the shared
@@ -42,7 +67,7 @@ distribution build still needs its own qualification.
 ## Run locally
 
 Install the tools on Debian 13. Point `FES_ROOT` at a FES checkout containing
-the [shared processor](https://github.com/fes-system/fes/tree/62731327b6f8ec1aed089cee2ba40c68c15af276/sources/misteross/cores/fes-common/rtl/arm).
+the [shared processor](https://github.com/fes-system/fes/tree/7808a5eaaa390a84a0fa2b84ccb3dcf6d18dbc6f/sources/misteross/cores/fes-common/rtl/arm).
 For a standalone build, the following commands fetch the revision used by CI
 from the repository root.
 
@@ -53,7 +78,7 @@ mkdir -p build
 printf 'owner: fes-nds local build\npurpose: shared CPU dependency\nwhen: after simulation\n' > build/OWNER
 git init "$FES_ROOT"
 git -C "$FES_ROOT" sparse-checkout set sources/misteross/cores/fes-common sources/misteross/boards/de25nano sources/libmister-runtime/src/native sources/libmister-runtime/tools
-git -C "$FES_ROOT" fetch --filter=blob:none --depth=1 https://github.com/fes-system/fes 62731327b6f8ec1aed089cee2ba40c68c15af276
+git -C "$FES_ROOT" fetch --filter=blob:none --depth=1 https://github.com/fes-system/fes 7808a5eaaa390a84a0fa2b84ccb3dcf6d18dbc6f
 git -C "$FES_ROOT" checkout --detach FETCH_HEAD
 cd cores/fes-nds
 make machine
@@ -100,9 +125,31 @@ build/machine/Vnds_machine build/cube.nds --frames 3 --capture build/sample.ppm
 ```
 
 - `test` lints the complete machine and checks the loader, peripherals, memory arbitration, audio, video, backup devices and offline Wi-Fi registers.
-- `diagnostic` builds seven images and checks guest results on both CPUs. It writes the three raw 256 × 384 PPM captures under `build/`.
+- `diagnostic` builds sixteen images, inspects all the headers and runs fifteen tests on the guest processors. It writes the three raw 256 × 384 PPM captures under `build/`.
 - `synth` runs generic Yosys hierarchy, memory and structural checks. This check gives no board fit or timing evidence.
 - `board-guest` boots Beacon through the board transport, loader and display path.
+
+### Optional BIOS checks
+
+[Services](cores/fes-nds/diagnostic/services9.S) exercises the installed
+[BIOS interrupt handlers](https://mgba-emu.github.io/gbatek/#ds-interrupts)
+on both CPUs. Unlike Probe, it leaves the interrupt vectors alone. It uses
+the normal callbacks at ARM9 DTCM + 0x3FFC and ARM7 address 0x0380FFFC.
+Each CPU calls division from ARM state and square root from Thumb state,
+waits for one VBlank interrupt in each state and verifies the callback
+counts and stack pointer after returning.
+
+From `cores/fes-nds`, point the optional check at a private directory with
+your `bios7.bin`, `bios9.bin` and `firmware.bin` as described under
+`--system` below.
+
+```sh
+NDS_SYSTEM_DIR="/path/to/system files" make check-system
+```
+
+The check boots `build/services.nds` twice, once with memory stalls.
+Both screens must be solid green on frame 3. This test exercises BIOS
+calls after direct entry. The normal CI run needs no system files.
 
 ## Scripted controls
 
@@ -136,7 +183,9 @@ The second command captures frame 3. Both `--frames` and `--at` count from
 the start of the new invocation. Headless runs retain the last input
 until the next change. The SDL window samples its own inputs. The guest
 clock, RAM, processor state, synthetic microphone sequence, stalls and
-backup chip contents survive the restart.
+backup chip contents survive the restart. A sleeping guest also retains
+its last complete display and the partial scan in progress. This changes
+the private checkpoint format to `FES-NDS-2`. Cartridge saves are unchanged.
 
 **Load only checkpoints you made yourself.** They include private guest
 data and use Verilator's internal representation. The runner compares the
@@ -157,7 +206,13 @@ An accepted layout says nothing about the program's ability to run.
 The runner takes a local image as its first argument. The default headless
 run lasts two frames. Use `--frames N` to change it, `--stalls` for deterministic
 memory waits and `--trace` to count I/O reads and writes by address. The
-trace also reports ROM words, save bytes, nonzero audio samples and the
+first trace line identifies the selected backup chip, its size in bytes
+and whether writes go to a file or volatile memory. Verify this selection
+before investigating a stalled boot. A blank EEPROM and a blank flash
+chip can both return erased bytes while interpreting different address
+widths and write commands.
+
+The trace also reports ROM words, save bytes, nonzero audio samples and the
 number of distinct colours on each raw panel for every frame. To distinguish
 a long startup copy from a guest waiting for an interrupt, it counts accepted
 main RAM writes and distinct 4 KiB pages written during that frame. A zero
@@ -180,7 +235,11 @@ guarantee accurate rendering.
   For a new file, set `--save-size` in bytes. Supported EEPROM sizes are
   512, 8192 and 65536 (default). Flash sizes are 262144, 524288 and 1048576.
   Choose the right chip for the program. There is no title database. A changed
-  save is committed on a normal exit. Without `--save`, writes are volatile.
+  save is committed on a normal exit. The runner takes a short advisory
+  lock on the parent directory while checking and replacing the file.
+  If another run has saved different progress or deleted the original,
+  the later commit fails. Use separate files to keep both runs.
+  Without `--save`, writes are volatile.
 - Use private paths for all software, system files, saves, captures and logs.
   Keep them out of source control.
 

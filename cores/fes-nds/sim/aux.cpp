@@ -36,6 +36,7 @@ struct Bench {
     }
     void reset() {
         d.firmware_present = d.firmware_data = 0;
+        d.sleep_tick = 0;
         d.reset = 1;
         d.keys = d.touch_x = d.touch_y = d.pen_down = 0;
         d.mic_sample = 0;
@@ -52,16 +53,17 @@ struct Bench {
     }
 };
 
+static constexpr unsigned timer_periods[] = {1, 64, 256, 1024};
+
 static void timers(Bench& b) {
-    const unsigned periods[] = {1, 64, 256, 1024};
     for (unsigned scale = 0; scale < 4; ++scale) {
         b.reset();
         b.step(arm9, timer, 0x00c4ffff | (scale << 16), 15);
         b.step(arm9, timer, 0, 4, false);
         check(!b.events, "timer advanced when ce=0");
-        for (unsigned n = 1; n <= 2 * periods[scale]; ++n) {
+        for (unsigned n = 1; n <= 2 * timer_periods[scale]; ++n) {
             check(b.step(arm9, timer) == (0x00c0ffff | (scale << 16)), "timer 0 control");
-            check(b.events == (n % periods[scale] ? 0 : 8), "timer period");
+            check(b.events == (n % timer_periods[scale] ? 0 : 8), "timer period");
         }
     }
     for (int cpu : {arm7, arm9}) {
@@ -78,6 +80,47 @@ static void timers(Bench& b) {
         uint32_t frozen = b.step(cpu, timer);
         check(b.step(cpu, timer) == frozen, "stop");
         check(!b.step(1 - cpu, timer), "timer CPU isolation");
+    }
+}
+
+// Bracket an overflow without assuming which write wins on the edge
+// itself. A reload change must leave the running count and divider alone.
+static void timer_edges(Bench& b) {
+    for (int cpu : {arm9, arm7}) {
+        for (unsigned scale = 0; scale < 4; ++scale) {
+            const unsigned p = timer_periods[scale];
+            b.reset();
+            b.step(cpu, timer + 12, 0x00c5ffff, 15);
+            b.step(cpu, timer + 8, 0x0086fffe, 15); // Silent carry into timer 3.
+            b.step(cpu, timer + 4, 0x00c7fffe, 15);
+            b.step(cpu, timer, 0x00c0fffd | (scale << 16), 15);
+
+            // Periods in prescaled ticks become 3, 2, 4 and 4.
+            const uint64_t irq[] = {0, 0x08, 0x18, 0x08, 0x58};
+            unsigned carries = 0;
+            for (unsigned n = 1; n <= 13 * p; ++n) {
+                if (n == 3 * p || n == 13 * p) {
+                    b.d.sleep_tick = 1;
+                    b.step(cpu, timer, 0, 15, false);
+                    check(!b.events, "timer fired in sleep");
+                    b.d.sleep_tick = 0;
+                }
+                if (n == 3 * p - 1) b.step(cpu, timer, 0xfe, 1);
+                else if (n == 3 * p + 1) b.step(cpu, timer, 0xfffc, 3);
+                else b.step();
+
+                const bool overflow = n == 3 * p || n == 5 * p || n == 9 * p || n == 13 * p;
+                const auto expected = overflow ? irq[++carries] : 0;
+                check(b.events == (expected << (32 * cpu)), "timer reload or cascade IRQ timing");
+                if (!overflow) continue;
+                auto peek = [&](unsigned i) {
+                    return b.step(cpu, timer + 4 * i, 0, 0, false) & 0xffff;
+                };
+                check(peek(0) == (carries == 1 ? 0xfffeu : 0xfffcu), "timer overflow reload");
+                check(peek(1) == 0xfffe + (carries & 1), "first cascade count");
+                check(peek(2) == 0xfffe + ((carries >> 1) & 1), "second cascade count");
+            }
+        }
     }
 }
 
@@ -145,6 +188,53 @@ static void math(Bench& b) {
     }
 }
 
+// Both calculators restart on a write, including the last busy edge.
+// Observe the port with ce low so no poll consumes a system cycle.
+static void math_timing(Bench& b) {
+    constexpr uint32_t num = divcnt + 16, den = divcnt + 24, quo = divcnt + 32, rem = divcnt + 40;
+    constexpr uint32_t arg = sqrtcnt + 8, root = sqrtcnt + 4;
+    auto peek = [&](uint32_t addr) {
+        auto result = b.step(arm9, addr, 0, 0, false);
+        check(!b.events, "interrupt pulse during pause");
+        return result;
+    };
+    for (unsigned mode : {0u, 1u, 2u}) {
+        b.reset();
+        const int cycles = mode ? 34 : 18;
+        b.step(arm9, divcnt, mode, 3);
+        b.write64(num, -29);
+        b.write64(den, 5);
+        b.step(arm9, sqrtcnt, mode & 1, 3);
+        b.write64(arg, 81);
+        b.step(arm7, spi, 0xc100, 3);
+        for (int i = 0; i < cycles; ++i) b.step();
+        check(peek(quo) == uint32_t(-5) && peek(rem) == uint32_t(-4) && peek(root) == 9,
+              "arithmetic setup");
+
+        // Count backwards to a common completion edge. Timer 0 and
+        // ARM7 SPI generate the only two interrupts on that edge.
+        for (int left = 68; left >= 0; --left) {
+            if (left == 64) b.step(arm7, spi, 0x050000, 4);
+            else if (left == 2 * cycles) b.step(arm9, num, uint32_t(-47), 15);
+            else if (left == cycles) b.step(arm9, den, 7, 1);
+            else if (left == 26) b.step(arm9, arg, 121, 15);
+            else if (left == 13) b.step(arm9, arg, 144, 1);
+            else if (left == 12) b.step(arm9, timer, 0x00c0fff4, 15);
+            else b.step();
+            check(b.events == (left ? 0 : (1ull << 55) | 8), "math and interrupt overlap");
+            check(peek(divcnt) == (mode | (left && left <= 2 * cycles ? 0x8000 : 0)),
+                  "division restart boundary");
+            check(peek(sqrtcnt) == ((mode & 1) | (left && left <= 26 ? 0x8000 : 0)),
+                  "square root restart boundary");
+            // An unaccepted parameter write must not restart either operation.
+            b.step(arm9, left & 1 ? arg : den, 0, 15, false);
+        }
+        check(peek(quo) == uint32_t(-6) && peek(quo + 4) == UINT32_MAX &&
+              peek(rem) == uint32_t(-5) && peek(rem + 4) == UINT32_MAX && peek(root) == 12,
+              "restarted results unavailable when busy cleared");
+    }
+}
+
 static void serial(Bench& b) {
     b.reset();
     b.step(arm9, spi, 0, 0, true, true);
@@ -170,7 +260,17 @@ static void serial(Bench& b) {
     check(transfer(0xca01, 0) == 0x6f, "touch high byte");
     check(transfer(0xca01, 0x90) == 0x78, "touch pipelined command");
     check(transfer(0xca01, 0) == 0x09 && transfer(0xc201, 0) == 0x18, "touch Y");
+    // The sample is taken at command completion. 8-bit replies keep
+    // the same leading zero and discard the bottom four ADC bits.
+    b.d.touch_x = 0xdf7;
+    transfer(0x8a01, 0xd9);
+    b.d.touch_x = 0;
+    check(transfer(0x8a01, 0) == 0x6f && transfer(0x8a01, 0x98) == 0x80, "8-bit X");
+    check(transfer(0x8a01, 0) == 0x09 && transfer(0x8201, 0) == 0, "8-bit Y");
     b.d.pen_down = 0;
+    b.d.touch_x = 0xfff;
+    transfer(0x8a01, 0xd0);
+    check(!transfer(0x8a01, 0) && !transfer(0x8201, 0), "released X");
     transfer(0x8a01, 0x90);
     check(transfer(0x8a01, 0) == 0x7f && transfer(0x8201, 0) == 0xf8, "released Y");
     transfer(0x8802, 0x03);
@@ -214,16 +314,28 @@ static void serial(Bench& b) {
         transfer(0x8900, bank);
         transfer(0x8900, 0);
         uint16_t crc = 0xffff;
+        uint8_t settings[112];
         for (int i = 0; i < 112; ++i) {
             auto byte = transfer(0x8900, 0);
-            if (i == 0x62) check(byte == 255, "calibration x");
-            if (i == 0x63) check(byte == 191, "calibration y");
+            settings[i] = byte;
             crc ^= byte;
             for (int j = 0; j < 8; ++j) crc = (crc >> 1) ^ ((crc & 1) ? 0xa001 : 0);
         }
         check(transfer(0x8900, 0) == (bank & 1) && transfer(0x8900, 0) == 0, "update count");
         check(transfer(0x8900, 0) == (crc & 255u) && transfer(0x8100, 0) == (crc >> 8u),
               "synthetic settings CRC");
+        // Apply the guest's one-based conversion, including the last
+        // pixel beyond the representable horizontal calibration range.
+        auto half = [&](int i) { return settings[i] | settings[i+1] << 8; };
+        for (int axis : {0, 1}) {
+            int a1 = half(0x58+2*axis), a2 = half(0x5e + 2*axis);
+            int p1 = settings[0x5c+axis], p2 = settings[0x62+axis];
+            check(a2 > a1 && p1 == 1 && p2 == (axis ? 191 : 255), "touch reference points");
+            for (int pixel = 0; pixel < (axis ? 192 : 256); ++pixel) {
+                int raw = 256 + pixel*(axis ? 18 : 14);
+                check((raw-a1)*(p2-p1)/(a2-a1) + p1-1 == pixel, "touchscreen pixel offset");
+            }
+        }
     }
 }
 
@@ -231,10 +343,12 @@ int main() {
     try {
         Bench b;
         timers(b);
+        timer_edges(b);
         keypad(b);
         math(b);
+        math_timing(b);
         serial(b);
-        std::puts("PASS: DS timers, keypad IRQ, 4096 DIV/SQRT pairs, SPI touch, mic, power and settings");
+        std::puts("PASS: DS timers, keypad IRQ, 4096 DIV/SQRT pairs, restarts and IRQs, SPI touch, mic, power and settings");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "FAIL: %s\n", e.what());
         return 1;

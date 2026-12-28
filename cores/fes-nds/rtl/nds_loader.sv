@@ -22,7 +22,11 @@ module nds_loader (
     output logic [14:0] top_rgb, bottom_rgb,
     output logic [1:0] fault, unmapped,
     output logic [1:0][31:0] pc,
-    output logic guest_ce, drained, memory_fault,
+    output logic guest_ce, drained,
+    // Preserve the sticky fault register itself across fitting. Moving
+    // it into the fault decoder splits one reset load across several LUTs.
+    (* altera_attribute = "-name ALLOW_REGISTER_RETIMING OFF" *)
+    output logic memory_fault,
 
     output logic [29:0] axi_araddr, axi_awaddr,
     output logic [7:0] axi_arlen, axi_awlen,
@@ -37,9 +41,14 @@ module nds_loader (
 );
     localparam logic [2:0] IDLE=0, READ_ADDR=1, READ_DATA=2, WRITE=3, WRITE_RESP=4;
     logic [2:0] state;
-    logic loading, firmware_present, guest_drained, guest_fault, save_erasing;
+    logic loading, firmware_present, guest_drained, guest_fault, save_incomplete;
     logic [2:0] save_kind;
-    logic [29:0] rom_bytes, progress;
+    logic [7:0] rom_size_code;
+    // Keep every card-size bit at the loader boundary. Bank B release
+    // checks need to identify the reset path for all 30 bits individually.
+    (* altera_attribute = "-name ALLOW_REGISTER_RETIMING OFF" *)
+    logic [29:0] rom_bytes;
+    logic [29:0] progress;
     logic [3:0] covered;
     logic [15:0] boot_bytes;
     wire active = state != IDLE;
@@ -73,10 +82,10 @@ module nds_loader (
     logic [31:0] g_wstrb;
     nds_system guest (
         .clk, .running, .backing_reset, .axi_reset, .ce, .entry(ENTRY),
-        .rom_bytes, .save_kind, .firmware_present, .rtc_bcd,
+        .rom_bytes, .rom_size_code, .save_kind, .firmware_present, .rtc_bcd,
         .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
         .sample_valid, .left, .right, .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,
-        .fault, .unmapped, .pc(guest_pc), .guest_ce, .drained(guest_drained), .memory_fault(guest_fault), .save_erasing,
+        .fault, .unmapped, .pc(guest_pc), .guest_ce, .drained(guest_drained), .memory_fault(guest_fault), .save_incomplete,
         .axi_araddr(g_araddr), .axi_awaddr(g_awaddr), .axi_arlen(g_arlen), .axi_awlen(g_awlen),
         .axi_arvalid(g_arvalid), .axi_awvalid(g_awvalid), .axi_wvalid(g_wvalid), .axi_wlast(g_wlast),
         .axi_arready(axi_arready && !active), .axi_awready(axi_awready && !active),
@@ -138,7 +147,11 @@ module nds_loader (
     logic [29:0] saved_addr;
     logic [31:0] saved_data;
     logic [3:0] saved_be, saved_lanes;
-    logic write, aw_pending, w_pending, abandoned, bad_read;
+    logic write, abandoned, bad_read;
+    // Keep the address and data handshakes as separate, directly
+    // reset Bank B loads. A retimed clear can hide the pending flag.
+    (* altera_attribute = "-name ALLOW_REGISTER_RETIMING OFF" *)
+    logic aw_pending, w_pending;
     // Keep the original host mask for request identity during AXI stalls.
     wire [3:0] write_lanes = saved_be & saved_lanes;
     wire same = host_address == {2'b01,saved_addr} && host_read != host_write &&
@@ -247,16 +260,18 @@ module nds_loader (
                 firmware_present <= host_writedata[3];
             end
         end
+        // A short diagnostic upload can omit the ID. Never reuse a
+        // previous card's size in a new staging transaction.
+        if (hold || begin_load || stop) rom_size_code <= 8'h07;
         if (reset || axi_reset || begin_load) begin
             memory_fault <= 0;
             running <= 0;
         end else begin
             if (stop || guest_fault || !memory_ready) running <= 0;
             if (launch) running <= 1;
-            // A flash erase is a sequence of byte stores. AXI drain alone
-            // cannot prove the whole sector reached the save window. Loss
-            // of calibration must not erase a fault while STOP drains.
-            if (guest_fault || response_fault || (stop && running && save_erasing) ||
+            // AXI drain covers the issued beat, not the rest of a pending
+            // page write or erase. Preserve faults through calibration loss.
+            if (guest_fault || response_fault || (stop && running && save_incomplete) ||
                 (!memory_ready && (running || !guest_drained || active))) memory_fault <= 1;
         end
         if (hold || begin_load || config_write || stop || guest_fault || launch ||
@@ -274,6 +289,9 @@ module nds_loader (
                 end else covered <= covered | write_lanes;
             end
             case (saved_addr)
+                // The direct boot record identifies the physical ROM.
+                // Its capacity can exceed the exact, trimmed upload size.
+                'h3ff800: if (saved_be[1]) rom_size_code <= saved_data[15:8];
                 'h3ff900: boot_bytes[3:0]   <= boot_bytes[3:0] | saved_be;
                 'h3ffa00: boot_bytes[7:4]   <= boot_bytes[7:4] | saved_be;
                 'h3ffe24: boot_bytes[11:8]  <= boot_bytes[11:8] | saved_be;
