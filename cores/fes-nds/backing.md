@@ -13,7 +13,7 @@ The shell supplies the controller, calibration, loader and clock.
 | `00000000–007fffff` | [Machine backing offsets](README.md#backing-store), including WRAM and BIOS |
 | `00800000–008fffff` | Save bytes, with chip size and write protection handled by the card |
 | `00900000–0093ffff` | Optional 256 KiB read-only SPI firmware |
-| `00a00000–00a3ffff` | Private GX lists, two banks of 2048 × 64 bytes |
+| `00a00000–00afffff` | Private GX lists, two banks of 8192 × 64 bytes |
 | `20000000–3fffffff` | Plain card image, up to 512 MiB |
 
 Load the guest RAM, boot records, save and any ROM or firmware while the
@@ -45,6 +45,12 @@ register, so either half is ready for the first bus slot after the reply.
 Reset invalidates both rows even between those clocks. A successful
 write response updates only the selected bytes of the addressed row on
 a hit. Write misses leave the cache untouched.
+
+The set is address bits 12:5 XOR the concatenation of bit 29 and bits
+23:17, with bits 16:13 also folded into the upper nibble. Sixteen
+512-byte streams spaced 8 KiB apart can occupy all 256 sets at once.
+The tag still holds bits 29:13, so matching both set and tag checks
+the entire physical line address.
 
 For RAM the bridge reconstructs the low line address from the registered
 set and tag. It compares the result directly with the RAM address in
@@ -82,8 +88,14 @@ cause a refill.
 The [triangle transfer port](rtl/nds_video_transfer.sv) runs on the
 user clock. It holds each beat until `gx_valid && gx_ready`, independently
 of guest time. Each triangle occupies two little-endian 32-byte beats.
-The second beat has 124 payload bits and 132 zero bits. Both writes use
-all 32 byte enables. This area needs no preload. An empty front list
+Bit 14 of the beat index selects the list, bits 13:1 select the
+triangle, and bit 0 selects its half. The [polygon and vertex
+limits](README.md) bound each list to at most 6144 triangles.
+The second beat has 124 payload bits and 132 zero bits. The reader
+starts at an even beat and follows each first response with its odd
+neighbour on the next clock. The bridge reads them in one transaction
+and accepts consecutive responses. Both writes still have their own
+response and use all 32 byte enables. This area needs no preload. An empty front list
 after reset and a write barrier at swap prevent reads of stale entries.
 The equal numerical offset of an FV56 capture in HPS memory refers to
 a different physical bank.
@@ -98,14 +110,16 @@ The machine can wait for an available write slot or for the next sorted
 triangle. The wait freezes guest time, including audio, timers and LCD.
 The scanner and transfer port keep running. A simultaneous store and
 empty raster queue allow reads until the raster has its next entry.
-VBlank invalidates queued references and drains an outstanding read
-without refilling the new frame. A write in progress finishes both beats.
+VBlank invalidates queued references and drains both beats of an
+outstanding read without refilling the new frame. A write in progress
+finishes both beats.
 
 ## AXI and reset
 
 Use one clock, a fixed ID, 30-bit byte addresses, 256-bit data, 32 byte
-strobes, INCR bursts and size 5. Each transaction is a single aligned beat
-with length zero. Wire both two-bit response fields and `RLAST` from the
+strobes, INCR bursts and size 5. GX reads start on a 64-byte boundary
+with `ARLEN=1`. Every other transaction is a single aligned beat with
+length zero. Wire both two-bit response fields and `RLAST` from the
 controller. The bridge holds AW and W independently through backpressure.
 Only one transaction can be outstanding, so a subsequent read cannot pass
 a pending write.
@@ -119,9 +133,11 @@ a pending write.
   if only its address or data had been accepted. Read replies are discarded.
   Keep `reset` high and wait for `drained` before changing the memory owner
   or contents. Pausing `ce` alone can leave a completed reply pending.
-* A non-OKAY response or missing `RLAST` sets sticky `fault`
-  (`memory_fault` on the system). No guest success is reported. A malformed
-  read still needs its last beat to drain. A guest reset clears the fault.
+* A non-OKAY response or early or missing `RLAST` sets sticky `fault`
+  (`memory_fault` on the system). A fault prevents completion of the
+  transaction. A malformed read still needs its last beat to drain.
+  A guest reset clears the bridge fault. The loader independently latches
+  the failing response even when STOP already holds the guest in reset.
   If the controller never responds, recovery requires resetting both ends.
 
 ## Verification
@@ -131,13 +147,18 @@ Run `make build/backing/Vnds_backing && build/backing/Vnds_backing` in
 software memories and checks masked writes, colliding tags, a hot instruction
 stream, fetches after idle gaps, card bounds, simultaneous firmware and
 RAM requests, independent AXI stalls, half changes during arbitration,
-reset between fill rows or write handshakes, errors and 12,288 seeded
-mixed transfers. After an immediate or paused refill it reads eight RAM
+reset between fill rows or write handshakes, errors and 24,576 seeded
+mixed guest transfers. Half of those run alongside GX traffic. The test
+checks the address and both responses of each GX burst, including
+consecutive beats, stalls, reset between beats and malformed responses.
+After an immediate or paused refill it reads eight RAM
 words in eight consecutive clocks, starting in the opposite half. It also
 checks the first slot for a trimmed card word and a save byte, and changes
 the arbitration winner during a refill. The cache and bridge have no
 dependency on generated EMIF files.
 
-These are functional tests. Real-time throughput, cache conflict rates for
-guest workloads, FPGA resource use and board timing still need measurement.
-The board loader, persistent save export and display path remain shell work.
+The [loader test](sim/loader.cpp) stops a running ARM9 program between
+GX beats and checks the final response during drain. The [board session
+test](sim/session.cpp) checks both banks with Cube and Parquet and
+compares the display output. These functional checks do not measure real-time
+throughput or establish board timing.

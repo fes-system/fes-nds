@@ -77,7 +77,7 @@ module nds_loader (
     assign pc = running ? guest_pc : ENTRY;
     logic [29:0] g_araddr, g_awaddr;
     logic [7:0] g_arlen, g_awlen;
-    logic g_arvalid, g_awvalid, g_wvalid, g_wlast, g_bready, g_rready;
+    logic g_arvalid, g_awvalid, g_wvalid, g_wlast, g_bready, g_rready, g_response_fault;
     logic [255:0] g_wdata;
     logic [31:0] g_wstrb;
     nds_system guest (
@@ -86,6 +86,7 @@ module nds_loader (
         .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
         .sample_valid, .left, .right, .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,
         .fault, .unmapped, .pc(guest_pc), .guest_ce, .drained(guest_drained), .memory_fault(guest_fault), .save_incomplete,
+        .response_fault(g_response_fault),
         .axi_araddr(g_araddr), .axi_awaddr(g_awaddr), .axi_arlen(g_arlen), .axi_awlen(g_awlen),
         .axi_arvalid(g_arvalid), .axi_awvalid(g_awvalid), .axi_wvalid(g_wvalid), .axi_wlast(g_wlast),
         .axi_arready(axi_arready && !active), .axi_awready(axi_awready && !active),
@@ -174,8 +175,10 @@ module nds_loader (
     wire failed = write ? |axi_bresp : bad_read || |axi_rresp;
     // STOP freezes the guest before it drains. Observe the shared AXI
     // handshakes here too, including a failed response on the STOP edge.
-    wire response_fault = (axi_bvalid && axi_bready && |axi_bresp) ||
-                          (axi_rvalid && axi_rready && (!axi_rlast || |axi_rresp));
+    // Host transfers have one beat. The guest checks its own beat
+    // count through the final response, including after a STOP.
+    wire response_fault = g_response_fault || (active && axi_bvalid && axi_bready && |axi_bresp) ||
+                          (take_r && (!axi_rlast || |axi_rresp));
     wire reject = active && (abandoned || !same || hold);
     always_ff @(posedge clk) begin
         // The shared port reset cancels both AXI endpoints. Clear the

@@ -10,7 +10,8 @@
 #include <unordered_map>
 
 constexpr uint32_t rom = 0x20000000, save = 0x00800000, firmware = 0x00900000;
-constexpr uint32_t gxBase = 0x00a00000, gxLimit = 0x00a40000;
+constexpr uint32_t gxBase = 0x00a00000, gxLimit = 0x00b00000;
+constexpr unsigned gxBeats = (gxLimit-gxBase)/32, gxBank = gxBeats/2;
 enum Channel { AR=1, AW=2, W=4, R=8, B=16, all=31 };
 
 static void check(bool ok, const char* message) {
@@ -39,10 +40,10 @@ struct Bench {
     Vnds_backing d;
     Memory external, reference;
     std::mt19937 rnd{0x9b7ac4};
-    bool ar=false, aw=false, w=false;
+    bool ar=false, aw=false, w=false, gx_burst=false, lower=false;
     uint32_t read_addr=0, write_addr=0, strb=0;
     std::array<uint32_t,8> data{};
-    unsigned held=0, reads=0, writes=0;
+    unsigned held=0, reads=0, writes=0, gx_reads=0, gx_beats=0;
     unsigned nr=0, nc=0, ns=0, ng=0, stalls=0;
 
     Bench() {
@@ -50,7 +51,6 @@ struct Bench {
         d.rom_bytes = rom;
         d.mem_valid = d.rom_valid = d.save_valid = d.firmware_present = d.gx_valid = 0;
         d.axi_rresp = d.axi_bresp = 0;
-        d.axi_rlast = 1;
         tick(false);
         d.reset = d.axi_reset = 0;
     }
@@ -67,7 +67,7 @@ struct Bench {
         d.firmware_present=1; d.firmware_addr=addr;
     }
     void geometry(unsigned index, bool write=false) {
-        check(index<8192 && !d.gx_valid,"overlapping GX requests");
+        check(index<gxBeats && !d.gx_valid && (write || !(index&1)),"invalid GX request");
         d.gx_valid=1; d.gx_addr=index; d.gx_write=write;
         for (int i=0; i<8; ++i) d.gx_wdata[i]=rnd();
     }
@@ -79,16 +79,17 @@ struct Bench {
         d.reset=d.axi_reset=0;
     }
 
-    void tick(bool enable=true, unsigned allow=all) {
+    void tick(bool enable=true, unsigned allow=all, bool wrong_last=false) {
         d.clk=0;
         if (d.axi_reset) {
-            ar=aw=w=false;
+            ar=aw=w=gx_burst=lower=false;
             held=0;
         }
         d.axi_arready=!!(allow&AR);
         d.axi_awready=!!(allow&AW);
         d.axi_wready=!!(allow&W);
         d.axi_rvalid=ar && (allow&R);
+        d.axi_rlast=wrong_last ? lower : !lower;
         d.axi_bvalid=aw && w && (allow&B);
         if (ar) for (int i=0; i<8; ++i) d.axi_rdata[i]=external.word(read_addr+4*i);
         d.bus_ce=0;
@@ -100,8 +101,14 @@ struct Bench {
         if (d.axi_reset)
             check(!d.axi_awvalid && !d.axi_wvalid && !d.axi_arvalid,"controller reset");
         if (d.drained) check(!ar && !aw && !w && !held,"drain reported during a transfer");
-        check(!d.axi_arlen && !d.axi_awlen && d.axi_wlast,"wrong line length");
+        check(!d.axi_awlen && d.axi_wlast,"wrong write length");
         check(!(d.axi_arvalid && (d.axi_awvalid || d.axi_wvalid)),"concurrent AXI owners");
+        const bool take_r=d.axi_rvalid && d.axi_rready;
+        const bool take_b=d.axi_bvalid && d.axi_bready;
+        // The loader must see individual response faults even on STOP
+        // and while the bridge discards the old guest's replies.
+        check(bool(d.response_fault)==((take_r && (wrong_last || d.axi_rresp)) ||
+                                      (take_b && d.axi_bresp)),"wrong AXI response fault pulse");
 
         // Remember each independently stalled address or write payload.
         if (held&AR) check(d.axi_arvalid && d.axi_araddr==read_addr,"AR changed under stall");
@@ -114,7 +121,15 @@ struct Bench {
         if (d.axi_arvalid) {
             check(!ar && !aw && !w && !(d.axi_araddr&31),"invalid read command");
             read_addr=d.axi_araddr;
-            if (d.axi_arready) { ar=true; ++reads; }
+            gx_burst=read_addr>=gxBase && read_addr<gxLimit;
+            check(d.axi_arlen==unsigned(gx_burst) && !(gx_burst && (read_addr&32)),
+                  "wrong AR length or unaligned GX pair");
+            if (d.axi_arready) {
+                ar=true;
+                lower=gx_burst;
+                ++reads;
+                if (gx_burst) ++gx_reads;
+            }
             else held|=AR;
         }
         if (d.axi_awvalid) {
@@ -132,8 +147,7 @@ struct Bench {
             else held|=W;
         }
         stalls+=held!=0;
-        if (d.axi_rvalid && d.axi_rready && d.axi_rlast) ar=false;
-        if (d.axi_bvalid && d.axi_bready) {
+        if (take_b) {
             if (!d.axi_bresp) for (int i=0; i<8; ++i)
                 external.store(write_addr+4*i,data[i],(strb>>(4*i))&15);
             aw=w=false;
@@ -152,12 +166,19 @@ struct Bench {
                     reference.store(a+4*i,data[i],15);
                 }
             } else {
-                check(d.axi_rvalid && d.axi_rready && d.axi_rlast && !d.axi_rresp && read_addr==a,
+                check(take_r && gx_burst && !d.response_fault && read_addr==a &&
+                      d.axi_rlast==(d.gx_addr&1),
                       "early, failed or misdirected GX read");
                 for (int i=0; i<8; ++i)
                     check(d.gx_rdata[i]==reference.word(a+4*i),"GX read lane");
             }
             ++ng;
+        }
+        if (take_r) {
+            if (gx_burst) ++gx_beats;
+            ar=!d.axi_rlast;
+            lower=false;
+            if (ar) read_addr+=32;
         }
         check(m+c+s<=1,"multiple guest responses");
         if (m || c || s) check(!d.reset && !d.fault && d.firmware_ready,"unusable guest response");
@@ -195,7 +216,10 @@ struct Bench {
         if (d.bus_ce && m) d.mem_valid=0;
         if (d.bus_ce && c) d.rom_valid=0;
         if (d.bus_ce && s) d.save_valid=0;
-        if (g) d.gx_valid=0;
+        if (g) {
+            if (!d.gx_write && !(d.gx_addr&1)) ++d.gx_addr;
+            else d.gx_valid=0;
+        }
     }
 
     void finish() {
@@ -224,9 +248,9 @@ static void cache(Bench& b) {
         b.ram(i*4); b.finish();
     }
     check(b.reads==before+16,"write-through line lost");
-    b.ram(0x2000); b.finish(); // conflict with address zero
+    b.ram(0x2200); b.finish(); // conflict with address zero
     b.ram(0,5,0xaabbddee); b.finish(); // a miss must not update the colliding tag
-    b.ram(0x2000); b.finish();
+    b.ram(0x2200); b.finish();
     b.ram(0); b.finish();
     check(b.reads==before+18,"conflict or write miss allocation");
     for (unsigned a : {0x3ffffcu,0x400000u,0x410000u,0x430000u,0x434000u,0x7ffffcu}) {
@@ -259,13 +283,23 @@ static void cache(Bench& b) {
     check(b.reads==before+1,"save line failed to retain byte writes");
 }
 
-// Exercise every high RAM bit folded into the set. All 64 banks
-// below alias the same physical set, as do the ROM and save probes.
+// Exercise all ten RAM tag bits. First fill all 256 sets with sixteen
+// streams one cache length apart. Then probe collisions at set zero.
 static void ram_tags(Bench& b) {
     b.reset();
     unsigned before=b.reads;
-    for (unsigned bank=0; bank<64; ++bank) {
-        const unsigned addr=(bank<<17) | (bank<<5);
+    for (unsigned pass=0; pass<2; ++pass)
+        for (unsigned offset=0; offset<512; offset+=32)
+            for (unsigned bank=0; bank<16; ++bank) {
+                b.ram((bank<<13)+offset+16*pass);
+                b.finish();
+            }
+    check(b.reads==before+256,"8 KiB streams evicted each other");
+    b.reset();
+    before=b.reads;
+    for (unsigned bank=0; bank<1024; ++bank) {
+        const unsigned set=(bank>>4) ^ ((bank&15)<<4);
+        const unsigned addr=(bank<<13) | (set<<5);
         b.ram(addr); b.finish();
         check(b.reads==++before,"colliding RAM bank looked like a hit");
         for (unsigned offset : {28u,4u,16u,12u}) {
@@ -347,7 +381,7 @@ static void halves(Bench& b) {
         check(b.reads==reads+2,"masked store lost a half");
 
         // Interrupt the deposit edge with a new image at a colliding tag.
-        unsigned next=first+0x2000;
+        unsigned next=first+0x2200;
         b.tick(false);
         b.ram(next);
         for (int n=0; n<3 && !b.ar; ++n) b.tick();
@@ -539,17 +573,49 @@ static void errors(Bench& b) {
         if (error==0) { b.d.axi_bresp=2; b.backup(27,true,0x42); }
         if (error==1) { b.d.axi_rresp=3; b.ram(4); }
         if (error==2) { b.d.axi_rresp=2; b.flash(0x12); }
-        if (error==3) { b.d.axi_rlast=0; b.card(0); }
-        for (int n=0; n<12 && !b.d.fault; ++n) b.tick();
+        if (error==3) b.card(0);
+        for (int n=0; n<12 && !b.d.fault; ++n) b.tick(true,all,error==3);
         check(b.d.fault && !b.d.firmware_ready,"missing AXI fault");
         b.d.axi_rresp=b.d.axi_bresp=0;
-        b.d.axi_rlast=1;
         for (int i=0; i<6; ++i) b.tick();
         check(b.d.fault && b.d.drained && !b.d.mem_ready && !b.d.save_ready && !b.d.rom_ready,
               "failed response escaped or AXI remained stuck");
     }
     b.reset();
     b.ram(4); b.finish();
+}
+
+static void gx_pairs(Bench& b) {
+    // Maximal pair in bank 1. Stall AR, then issue consecutive responses
+    // or leave a hole between them. The RAM miss only gets CE on beat 0.
+    for (unsigned gap : {0u,7u}) {
+        b.reset();
+        unsigned reads=b.reads, bursts=b.gx_reads, beats=b.gx_beats, completed=b.ng;
+        b.geometry(gxBeats-2);
+        b.tick(false);
+        b.ram(0x140);
+        b.tick(false,0); b.tick(false,0);
+        check(b.held==AR && b.read_addr==gxLimit-64,"GX pair did not hold AR");
+        b.tick(false,AR);
+        check(b.ar && b.gx_reads==bursts+1 && b.lower,"missing two-beat read");
+        b.tick(true,R);
+        check(b.ar && b.gx_beats==beats+1 && b.ng==completed+1 && b.d.gx_valid &&
+              b.d.gx_addr==gxBeats-1 && b.d.mem_valid,"first beat or guest reservation lost");
+        for (unsigned i=0; i<gap; ++i) {
+            b.tick(false,AR|AW|W);
+            check(b.ar && !b.d.drained && b.d.gx_valid && b.d.gx_addr==gxBeats-1 &&
+                  b.ng==completed+1,"upper GX beat did not wait");
+        }
+        b.tick(false,R);
+        check(!b.ar && !b.d.gx_valid && b.ng==completed+2 && b.gx_beats==beats+2 &&
+              b.reads==reads+1,"GX pair needed another address or missed RLAST");
+        b.geometry(2);
+        b.tick(false); b.tick(false,AR);
+        check(b.ar && b.read_addr==0x140,"queued guest miss bypassed by next GX pair");
+        b.finish();
+        check(b.reads==reads+3 && b.gx_reads==bursts+2 && b.gx_beats==beats+4 &&
+              b.ng==completed+4,"extra command or lost delivery after guest grant");
+    }
 }
 
 static void gx_traffic(Bench& b) {
@@ -561,7 +627,8 @@ static void gx_traffic(Bench& b) {
     b.tick(); b.tick(); b.tick(); b.tick(false);
     check(b.d.mem_ready && b.d.mem_valid,"expected held RAM response");
     unsigned reads=b.reads, writes=b.writes;
-    for (bool write : {true,false}) for (unsigned index : {0u,1u,4095u,4096u,8191u}) {
+    unsigned beats=b.gx_beats;
+    auto held_reply = [&](unsigned index, bool write) {
         b.geometry(index,write);
         for (int i=0; i<32 && b.d.gx_valid; ++i) {
             b.tick(false,i%3==1 ? AR|W : all);
@@ -569,9 +636,20 @@ static void gx_traffic(Bench& b) {
                   "GX disturbed pending RAM reply");
         }
         check(!b.d.gx_valid,"GX blocked by held RAM reply");
+    };
+    // Write all pairs before reading any. Distinguish the old bank and
+    // range boundaries from the new bank bit and both final triangles.
+    constexpr std::array<unsigned,8> pairs{0,4094,4096,8190,8192,gxBank-2,gxBank,gxBeats-2};
+    for (unsigned index : pairs) {
+        held_reply(index,true);
+        held_reply(index+1,true);
     }
+    for (unsigned index : pairs) held_reply(index,false);
     b.tick();
-    check(!b.d.mem_valid && b.reads==reads+5 && b.writes==writes+5,"GX range or beat count");
+    check(!b.d.mem_valid && b.reads==reads+pairs.size() && b.gx_beats==beats+2*pairs.size() &&
+          b.writes==writes+2*pairs.size(),"GX range or beat count");
+    reads=b.reads;
+    writes=b.writes;
 
     // Keep serving all eight hot instruction words under AXI stalls.
     // The final guest and GX transfers complete on exactly the same edge.
@@ -579,34 +657,34 @@ static void gx_traffic(Bench& b) {
     b.tick(false); b.tick(false);
     for (int i=0; i<8; ++i) {
         b.ram(hot+4*i);
-        b.tick(true,i==7 ? R : 0);
+        b.tick(true,i>=6 ? R : 0);
         check(!b.d.mem_valid && bool(b.d.gx_valid)==(i!=7),"hot hit blocked by GX");
     }
 
     // A masked store arrives between W and AW. Give the guest only
     // this one bus edge. Both GX and firmware must subsequently progress
     // while the completed store waits for the next bus edge.
-    b.geometry(4096,true); b.tick(false);
+    b.geometry(gxBank,true); b.tick(false);
     b.ram(hot+20,6,0xdeadbeef);
     b.tick(true,W);
     check(b.w && !b.aw && b.d.mem_valid,"missing overlapping GX and guest stores");
     b.tick(false,AW); b.tick(false,B);
     check(!b.d.gx_valid && !b.d.drained,"queued store lost");
     b.flash(0x1234);
-    b.geometry(4096);
+    b.geometry(gxBank);
     for (int i=0; i<20; ++i) b.tick(false);
     check(b.d.mem_ready && b.d.mem_valid && b.d.firmware_ready && !b.d.gx_valid,
           "guest store, firmware or GX starved while paused");
     b.tick();
     b.ram(hot+20); b.finish();
-    check(b.reads==reads+8 && b.writes==writes+7,"GX evicted a guest cache line");
+    check(b.reads==reads+3 && b.writes==writes+2,"GX evicted a guest cache line");
 
     // A miss can also become locked only during another client's beat.
     // Present competing GX requests at every idle slot, with no more CE.
     b.geometry(0); b.tick(false);
     b.ram(0x400000); b.tick(false,0); b.tick(true,AR);
     for (int i=0; i<24; ++i) {
-        if (!b.d.gx_valid) b.geometry(i);
+        if (!b.d.gx_valid) b.geometry(2*i);
         b.tick(false);
     }
     check(b.d.mem_ready && b.d.mem_valid && b.d.mem_rdata==b.reference.word(0x400000),
@@ -618,7 +696,7 @@ static void gx_recovery(Bench& b) {
     for (unsigned subset : {0u,unsigned(AW),unsigned(W),unsigned(AW|W)}) {
         b.reset();
         unsigned writes=b.writes, completed=b.ng;
-        b.geometry(8191,true);
+        b.geometry(gxBeats-1,true);
         b.tick(false); b.tick(false,subset);
         check(b.aw==bool(subset&AW) && b.w==bool(subset&W),"GX split not exercised");
         // Poison the live request. The old payload must still reach
@@ -630,49 +708,88 @@ static void gx_recovery(Bench& b) {
         b.d.gx_addr=0;
         b.reset();
         check(!b.d.drained && !b.d.firmware_ready,"warm reset forgot GX write");
-        b.geometry(8191); b.finish();
-        check(b.writes==writes+1 && b.ng==completed+1,"stale GX reply or duplicate write");
+        b.geometry(gxBeats-2); b.finish();
+        check(b.writes==writes+1 && b.ng==completed+2,"stale GX reply or duplicate write");
     }
-    for (bool accepted : {false,true}) {
+    // Warm reset with AR stalled, AR accepted or the upper beat pending.
+    // A replacement request waits until the entire old burst has drained.
+    for (unsigned stage=0; stage<3; ++stage) {
         b.reset();
-        unsigned writes=b.writes;
+        unsigned writes=b.writes, bursts=b.gx_reads, beats=b.gx_beats;
         b.geometry(2); b.tick(false);
-        b.ram(0x100,15,b.rnd()); b.tick(true,accepted ? AR : 0);
+        b.ram(0x100,15,b.rnd()); b.tick(true,stage ? AR : 0);
+        if (stage==2) b.tick(false,R);
+        check(b.gx_beats==beats+(stage==2),"wrong GX reset phase");
+        unsigned completed=b.ng;
         b.reset(); // the reserved guest store never reached AXI
-        b.geometry(3); b.ram(0x100); b.finish();
-        check(b.writes==writes,"queued guest store survived reset");
+        check(!b.d.drained && !b.d.firmware_ready,"warm reset abandoned GX burst");
+        b.geometry(4); b.ram(0x100); b.finish();
+        check(b.writes==writes && b.ng==completed+2 && b.gx_reads==bursts+2 &&
+              b.gx_beats==beats+4,"warm reset lost burst, leaked reply or issued queued store");
     }
     b.geometry(0,true); b.tick(false); b.tick(false,W);
     b.reset(true);
     b.geometry(0); b.finish();
 
-    for (int error=0; error<3; ++error) {
+    b.geometry(6); b.tick(false); b.tick(false,AR); b.tick(false,R);
+    b.reset(true); // controller reset also abandons an accepted pair
+    b.geometry(8); b.finish();
+
+    // A rejected beat is still reported on STOP itself or afterwards
+    // in discard. A valid tail cannot escape to the next guest.
+    for (bool on_reset : {false,true}) {
         b.reset();
+        unsigned completed=b.ng, beats=b.gx_beats;
+        b.geometry(20); b.tick(false); b.tick(false,AR);
+        if (!on_reset) b.reset();
+        b.d.reset=on_reset;
+        b.d.gx_valid=0;
+        b.d.axi_rresp=2;
+        b.tick(false,R);
+        b.d.axi_rresp=0;
+        b.d.reset=0;
+        check(b.ar && !b.d.drained && !b.d.firmware_ready && b.gx_beats==beats+1,
+              "failed first beat escaped warm drain");
+        b.geometry(22);
+        b.tick(false,R);
+        check(!b.ar && b.ng==completed && !b.d.fault,"discarded GX beat poisoned restart");
+        b.finish();
+        check(b.ng==completed+2,"fresh pair failed after discarded error");
+    }
+
+    enum Failure { write_error, lower_error, upper_error, early_last, missing_last };
+    for (Failure error : {write_error,lower_error,upper_error,early_last,missing_last}) {
+        b.reset();
+        b.geometry(42,error==write_error); b.tick(false); b.tick(false);
+        if (error==upper_error || error==missing_last) {
+            b.tick(false,R);
+            check(b.ar && b.d.gx_valid && b.d.gx_addr==43,"upper fault missed first beat");
+        }
         unsigned completed=b.ng;
-        b.geometry(42,error==0); b.tick(false); b.tick(false);
-        if (error==0) b.d.axi_bresp=2;
-        if (error==1) b.d.axi_rresp=3;
-        if (error==2) b.d.axi_rlast=0;
+        if (error==write_error) b.d.axi_bresp=2;
+        if (error==lower_error || error==upper_error) b.d.axi_rresp=3;
         b.ram(0x104,15,b.rnd());
-        b.tick();
+        b.tick(true,all,error==early_last || error==missing_last);
         check(b.d.fault && !b.d.firmware_ready,"missing GX fault");
+        check(b.ar==(error==lower_error || error==missing_last),"wrong fault drain length");
         unsigned reads=b.reads, writes=b.writes;
-        b.d.axi_rresp=b.d.axi_bresp=0; b.d.axi_rlast=1;
+        b.d.axi_rresp=b.d.axi_bresp=0;
         for (int i=0; i<10; ++i) b.tick();
         check(b.d.fault && b.d.drained && b.d.gx_valid && b.ng==completed &&
               b.d.mem_valid && b.reads==reads && b.writes==writes,"GX fault retried, leaked or stuck");
+        b.reset();
+        b.geometry(42); b.finish();
+        check(b.ng==completed+2,"bad restart pair after GX fault");
     }
-    b.reset();
-    b.geometry(42); b.finish();
 }
 
 static void mixed(Bench& b, bool with_gx=false) {
     unsigned target=4096, mem=b.nr, cart=b.nc, backup=b.ns;
-    unsigned geometry=b.ng;
+    unsigned geometry=b.ng, bursts=b.gx_reads, beats=b.gx_beats;
     b.d.rom_bytes=0x10003;
     b.flash(17);
     for (unsigned n=0; n<500000; ++n) {
-        if (with_gx && !b.d.gx_valid) b.geometry(b.rnd()%8192,n&1);
+        if (with_gx && !b.d.gx_valid) b.geometry(b.rnd() & ((n&1) ? gxBeats-1 : gxBeats-2),n&1);
         if (!b.d.mem_valid && b.nr-mem<target) {
             unsigned base=b.rnd()%2 ? 0x400000 : 0;
             unsigned address=base+(b.rnd()&0xffc);
@@ -690,7 +807,11 @@ static void mixed(Bench& b, bool with_gx=false) {
         if (b.d.bus_ce && !(b.rnd()%17)) b.flash(b.rnd()&0x3ffff);
         if (b.nr-mem==target && b.nc-cart==target && b.ns-backup==target) {
             b.finish();
-            if (with_gx) check(b.ng-geometry>=target,"GX starved under mixed traffic");
+            if (with_gx) {
+                unsigned pairs=b.gx_reads-bursts;
+                check(pairs && b.gx_beats-beats==2*pairs,"partial GX burst under contention");
+                check(b.ng-geometry>=target+pairs,"GX commands starved under mixed traffic");
+            }
             check(b.external.changes==b.reference.changes,"unintended physical write");
             check(b.stalls>1000,"missing independent AXI backpressure");
             return;
@@ -713,11 +834,13 @@ int main() try {
     refill_ports(b);
     arbitration(b);
     gaps(b);
+    gx_pairs(b);
     gx_traffic(b);
     gx_recovery(b);
     mixed(b,true);
     std::cout << "PASS LPDDR4 bridge, 128 hot words in 128 bus slots, 32 hot fetches after gaps, "
               << "24576 mixed guest transfers, " << b.ng << " GX transfers, "
+              << b.gx_reads << " GX read bursts, " << b.gx_beats << " GX read beats, "
               << b.reads << " AXI reads, " << b.writes << " writes, " << b.stalls
               << " stalled cycles, firmware, coherency, reset drain and faults\n";
 } catch (const std::exception& e) {

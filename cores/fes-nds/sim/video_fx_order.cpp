@@ -173,6 +173,21 @@ int main() {
             edge.push_back({i,1,i==0 ? 2u : 0u,2,false,false,false});
         fill(edge,manual);
         verify(edge,manual);
+
+        // Stress both RAMs beyond the guest's vertex budget. The first
+        // short fan places group 1024 at 4095. The final singleton starts
+        // at 8190, making the largest representable length on swap.
+        List wide;
+        constexpr unsigned counts[] = {2,8,5,1};
+        for (unsigned g=0; g<2048; ++g) {
+            unsigned n=g ? counts[g%4] : 1;
+            unsigned top=rng()%512, bottom=top+rng()%(512-top);
+            wide.push_back({sizeOf(wide),n,top,bottom,bool(g&2),n==2,bool(g&4)});
+        }
+        auto tied=make(8191,4,true);
+        fill(wide,manual);
+        verify(wide,manual,tied);
+        verify(tied,!manual);
     }
 
     // Interrupt both RAM directions with delayed reads/writes pending.

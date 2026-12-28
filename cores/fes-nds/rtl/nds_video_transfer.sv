@@ -4,21 +4,21 @@
 module nds_video_transfer (
     input  logic clk, reset, flush, front,
     input  logic store_pending, store,
-    input  logic [10:0] store_index,
+    input  logic [12:0] store_index,
     input  logic [379:0] store_data,
     output logic store_ready,
     input  logic load_valid,
-    input  logic [10:0] load_index,
+    input  logic [12:0] load_index,
     output logic load_ready,
     output logic [379:0] load_data,
     output logic gx_valid, gx_write,
-    output logic [12:0] gx_addr,
+    output logic [14:0] gx_addr,
     output logic [255:0] gx_wdata,
     input  logic gx_ready,
     input  logic [255:0] gx_rdata
 );
     logic active, writing, upper, stale;
-    logic [11:0] entry;
+    logic [13:0] entry;
     logic [379:0] packet;
     assign gx_valid = active && !reset;
     assign gx_write = active && writing;
@@ -57,12 +57,12 @@ module nds_video_transfer (
             upper <= 0;
             stale <= 0;
         end else if (active) begin
-            // A flush cannot withdraw a presented beat. Drain the old
-            // read without issuing its other half. Writes always finish
-            // both halves in the bank sampled at store acceptance.
+            // Both halves of a read share one AXI request. Always take
+            // its second beat, even after a flush. Stale data never
+            // reaches the cache. Neither kind of transfer changes banks.
             if (flush && !writing) stale <= 1;
             if (gx_ready) begin
-                if (upper || (!writing && (flush || stale))) active <= 0;
+                if (upper) active <= 0;
                 else upper <= 1;
             end
         end

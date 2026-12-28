@@ -63,7 +63,7 @@ struct Identity {
 
 static void write(const std::string& path, Machine& m, const Identity& id) {
     Writer out;
-    out << std::string("FES-NDS-3") << id.executable << id.rom << id.bios
+    out << std::string("FES-NDS-4") << id.executable << id.rom << id.bios
         << id.firmware << id.capacity;
     out << m.frames << m.ticks << m.waits << m.noise << m.blowing << m.stalls;
     // A stopped raster needs both the last complete screen and the prefix
@@ -95,7 +95,7 @@ static void restore(const std::string& path, Machine& m, const Identity& id, boo
     in >> length;
     check(length == sizeof(tag), "invalid checkpoint");
     in.read(tag, sizeof(tag));
-    check(std::memcmp(tag, "FES-NDS-3", sizeof(tag)) == 0, "invalid checkpoint");
+    check(std::memcmp(tag, "FES-NDS-4", sizeof(tag)) == 0, "invalid checkpoint");
     uint64_t executable, rom, bios, firmware, capacity;
     in >> executable >> rom >> bios >> firmware >> capacity;
     check(id.executable == executable, "checkpoint requires the original simulator executable");

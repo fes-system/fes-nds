@@ -36,7 +36,7 @@ int main() {
         d.clk = 1;
         d.eval();
         // Poison unused table entries with an always-visible shadow.
-        Fan f = address<list.size() ? list[address] : Fan{2040,8,0,511,true,true};
+        Fan f = address<list.size() ? list[address] : Fan{8184,8,0,511,true,true};
         d.ordered_first = f.first;
         d.ordered_count_minus_one = f.count-1;
         d.ordered_top = f.top;
@@ -115,6 +115,16 @@ int main() {
             for (auto& f : full) f.shadow=true;
             verify(full,0,stall);
         }
+        // Synthetic table spanning all 13 index bits in 2048 groups.
+        // The middle fan crosses 4095 and the held last member is 8191.
+        List wide;
+        for (unsigned g=0, first=0; g<2048; ++g) {
+            unsigned n=g==0 ? 3 : g==2047 ? 5 : 4;
+            wide.push_back({first,n,190+(g&1),191,false,false});
+            first+=n;
+        }
+        verify(wide,191,stall);
+        verify(wide,190,stall);
         for (unsigned trial=0; trial<256; ++trial) {
             List list;
             unsigned size=rng()%2049;
@@ -156,7 +166,7 @@ int main() {
         }
         verify(edges,0,false);
     }
-    if (worst!=2049) throw std::runtime_error("missing full capacity");
+    if (worst!=8193) throw std::runtime_error("missing full capacity");
     std::printf("PASS GX row scan, %u scans, %u triangles, %u skipped groups, %u stalls, "
                 "longest %u unstalled clocks, replacement and reset\n",
                 scans,entries,misses,stalls,worst);

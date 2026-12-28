@@ -159,7 +159,7 @@ check-bootstrap:
 build/panels.nds: build/arm9.bin build/arm7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/arm7.bin $@
 
-build/cube.nds build/overload.nds build/gxdma.nds build/wdepth.nds build/kites.nds build/ribbons.nds build/regatta.nds: build/%.nds: build/%9.bin build/arm7.bin diagnostic/image.py
+build/cube.nds build/overload.nds build/parquet.nds build/gxdma.nds build/wdepth.nds build/kites.nds build/ribbons.nds build/regatta.nds: build/%.nds: build/%9.bin build/arm7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/arm7.bin $@
 
 # A trimmed 32 MiB card. The seven-byte marker starts at 0x004001f8.
@@ -182,7 +182,7 @@ $(SIM): $(RTL) $(ARM) $(LOADER_HEADER) sim/machine.cpp sim/gx_store.h sim/panels
 		-CFLAGS "-std=c++17 -I$(RUNTIME)/src $(SDL_FLAGS)" -LDFLAGS "$(SDL_LIBS)" \
 		$(RTL) $(ARM) $(abspath sim/machine.cpp)
 
-machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/flash.nds build/clock.nds build/overload.nds build/gxdma.nds build/wdepth.nds build/kites.nds build/ribbons.nds build/regatta.nds build/capacity.nds build/lid.nds build/mic.nds build/loopback.nds build/services.nds build/sync.nds
+machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/flash.nds build/clock.nds build/overload.nds build/parquet.nds build/gxdma.nds build/wdepth.nds build/kites.nds build/ribbons.nds build/regatta.nds build/capacity.nds build/lid.nds build/mic.nds build/loopback.nds build/services.nds build/sync.nds
 
 # Boot through the actual computer transport and loader, with simulated
 # Bank B, HPS capture and scanout memories. The emif target models calibration.
@@ -220,7 +220,9 @@ build/loader/Vnds_loader: $(RTL) $(ARM) $(LOADER_HEADER) sim/loader.cpp sim/imag
 diagnostic: check-bootstrap machine build/session/Vnds_session build/loader/Vnds_loader
 	build/loader/Vnds_loader build/probe.nds
 	$(SIM) build/cube.nds --cube --capture build/cube.ppm
-	build/session/Vnds_session build/probe.nds build/save.nds build/cube.nds build/cube.ppm build/panels.nds build/touch.nds
+	$(SIM) build/parquet.nds --frames 4 --stalls --trace --capture build/parquet.ppm > build/parquet.log
+	python3 -B sim/parquet.py --native build/parquet.ppm --trace build/parquet.log
+	build/session/Vnds_session build/probe.nds build/save.nds build/cube.nds build/cube.ppm build/panels.nds build/touch.nds build/parquet.nds build/parquet.ppm
 	build/inspect build
 	python3 sim/save.py $(SIM) build/save.nds
 	python3 -B sim/flash.py $(SIM) build/flash.nds
@@ -254,11 +256,11 @@ MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
 	select -assert-none nds_video_gx/t:$$mem_v2; \
 	select -assert-count 3 nds_video_cache/t:$$mem_v2; \
 	$(call RAM_CHECK,nds_video_cache,1,M20K,380,512) \
-	$(call RAM_CHECK,nds_video_cache,1,MLAB,21,512) \
+	$(call RAM_CHECK,nds_video_cache,1,MLAB,25,512) \
 	$(call RAM_CHECK,nds_video_cache,1,MLAB,20,32) \
 	$(call RAM_CHECK,nds_video_matrix,1,MLAB,64,512) \
 	select -assert-count 3 nds_video_fx_order/t:$$mem_v2; \
-	$(call RAM_CHECK,nds_video_fx_order,3,M20K,36,2048) \
+	$(call RAM_CHECK,nds_video_fx_order,3,M20K,38,2048) \
 	$(call RAM_CHECK,nds_video_palette,1,MLAB,32,256) \
 	select -assert-count 36 *nds_video_bank*/t:*nds_video_bank_ram*; \
 	select -assert-count 8 *nds_video_bank_ram*/t:$$mem_v2; \

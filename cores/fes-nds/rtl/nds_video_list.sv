@@ -5,9 +5,10 @@
 module nds_video_list (
     input  logic clk, reset, ce, vblank, front, store, swap,
     input  logic translucent, manual, rectangle, shadow,
-    input  logic [11:0] polygons, length,
+    input  logic [11:0] polygons,
+    input  logic [12:0] length,
     input  logic [8:0] top_y, bottom_y,
-    input  logic [10:0] first_index,
+    input  logic [12:0] first_index,
     input  logic [379:0] store_data,
     input  logic [8:0] line,
     input  logic [11:0] line_cycle,
@@ -15,14 +16,15 @@ module nds_video_list (
     output logic row_empty, polygon_last, polygon_rectangle,
     output logic [379:0] triangle,
     output logic gx_hold, gx_valid, gx_write,
-    output logic [12:0] gx_addr,
+    output logic [14:0] gx_addr,
     output logic [255:0] gx_wdata,
     input  logic gx_ready,
     input  logic [255:0] gx_rdata
 );
     logic sorting, ordered_rectangle, ordered_shadow;
     logic [8:0] ordered_top, ordered_bottom;
-    logic [10:0] request, ordered_first;
+    logic [10:0] request;
+    logic [12:0] ordered_first;
     logic [2:0] ordered_count_minus_one;
     nds_video_fx_order order_ram (
         .clk, .reset, .ce(1'b1), .front, .store(ce && store), .swap(ce && swap),
@@ -37,7 +39,7 @@ module nds_video_list (
     logic [11:0] groups;
     logic [7:0] row;
     logic pending, valid, last, empty, ready, rect;
-    logic [10:0] index;
+    logic [12:0] index;
     wire flush = ce && vblank;
     wire [8:0] target = line >= 261 ? line - 9'd261 : line + 9'd2;
     wire rendering = groups != 0 && target < 192;
@@ -71,7 +73,7 @@ module nds_video_list (
     );
 
     logic load_valid, load_ready, store_ready;
-    logic [10:0] load_index;
+    logic [12:0] load_index;
     logic [379:0] load_data;
     logic q_valid, q_last, q_empty, q_rectangle;
     logic [7:0] q_row;
@@ -103,7 +105,7 @@ module nds_video_list (
     nds_video_transfer transfer (
         .clk, .reset, .flush, .front,
         .store_pending(writer && !row_wait), .store(ce && store),
-        .store_index(length[10:0]), .store_data, .store_ready,
+        .store_index(length), .store_data, .store_ready,
         .load_valid, .load_index, .load_ready, .load_data,
         .gx_valid, .gx_write, .gx_addr, .gx_wdata, .gx_ready, .gx_rdata
     );

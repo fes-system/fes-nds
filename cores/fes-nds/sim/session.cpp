@@ -37,17 +37,24 @@ struct SessionPort {
 #endif
 
 struct Session : SessionPort {
-    enum class Guest { Probe, Save, Cube, Panels, Beacon };
+    enum class Guest { Probe, Save, Cube, Panels, Beacon, Parquet };
     const Guest guest;
     Bytes ram = Bytes(0x435000), rom;
     // Bank B is independent of the HPS capture window even though the
     // first FV56 slot has the same relative offset as the GX store.
-    static constexpr uint32_t gx_base = 0x00a00000, gx_size = 0x40000;
+    static constexpr uint32_t gx_base = 0x00a00000, gx_size = 0x100000;
+    static constexpr unsigned gx_bank_beats = (gx_size/2)/32;
     Bytes gx = Bytes(gx_size);
     std::bitset<gx_size/32> gx_written, gx_read;
-    unsigned gx_reads = 0, gx_writes = 0;
+    std::bitset<2> adjacent_banks, delayed_banks;
+    unsigned gx_bursts = 0, gx_reads = 0, gx_writes = 0;
+    unsigned gx_first = 0, gx_adjacent = 0;
+    bool lower = false;
     static bool gx_address(uint32_t a) { return a >= gx_base && a < gx_base+gx_size; }
     static constexpr uint32_t grant = 0x30000000, slot = 0x200000;
+    static constexpr uint32_t frame_base(unsigned sequence) {
+        return 0xa00000 + ((sequence-1)%3)*slot;
+    }
     Bytes hps = Bytes(0x1100000);
     uint32_t win_offset = 0;
     unsigned beats = 0, responses = 0;
@@ -68,7 +75,6 @@ struct Session : SessionPort {
         check(!(image.rom.size() & 3), "diagnostic alignment");
         rom.resize(image.rom.size());
         dut.axi_rresp = dut.axi_bresp = 0;
-        dut.axi_rlast = 1;
         dut.window_reset_n = dut.window_read = dut.window_write = 0;
         dut.avs_read = dut.avs_write = 0;
         dut.memory_ready = 1;
@@ -198,9 +204,11 @@ struct Session : SessionPort {
               "upload status or file length");
         // Exclude upload verification and the previous launch's cold firmware read.
         reads = card = writes = firmware = 0;
-        gx_reads = gx_writes = 0;
+        gx_bursts = gx_reads = gx_writes = gx_adjacent = 0;
         gx_written.reset();
         gx_read.reset();
+        adjacent_banks.reset();
+        delayed_banks.reset();
     }
 
     // The window control slave responds on the accepting edge.
@@ -302,7 +310,7 @@ struct Session : SessionPort {
         for (int i = 0; i < 200 && !dut.avs_readdatavalid && !dut.avs_writeresponsevalid; ++i)
             step();
         if (addr == 8 && write && data == 0x53544f50)
-            check(cycles == before && !dut.running && dut.drained,
+            check(cycles == before && !dut.running && dut.drained && !ar && !aw && !w,
                   "STOP allowed another guest enable or replied before drain");
         check(dut.avs_readdatavalid == !write && dut.avs_writeresponsevalid == write &&
               dut.avs_response == (error ? 2 : 0), "Avalon response");
@@ -379,6 +387,7 @@ struct Session : SessionPort {
         dut.axi_awready = (random & 0x20) != 0;
         dut.axi_wready = (random & 0x40) != 0;
         dut.axi_rvalid = ar && clocks >= response;
+        dut.axi_rlast = !lower;
         dut.axi_bvalid = aw && w && clocks >= response;
         if (dut.axi_rvalid)
             for (int i = 0; i < 8; ++i) dut.axi_rdata[i] = read(address+4*i);
@@ -387,14 +396,16 @@ struct Session : SessionPort {
         capture();
         if (dut.guest_ce) ++cycles;
         if (dut.axi_arvalid && dut.axi_arready) {
-            check(!ar && !aw && !w && !dut.axi_arlen && !(dut.axi_araddr & 31), "bad AR");
+            check(!ar && !aw && !w && !(dut.axi_araddr & 31), "bad AR");
             ar = true;
             address = dut.axi_araddr;
-            if (gx_address(address)) {
+            lower = gx_address(address);
+            check(dut.axi_arlen == unsigned(lower) && !(lower && (address & 32)),
+                  "bad AXI read length or GX pair alignment");
+            if (lower) {
                 unsigned beat = (address-gx_base)/32;
-                check(gx_written[beat] && gx_written[beat^1], "GX read before complete triangle");
-                gx_read.set(beat);
-                ++gx_reads;
+                check(gx_written[beat] && gx_written[beat+1], "GX read before complete triangle");
+                ++gx_bursts;
             } else ++reads;
             if (address >= 0x20000000) ++card;
             if (address == 0x00900000) ++firmware;
@@ -413,7 +424,24 @@ struct Session : SessionPort {
             for (int i = 0; i < 8; ++i) lanes[i] = dut.axi_wdata[i];
             response = clocks + 2 + ((random >> 12) & 7);
         }
-        if (dut.axi_rvalid && dut.axi_rready) ar = false;
+        if (dut.axi_rvalid && dut.axi_rready) {
+            if (gx_address(address)) {
+                gx_read.set((address-gx_base)/32);
+                ++gx_reads;
+                if (!lower) {
+                    const bool adjacent = clocks == gx_first+1;
+                    gx_adjacent += adjacent;
+                    (adjacent ? adjacent_banks : delayed_banks).set((address-gx_base)/(gx_size/2));
+                }
+            }
+            if (lower) {
+                // Alternate immediate and delayed upper halves. No second AR.
+                gx_first = clocks;
+                lower = false;
+                address += 32;
+                response = clocks + 1 + ((gx_bursts & 1) ? 0 : 1 + ((random >> 8) & 15));
+            } else ar = false;
+        }
         if (dut.axi_bvalid && dut.axi_bready) {
             write();
             aw = w = false;
@@ -462,9 +490,18 @@ struct Session : SessionPort {
         check(audible, "no stereo hit in PCM2");
     }
 
-    void run() {
-        const unsigned frames = guest == Guest::Probe ? 1 : guest == Guest::Save ? 2 : 3;
+    void check_header(unsigned sequence) const {
+        const unsigned header = frame_base(sequence) + slot - 64;
+        check(word(hps,header) == sequence && word(hps,header+4) == (192<<16 | 512) &&
+              word(hps,header+44) == 0x36355646 && word(hps,header+40) == sequence,
+              "bad frame commit, geometry or FV56 signature at frame " + std::to_string(sequence));
+    }
+
+    void run(const std::string& reference = {}) {
+        const unsigned frames = guest == Guest::Probe ? 1 : guest == Guest::Save ? 2 :
+                                guest == Guest::Parquet ? 4 : 3;
         clocks = 0;
+        unsigned next = 1;
         bool switched = false, tested = false;
         while (cycles < frame*frames && clocks < 2*frame*frames) {
             if (!tested && cycles) {
@@ -486,29 +523,40 @@ struct Session : SessionPort {
                 switched = true;
             }
             step();
+            // Check the first commit in slot zero before Parquet wraps
+            // the three-slot FV56 ring and replaces it with frame four.
+            if (guest == Guest::Parquet && cycles == next*frame) check_header(next++);
         }
         std::cout << (guest == Guest::Probe ? "Probe" : guest == Guest::Save ? "Save" :
-                      guest == Guest::Cube ? "Cube" : guest == Guest::Beacon ? "Beacon" : "Panels")
+                      guest == Guest::Cube ? "Cube" : guest == Guest::Beacon ? "Beacon" :
+                      guest == Guest::Parquet ? "Parquet" : "Panels")
                   << " AXI clocks=" << clocks
                   << " CPU enables=" << cycles << " pixels=" << pixels << " samples=" << samples
                   << " line reads=" << reads << " writes=" << writes << " card lines=" << card
-                  << " GX reads=" << gx_reads << " GX writes=" << gx_writes
+                  << " GX bursts=" << gx_bursts << " GX read beats=" << gx_reads
+                  << " adjacent=" << gx_adjacent << " GX writes=" << gx_writes
                   << " save bytes=" << programmed << " firmware lines=" << firmware << "\n";
         check(cycles == frame*frames && pixels == 256*192*frames && samples == (560190*frames)/1024,
               "wrong guest or output cadence");
-        check(reads && (writes || guest == Guest::Panels) && firmware == 1,
+        check(reads && (writes || guest == Guest::Panels || guest == Guest::Parquet) && firmware == 1,
               "cold firmware or RAM path skipped");
         if (guest == Guest::Cube) {
             // Three submitted lists, two visible rotations. Check both
             // beats of every triangle in both banks before stopping.
             check(gx_writes >= 3*12*2, "missing Cube GX writes");
-            for (unsigned bank : {0u,4096u}) for (unsigned beat=0; beat<24; ++beat)
+            for (unsigned bank : {0u,gx_bank_beats}) for (unsigned beat=0; beat<24; ++beat)
                 check(gx_read[bank+beat], "missing Cube GX read");
+        } else if (guest == Guest::Parquet) {
+            // First submit triangles to the upper bank, then quad
+            // strips to the lower. Each quad occupies two slots.
+            decltype(gx_written) expected;
+            for (unsigned beat=0; beat<2048*2; ++beat) expected.set(gx_bank_beats+beat);
+            for (unsigned beat=0; beat<4096*2; ++beat) expected.set(beat);
+            check(gx_written == expected && gx_read == expected,
+                  "Parquet did not round-trip exactly the 12288 expected GX beats");
         }
-        const unsigned header = 0xa00000 + frames*slot - 64;
-        check(word(hps,header) == frames && word(hps,header+4) == (192<<16 | 512) &&
-              word(hps,header+44) == 0x36355646 && word(hps,header+40) == frames,
-              "bad frame commit, geometry or FV56 signature");
+        if (guest == Guest::Parquet) check(next == frames+1, "missing Parquet frame commit");
+        else check_header(frames);
         check(word(hps,0x1015000) >= 6*frames && word(hps,0x1015004) == 0x324d4350,
               "missing stereo PCM2 blocks");
 #ifdef NDS_BOARD_GUEST
@@ -520,6 +568,10 @@ struct Session : SessionPort {
         }
 #endif
         host(8, 0x53544f50);
+        check(gx_reads == 2*gx_bursts, "incomplete GX read burst at STOP");
+        if (guest == Guest::Parquet) check(gx_writes == 12288, "extra Parquet GX write through STOP");
+        if (guest == Guest::Cube || guest == Guest::Parquet)
+            check(adjacent_banks.all() && delayed_banks.all(), "missing adjacent or delayed GX beats");
         wait_window(stopped | granted | faulted);
         check(dut.window_idle && dut.drained && !beats && !responses, "stop did not drain");
         window(0x0c,2);
@@ -546,11 +598,13 @@ struct Session : SessionPort {
             check(host(0x40010000,0,false) == 3 && host(0x4001001c,0,false) == 0,
                   "missing Cube guest commits or geometry loss");
         }
+        if (guest == Guest::Cube || guest == Guest::Parquet)
+            check_pixels(reference, frame_base(frames));
     }
 
-    // Compare the third committed FV56 slot with the direct machine's
+    // Compare the final committed FV56 slot with the direct machine's
     // unscaled capture of the same guest. PPM stacks the panels vertically.
-    void check_cube(const std::string& path) const {
+    void check_pixels(const std::string& path, unsigned base) const {
         const std::string header = "P6\n256 384\n255\n";
         const auto size = header.size() + 256*384*3;
         const Bytes raw = read_file(path, size);
@@ -560,9 +614,9 @@ struct Session : SessionPort {
             const auto idx = header.size() + 3*((y + 192*(x/256))*256 + x%256);
             const unsigned r = raw[idx]>>3, g = raw[idx+1]>>3, b = raw[idx+2]>>3;
             const unsigned expected = (r<<11) | (g<<6) | ((g>>4)<<5) | b;
-            const auto addr = 0xa00000 + 2*slot + 1600*y + 2*x;
+            const auto addr = base + 1600*y + 2*x;
             const unsigned actual = hps[addr] | (hps[addr+1]<<8);
-            check(actual == expected, "Cube FV56 pixel mismatch at " +
+            check(actual == expected, "FV56 pixel mismatch at " +
                   std::to_string(x) + "," + std::to_string(y));
         }
     }
@@ -574,16 +628,17 @@ int main(int argc, char** argv) try {
     std::make_unique<Session>(argv[1], Session::Guest::Beacon)->run();
     std::cout << "PASS GP hold/release, board loader, AXI boot, grant recovery, FV56, scanout, PCM2 and I2S\n";
 #else
-    check(argc == 7, "usage: Vnds_session probe.nds save.nds cube.nds cube.ppm panels.nds touch.nds");
+    check(argc == 9, "usage: Vnds_session probe.nds save.nds cube.nds cube.ppm panels.nds touch.nds "
+                     "parquet.nds parquet.ppm");
     std::make_unique<Session>(argv[1], Session::Guest::Probe)->run();
     std::make_unique<Session>(argv[6], Session::Guest::Beacon)->run();
     std::make_unique<Session>(argv[5], Session::Guest::Panels)->run();
     std::make_unique<Session>(argv[2], Session::Guest::Save)->run();
-    auto cube = std::make_unique<Session>(argv[3], Session::Guest::Cube);
-    cube->run();
-    cube->check_cube(argv[4]);
+    std::make_unique<Session>(argv[3], Session::Guest::Cube)->run(argv[4]);
+    std::make_unique<Session>(argv[7], Session::Guest::Parquet)->run(argv[8]);
     std::cout << "PASS Avalon upload, A/X/pen, AXI guest boot, IRQ, card DMA, EEPROM readback, "
-                 "98304 Cube pixels via FV56, Beacon PCM2 audio, HPS grant recovery and drain\n";
+                 "12288 Parquet GX beats, 98304 pixels each for Cube and Parquet via FV56, "
+                 "Beacon PCM2 audio, HPS grant recovery and drain\n";
 #endif
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << "\n";

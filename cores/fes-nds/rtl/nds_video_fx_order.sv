@@ -5,11 +5,13 @@
 module nds_video_fx_order (
     input  logic clk, reset, ce,
     input  logic front, store, swap, translucent, manual, rectangle, shadow,
-    input  logic [11:0] polygons, length,
+    input  logic [11:0] polygons,
+    input  logic [12:0] length,
     input  logic [8:0] top_y, bottom_y,
-    input  logic [10:0] first_index, request,
+    input  logic [12:0] first_index,
+    input  logic [10:0] request,
     output logic busy,
-    output logic [10:0] ordered_first,
+    output logic [12:0] ordered_first,
     output logic [2:0] ordered_count_minus_one,
     output logic [8:0] ordered_top, ordered_bottom,
     output logic ordered_rectangle, ordered_shadow
@@ -19,13 +21,13 @@ module nds_video_fx_order (
     // in the low three bits. Keep the actual bounds even in manual mode.
     wire [10:0] group_index = polygons[10:0] - 11'd1;
     wire [2:0] span = length[2:0] - first_index[2:0];
-    wire [35:0] group_data = {shadow, rectangle, manual && translucent,
+    wire [37:0] group_data = {shadow, rectangle, manual && translucent,
                               translucent, bottom_y, top_y, first_index, span};
 
-    (* ramstyle = "M20K, no_rw_check" *) logic [35:0] groups0 [0:2047];
-    (* ramstyle = "M20K, no_rw_check" *) logic [35:0] groups1 [0:2047];
-    (* ramstyle = "M20K, no_rw_check" *) logic [35:0] scratch [0:2047];
-    logic [35:0] item0, item1, temp, payload;
+    (* ramstyle = "M20K, no_rw_check" *) logic [37:0] groups0 [0:2047];
+    (* ramstyle = "M20K, no_rw_check" *) logic [37:0] groups1 [0:2047];
+    (* ramstyle = "M20K, no_rw_check" *) logic [37:0] scratch [0:2047];
+    logic [37:0] item0, item1, temp, payload;
     logic [11:0] total, cursor;
     logic [4:0] pass;
     logic read_valid, write_valid, front_q, digit, following;
@@ -55,17 +57,17 @@ module nds_video_fx_order (
     // Reset cancels every request. Like the payload, the read selector
     // can clock through reset without using the reset net as an enable.
     always_ff @(posedge clk) if (ce) front_q <= front;
-    wire [35:0] ordered = front_q ? item1 : item0;
-    assign {ordered_shadow, ordered_rectangle} = ordered[35:34];
-    assign {ordered_bottom, ordered_top, ordered_first, ordered_count_minus_one} = ordered[31:0];
+    wire [37:0] ordered = front_q ? item1 : item0;
+    assign {ordered_shadow, ordered_rectangle} = ordered[37:36];
+    assign {ordered_bottom, ordered_top, ordered_first, ordered_count_minus_one} = ordered[33:0];
 
     // Pass zero copies in submission order, counting zeroes for bit 0.
     // Thereafter each pass stably partitions one bit and simultaneously
     // counts zeroes for the next. Higher bits take precedence, so the
     // final key is (translucent, bottom, top), with manual translucents
     // tied. The order of ties always remains the order of submission.
-    wire [35:0] source = pass[0] ? temp : ordered;
-    wire [20:0] key = {1'b0, source[32], source[33] ? 18'd0 : source[31:14], 1'b0};
+    wire [37:0] source = pass[0] ? temp : ordered;
+    wire [20:0] key = {1'b0, source[34], source[35] ? 18'd0 : source[33:16], 1'b0};
     always_ff @(posedge clk) if (ce) begin
         payload <= source;
         {following, digit} <= key[pass+:2];

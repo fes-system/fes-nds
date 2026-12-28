@@ -30,6 +30,9 @@ untouched. The [clock program](cores/fes-nds/diagnostic/clock9.S) sets and rolls
 date and tests the ARM7 interrupt line.
 The [Overload test](cores/fes-nds/diagnostic/overload9.S) submits more
 triangles than the prototype can hold and measures missed scanlines.
+[Parquet](cores/fes-nds/diagnostic/parquet9.S) fills one list with triangles
+and one with quad strips. Both LCDs show the result. The
+[checker](cores/fes-nds/sim/parquet.py) also accepts unscaled FV56 captures.
 The [geometry DMA guest](cores/fes-nds/diagnostic/gxdma9.S) measures a
 112-word burst while the FIFO cannot drain. It checks the two-word tail
 and completion interrupt after VBlank.
@@ -185,7 +188,7 @@ until the next change. The SDL window samples its own inputs. The guest
 clock, RAM, processor state, synthetic microphone sequence, stalls and
 backup chip contents survive the restart. A sleeping guest also retains
 its last complete display and the partial scan in progress. Checkpoint
-format `FES-NDS-3` includes both external GX lists, so a transfer can
+format `FES-NDS-4` includes both external GX lists, so a transfer can
 resume between beats. Cartridge saves are unchanged.
 
 **Load only checkpoints you made yourself.** They include private guest

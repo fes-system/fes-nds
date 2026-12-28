@@ -144,9 +144,9 @@ struct Machine {
                 // list swap, and idle master clocks can repeat an event.
                 const unsigned gx_trace = dut.rootp->
                     nds_machine__DOT__bus__DOT__peripherals__DOT__video__DOT__geometry__DOT__gx_trace;
-                gx_front_max = std::max(gx_front_max, gx_trace & 4095u);
-                gx_rejected += (gx_trace >> 12) & 1;
-                gx_late += gx_trace >> 13;
+                gx_front_max = std::max(gx_front_max, gx_trace & 8191u);
+                gx_rejected += (gx_trace >> 13) & 1;
+                gx_late += gx_trace >> 14;
                 if (dut.mem_valid) {
                     check(!(dut.mem_addr & 3), "unaligned RAM request");
                     dut.mem_rdata = word(image.ram, dut.mem_addr);

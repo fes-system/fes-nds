@@ -3,10 +3,10 @@
 #include <array>
 #include <cstdint>
 
-// Two front/back GX lists, each 2048 triangles of two 32-byte beats.
+// Front and back GX lists each have 8192 slots of two 32-byte beats.
 // Call once before every rising edge, including clocks with CE low.
 struct GXStore {
-    std::array<std::uint32_t,8192*8> words{};
+    std::array<std::uint32_t,32768*8> words{};
 
     template<class DUT>
     void drive(DUT& dut, bool ready=true) {

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // GBATEK DS 3D geometry commands, status and rear plane. The front list
 // stays immutable during scanout. SWAP_BUFFERS blocks subsequent commands
-// until vertical blank. Each of the two lists holds 2048 triangles.
+// until vertical blank. Each of the two lists holds up to 2048 polygon groups.
 module nds_video_gx (
     output logic gx_hold, gx_valid, gx_write,
-    output logic [12:0] gx_addr,
+    output logic [14:0] gx_addr,
     output logic [255:0] gx_wdata,
     input  logic gx_ready,
     input  logic [255:0] gx_rdata,
@@ -85,7 +85,7 @@ module nds_video_gx (
     logic [14:0] clear_depth;
     logic [15:0] image_offset;
     logic [4:0] alpha_test;
-    logic [11:0] length;
+    logic [12:0] length;
     logic [11:0] polygons;
     logic [12:0] vertices;
     logic front, late;
@@ -119,6 +119,21 @@ module nds_video_gx (
         .center_z, .center_rgb, .center_group, .coverage, .under, .scanout, .mark, .smooth_edge
     );
 
+    // GBATEK RAM_COUNT. The list changes on VBlank, but CPU reads
+    // retain the outgoing counts for ten more 33.51 MHz clocks.
+    wire [31:0] ram_count = {3'd0,vertices,4'd0,polygons};
+    logic [31:0] swapped_count;
+    logic [3:0] count_delay;
+    always_ff @(posedge clk) begin
+        if (reset) count_delay <= 0;
+        else if (ce) begin
+            if (state == SWAP && vblank) begin
+                swapped_count <= ram_count;
+                count_delay <= 4'd10;
+            end else if (count_delay != 0) count_delay <= count_delay - 1'b1;
+        end
+    end
+
     // NITRO Programming Manual 6.2.16. GXSTAT bit 14 spans issue to
     // completion of PUSH/POP. STORE/RESTORE share the transfer hardware
     // but do not change the stack level.
@@ -135,7 +150,7 @@ module nds_video_gx (
             'h600: rdata = {irq_mode,2'd0,busy,empty,count < 128,count,
                             error_flag,level_busy,proj_level,stack_level,6'd0,box_result,
                             (test_pending || test_busy || box_active)};
-            'h604: rdata = {3'd0,vertices,4'd0,polygons};
+            'h604: rdata = count_delay != 0 ? swapped_count : ram_count;
             default: ;
         endcase
     end
@@ -228,17 +243,21 @@ module nds_video_gx (
     wire [14:0] second_depth = w_build ? {5'd0,varying_w,wa[8:0]} : second[29:15];
     wire store = state == RECIP && bit_no == 24;
     wire [12:0] total_vertices = vertices + {9'd0,clip_added};
-    wire full = length == 2048 || (!counted && total_vertices > 6144);
+    // Reserve the polygon and its vertices on the first visible member.
+    // A clipped N-vertex fan emits at most N-2 triangles. Even with
+    // strip reuse we charge at least N-2 vertices, so 6144 vertices
+    // also bound the triangle count. Never truncate an accepted fan.
+    wire full = !counted && (polygons == 2048 || total_vertices > 6144);
     wire skip = state == AREA && (!visible || full);
     wire rejected = state == AREA && visible && full;
 `ifdef VERILATOR
     // Sample on each bus enable, before the two DISP3DCNT flags latch.
-    logic [11:0] front_length;
+    logic [12:0] front_length;
     always_ff @(posedge clk) begin
         if (reset) front_length <= 0;
         else if (ce && state == SWAP && vblank) front_length <= length;
     end
-    wire [13:0] gx_trace /* verilator public_flat_rd */ = {late,rejected,front_length};
+    wire [14:0] gx_trace /* verilator public_flat_rd */ = {late,rejected,front_length};
 `endif
 
     // The first 24 bits alternate between spare and enabled clocks.
@@ -265,7 +284,7 @@ module nds_video_gx (
     wire alpha_texture = (texture[28:26] == 1 || texture[28:26] == 6) && attr[5:4] != 1;
     wire translucent = (attr[20:16] > 0 && attr[20:16] < 31) || alpha_texture;
     logic manual, next_manual;
-    logic [10:0] first_index;
+    logic [12:0] first_index;
     logic [8:0] top_y, bottom_y;
     logic [1:0] fan_edges;
     wire [8:0] y0 = a[38:30], y1 = b[38:30], y2 = c[38:30];
@@ -391,7 +410,7 @@ module nds_video_gx (
                 // RAM_COUNT tracks one original polygon per triangle fan.
                 if (!counted) begin
                     counted <= 1;
-                    first_index <= length[10:0];
+                    first_index <= length;
                     polygons <= polygons + 1'b1;
                     vertices <= total_vertices;
                 end

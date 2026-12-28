@@ -18,7 +18,8 @@ struct Test {
     Vnds_loader d;
     std::mt19937 rng{0xaba9};
     std::unordered_map<uint32_t,uint32_t> bank;
-    bool ar=false, aw=false, w=false;
+    bool ar=false, aw=false, w=false, lower=false;
+    static bool gx(uint32_t a) { return a>=0x00a00000 && a<0x00b00000; }
     uint32_t addr=0, strobes=0;
     std::array<uint32_t,8> payload{};
     unsigned writes=0, reads=0, guest_cycles=0, card_reads=0;
@@ -30,7 +31,6 @@ struct Test {
         d.touch_x=d.touch_y=256;
         d.rtc_bcd=0x24010101000000ull;
         d.axi_bresp=d.axi_rresp=0;
-        d.axi_rlast=1;
         d.reset=d.axi_reset=1;
         step();
         d.axi_reset=0;
@@ -38,13 +38,14 @@ struct Test {
         d.reset=0;
     }
 
-    bool step(unsigned allow=all) {
+    bool step(unsigned allow=all, bool wrong_last=false) {
         d.clk=0;
         d.ce=(rng()&15)!=0 || d.host_stop || d.reset || d.axi_reset || !d.memory_ready;
         d.axi_arready=bool(allow&AR);
         d.axi_awready=bool(allow&AW);
         d.axi_wready=bool(allow&W);
         d.axi_rvalid=ar && (allow&R);
+        d.axi_rlast=(!lower)!=wrong_last;
         d.axi_bvalid=aw && w && (allow&B);
         if (d.axi_rvalid) for (int i=0; i<8; ++i) d.axi_rdata[i]=bank[addr+4*i];
         d.eval();
@@ -59,9 +60,12 @@ struct Test {
         check(!d.drained || (!ar && !aw && !w && !d.running),"early drain");
         check(!(d.axi_arvalid && (d.axi_awvalid || d.axi_wvalid)),"concurrent AXI owners");
         if (d.axi_arready && d.axi_arvalid) {
-            check(!ar && !aw && !w && !(d.axi_araddr&31) && !d.axi_arlen,"invalid AR");
+            check(!ar && !aw && !w && !(d.axi_araddr&31),"invalid AR");
             ar=true;
             addr=d.axi_araddr;
+            lower=gx(addr);
+            check(d.axi_arlen==unsigned(lower) && !(lower && (addr&32)),
+                  "invalid read length or GX pair alignment");
             ++reads;
             if (d.running && addr>=0x20000000) ++card_reads;
         }
@@ -76,7 +80,11 @@ struct Test {
             strobes=d.axi_wstrb;
             for (int i=0; i<8; ++i) payload[i]=d.axi_wdata[i];
         }
-        if (d.axi_rvalid && d.axi_rready && d.axi_rlast) ar=false;
+        if (d.axi_rvalid && d.axi_rready) {
+            if (d.axi_rlast) ar=false;
+            else if (lower) addr+=32;
+            lower=false;
+        }
         if (d.axi_bvalid && d.axi_bready) {
             if (!d.axi_bresp) for (unsigned i=0; i<32; ++i) if ((strobes>>i)&1) {
                 unsigned lane=i/4, mask=255u<<((i%4)*8);
@@ -141,6 +149,12 @@ struct Test {
         for (unsigned a : {mem+1,mem+0x418000,mem+0x42fffc,mem+0x435000,
                            save+512,flash+0x40000,card+516,0x80000000u})
             check(read(a,true)==0xffffffff,"unauthorized read");
+        // Both GX banks are private, including the last word of each.
+        for (unsigned offset : {0xa00000u,0xa7fffcu,0xa80000u,0xaffffcu}) {
+            write(8,load);
+            check(read(mem+offset,true)==0xffffffff,"host read a GX bank");
+            write(mem+offset,0x12345678,15,true);
+        }
         write(8,load);
         write(card+4,0,15,true);
         check(read(20)==0 && !d.loaded && reads+writes==before,"blocked address reached AXI");
@@ -193,9 +207,7 @@ struct Test {
         write(8,load);
         request(mem+4,false);
         check(!step() && !step() && ar,"missing read command");
-        d.axi_rlast=0;
-        check(!step() && ar,"malformed R accepted");
-        d.axi_rlast=1;
+        check(!step(all,true) && ar,"malformed R accepted");
         finish(true);
         check(d.memory_fault && d.drained,"malformed R failed to drain");
         // Only a joint controller reset cancels a split host write.
@@ -342,6 +354,58 @@ struct Test {
             write(8,stop);
             check(read(mem)==((code<<8)|0xc2),"wrong staged chip ID");
         }
+    }
+
+    void gx_stop(bool malformed) {
+        // ARM9 submits one opaque triangle covering row zero, then spins.
+        // The first read of the new front list follows the VBlank swap.
+        constexpr uint32_t program[] = {
+            0xe3a00301,                         // mov r0,#0x04000000
+            0xe3a0100f, 0xe5801304,             // POWCNT1 = 15
+            0xe3a0181f, 0xe38110c0, 0xe58014a4, // POLYGON_ATTR = 0x001f00c0
+            0xe3a01000, 0xe5801500,             // begin triangles
+            0xe3a02201, 0xe5802494,             // VTX_XY (0,1)
+            0xe3a02a01, 0xe5802494,             // VTX_XY (1,0)
+            0xe5801494, 0xe5801504,             // VTX_XY (0,0), end
+            0xe5801540, 0xeafffffe              // swap, b .
+        };
+        write(12,512);
+        write(16,0);
+        write(8,load);
+        for (unsigned i=0; i<512; i+=4) write(card+i,0);
+        unsigned at=mem+0x3ff900;
+        for (auto op : program) { write(at,op); at+=4; }
+        write(mem+0x3ffa00,0xeafffffe);
+        write(mem+0x3ffe24,0x027ff900);
+        write(mem+0x3ffe34,0x027ffa00);
+        write(8,run);
+        const auto before=writes;
+        for (unsigned i=0; i<2*2130*263 && !lower; ++i) step();
+        // Reset selects bank zero for display. The first list is built
+        // in bank one, at beat index 1 << 14.
+        check(ar && lower && addr==0x00a80000 && writes==before+2,"missing upper-bank GX pair after swap");
+        const auto first=addr;
+        step(R);
+        check(ar && !lower && addr==first+32 && d.running && !d.memory_fault,
+              "GX lower beat ended burst or faulted");
+        const auto enabled=guest_cycles;
+        request(8,true,stop);
+        for (int i=0; i<8; ++i)
+            check(!step(all&~R) && !d.running && !d.drained && !d.memory_fault &&
+                  !d.axi_arvalid && !d.axi_awvalid && !d.axi_wvalid,
+                  "STOP did not wait for GX upper beat");
+        if (malformed) {
+            // Even while the guest is held reset, a missing RLAST on
+            // the upper beat must be reported and drained to a real last.
+            check(!step(R,true) && ar && d.memory_fault && !d.drained,"lost late GX error");
+            check(!step(0) && !d.drained,"STOP acknowledged unterminated GX burst");
+        }
+        check(!step(R) && !ar && d.drained,"GX final beat did not drain before STOP");
+        finish(malformed);
+        check(d.pc==Image::start && !d.running && !d.pixel_valid && !d.sample_valid &&
+              bool(d.memory_fault)==malformed && bool(read(4)&4)==malformed &&
+              read(mem+0x3ff900)==program[0] && guest_cycles==enabled && writes==before+2,
+              "late GX response escaped STOP or corrupted readback");
     }
 
     void spi_guest(unsigned kind, unsigned op, std::initializer_list<uint32_t> payload) {
@@ -574,6 +638,9 @@ int main(int argc, char** argv) try {
     test->power_off();
     test->probe(argv[1]);
     test->card_ids();
+    test->gx_stop(false);
+    test->gx_stop(true);
+    std::cout << "PASS STOP between GX read beats, normal and malformed final drain\n";
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << "\n";
     return 1;
