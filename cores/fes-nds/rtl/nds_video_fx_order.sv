@@ -40,7 +40,6 @@ module nds_video_fx_order (
     // read data from a bank being written, including stale pipeline data.
     always_ff @(posedge clk) begin
         if (ce && !reset) begin
-            front_q <= front;
             item0 <= groups0[address];
             item1 <= groups1[address];
             temp <= scratch[address];
@@ -53,6 +52,9 @@ module nds_video_fx_order (
         end
     end
     // A valid request with busy low returns its group after one CE.
+    // Reset cancels every request. Like the payload, the read selector
+    // can clock through reset without using the reset net as an enable.
+    always_ff @(posedge clk) if (ce) front_q <= front;
     wire [35:0] ordered = front_q ? item1 : item0;
     assign {ordered_shadow, ordered_rectangle} = ordered[35:34];
     assign {ordered_bottom, ordered_top, ordered_first, ordered_count_minus_one} = ordered[31:0];
