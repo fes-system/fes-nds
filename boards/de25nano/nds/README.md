@@ -480,7 +480,7 @@ changes need their own fit and timing checks.
 | Modelview stack | 512 × 64 | 1 | MLAB |
 | Polygon groups | 256 × 38 | 4 | MLAB |
 | Sorted triangle indices and rectangle flags | 512 × 10 | 1 | MLAB |
-| Raster rows | 256 × 50 | 4 | MLAB |
+| Raster rows | 256 × 59 | 4 | MLAB |
 | Antialiasing background samples | 1024 × 20 | 1 | M20K |
 | Backup chip page buffer | 256 × 8 | 1 | MLAB |
 | Palette | 256 × 32 | 2 | MLAB |

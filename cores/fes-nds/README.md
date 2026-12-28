@@ -670,13 +670,22 @@ fog on separate surfaces still need hardware comparison.
 bit 1 selects Z (0) or W (1) for the next geometry list. A list retains
 its mode when displayed for several frames. The
 [texture pipeline](rtl/nds_video_texture.sv) computes the weighted
-reciprocal W even for untextured polygons. A W list stores quantized W
-in the projected Z slot of each vertex. If all three depths match, the
-linear interpolator preserves that value across the triangle. For varying
-W a 15-stage divider recovers depth from the reciprocal sum and saturates
-at 0x7fff. In Z mode and for flat W, those same registers delay the linear
-depth. The first stage uses the free edge after
-an enabled cycle. The remaining stages advance on enabled cycles.
+reciprocal W even for untextured polygons. In W mode two otherwise
+unused projected Z fields hold the first vertex's 24-bit W and a flag
+for varying depth. A dot uses the first vertex. Flat polygons keep their
+exact depth. The list still uses 380 bits per triangle.
+
+For varying W the divider recovers 24 bits from the reciprocal sum
+and saturates at 0xffffff. The first step and nine intermediate steps
+use free clock edges. Fourteen steps use enabled edges. The last bit
+arrives at the same time as the texture color. A longer pause repeats
+the same intermediate step. The same registers carry flat W and linear Z.
+
+The [NITRO programming manual, section 6.2.5 and ClearDepth](https://www.scribd.com/document/52151943/NDS-NITRO-Programming-Manual-V1-44)
+describes the depth buffer and its initial value. A clear value of
+0x7fff expands to 0xffffff. Other clear values acquire nine low zero
+bits. Fog uses the high 15 bits. Strict depth tests, edge marking and
+antialiasing compare all 24 bits.
 
 GX aligns the three reciprocal W values once per triangle. During the
 25 area reciprocal iterations, it shifts each 16-bit mantissa right by
@@ -816,13 +825,14 @@ Run with `--trace` to see the first late row in the preceding frame's
 vertical blank, since rendering leads scanout by two lines.
 
 Clipping, projection, perspective, depth, lighting and color use fixed-point
-approximations. Each row keeps 15 bits of depth. For W we use the unsigned
-12.3 scale documented for DISP_1DOT_DEPTH as an approximation to the high
-bits of the hardware's 24-bit depth. Normalizing the vertex reciprocals
-loses precision for large W ratios. Hardware rounding and close depth ties
-still need comparison. The bench checks opposite Z and W ordering, a
-textured depth boundary, saturation and a flat W = 3584 plane with a
-two-unit depth margin. Accurate memory contention and textured shadows
+approximations. Each row keeps 24 depth bits. Projected Z and the
+decal tolerance still use 15-bit units. Normalizing the vertex reciprocals
+loses precision for large W ratios. Hardware rounding still needs
+comparison. The bench checks opposite Z and W ordering, a textured
+depth boundary, saturation and a flat W = 3584 plane with a two-unit
+margin in the clear register. It compares both draw orders at a
+separation of one W unit, at an exact tie and across a sloping face
+within one fog interval. Accurate memory contention and textured shadows
 need further comparison.
 
 ## Regatta
