@@ -190,8 +190,8 @@ module nds_video_raster (
     logic [8:0] end_x;
     logic [9:0] draw_tag;
     // Format zero in modulation or decal returns the interpolated
-    // color. Linear Z has a fixed delay independent of sampler setup.
-    wire plain = !w_buffer && !polygon[369] && polygon[353:351] == 0;
+    // color. Neither depth mode needs the texture material here.
+    wire plain = !polygon[369] && polygon[353:351] == 0;
     wire overlap = !face_shadow && (w_buffer || (texturing && polygon[353:351] != 0));
     // Match the polygon sorter: A3I5 and A5I3 are translucent
     // polygons even where a texel is solid, except in decal mode.
@@ -285,7 +285,7 @@ module nds_video_raster (
                 DRAW: begin
                     x <= next_x[8:0];
                     first_column <= 0;
-                    // For W or a Z texture, count DRAWs toward the
+                    // For overlapping sampler spans, count DRAWs toward the
                     // SETUP+15 material transfer. One DRAIN remains,
                     // so the earliest next SETUP is the last DRAW+2,
                     // when the sampler consumes the old S/T registers.
@@ -366,13 +366,21 @@ module nds_video_raster (
     endfunction
     // A flat W or a dot carries its exact depth in the first two
     // projected Z fields. The second field also selects interpolation.
-    logic perspective_depth;
-    logic [23:0] flat_w;
+    // On the last DRAW, latch its depth operands through the following
+    // SETUP. The sampler reads them at DRAW+2, just like linear Z.
+    logic varying_w, perspective_depth;
+    logic [23:0] face_w, flat_w;
     always_ff @(posedge clk) begin
-        if (reset) perspective_depth <= 0;
-        else if (ce && state == SETUP) begin
-            perspective_depth <= w_buffer && vertex[1][24];
-            flat_w <= {vertex[0][29:15],vertex[1][23:15]};
+        if (reset) begin
+            varying_w <= 0;
+            perspective_depth <= 0;
+        end else if (ce) begin
+            if (state == SETUP) begin
+                varying_w <= w_buffer && vertex[1][24];
+                face_w <= {vertex[0][29:15],vertex[1][23:15]};
+            end
+            perspective_depth <= varying_w;
+            flat_w <= face_w;
         end
     end
     logic [2:0][18:2] sample_addr;

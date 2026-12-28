@@ -734,7 +734,7 @@ Skipping misses brings visible faces forward. A register or VRAM write during th
 can therefore affect a different face even if the whole row finishes
 on time. The timing of mid-row writes has not been verified on a DS.
 
-With Z buffering, format-zero modulation and decal faces fetch the
+In both depth modes, format-zero modulation and decal faces fetch the
 next triangle during setup. The current span retains its end column,
 edge flags, wireframe bit and fragment tags. Each draw enable can skip
 one prefetched triangle that misses the row, including on the last dot
@@ -743,7 +743,7 @@ setup. Two dots at the same X can issue two enables apart. The first
 commits on the free edge after DRAW + 17, before the second reads the
 row at DRAW + 18.
 
-On these same Z-buffered faces, a right edge with `dy >= abs(dx)`
+On these same faces, a right edge with `dy >= abs(dx)`
 and positive `dy` can end a triangle span one sample earlier.
 The edge test already compares the center's edge function with
 `2*dy`. When the value is at most that large, the next center has
@@ -751,7 +751,7 @@ a nonpositive value. A center exactly on this right edge lies outside.
 The current sample still receives all coverage and depth tests.
 This edge test excludes dots, line segments and faces using the sampler.
 
-W-buffered faces and enabled Z-buffered textures outside shadow
+Other W-buffered faces and enabled Z-buffered textures outside shadow
 mode also prefetch the next triangle. One off-row miss per draw can
 overlap the span, including the last draw before the sampler drains.
 Shadow polygons and the final list entry still require setup.
@@ -761,8 +761,7 @@ just before the first read. A span of N DRAWs waits `max(1,14-N)`
 enables before the next setup. The prefetched triangle stays on the
 list RAM output during this wait, saving one enable for spans of at
 least 13 DRAWs. The earliest next setup coincides with the last S/T
-use at DRAW + 2. Delaying the new exponent one enable keeps the old
-scale through the free edges that follow. Shadows and the remaining
+use at DRAW + 2. Shadows and the remaining
 sampler paths keep their full 17-enable wait and fetch.
 
 In W mode the divider recovers depth from the interpolated reciprocal.
@@ -770,6 +769,10 @@ For a dot or a face with uniform depth it passes linear depth through
 instead. Each pixel carries this choice alongside its divisor. Switching
 modes at the next setup, even for an alpha-rejected face, cannot change
 the last quotient bits of a pixel already in flight.
+On a plain face the next setup can arrive at DRAW + 1. The pipeline
+keeps the depth mode and flat value through DRAW + 2. It also delays
+the exponent so the divider sees the same scale on DRAW + 2 and
+the free edge that consumes its upper bits.
 
 The last allowed sample enters the pipeline on line cycle 2104. Its row
 write commits on the free edge following cycle 2121, before the row can
@@ -805,7 +808,14 @@ A full list also tests a textured dot at index 509, a miss at 510 and
 a contrasting dot at 511. The bench stalls the only draw of the first
 dot and its first drain cycle, then checks the two rows.
 
-Four W-buffered scenes fill all 1,848 enables after clear. One puts
+Two plain W scenes use modulation and decal. Each revisits 24 dots
+four times at the same X with small depth changes and exact ties.
+After those 96 draws, 86 overlapping spans alternate W exponents
+while the first hides 18 off-row misses. The final 21 columns fit
+exactly. A 22nd column sets the late flag.
+
+Four W-buffered scenes with direct format selected and texturing
+disabled fill all 1,848 enables after clear. One puts
 74 off-row misses between 120-column spans. Another interleaves
 off-screen dots with 123 visible dots. The third draws 87 wedges
 followed by a green span. Each wedge reaches only X = 255 on the

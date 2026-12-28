@@ -1358,9 +1358,10 @@ static void texture_deadline(Video& v,unsigned extra,bool misses) {
     v.expect(io+0x60,extra ? 0x1001 : 1);
 }
 
-enum class WScene { Spans, Dots, Wedges, Layers };
+enum class WScene { Spans, Dots, Wedges, Layers, Plain, Decal };
 static void w_deadline(Video& v,WScene scene,unsigned extra) {
     bool dots=scene==WScene::Dots, wedges=scene==WScene::Wedges, layers=scene==WScene::Layers;
+    bool plain=scene==WScene::Plain || scene==WScene::Decal;
     texture_setup(v);
     v.write(io+0x60,0);
     v.write(io+0x540,2); // W buffering applies to the following list.
@@ -1371,7 +1372,11 @@ static void w_deadline(Video& v,WScene scene,unsigned extra) {
     v.write(io+0x440,0);
     for (int i=0; i<16; ++i)
         v.write(io+0x458,i==10 ? -4096 : i%5==0 || i==11 ? 4096 : 0);
-    v.write(io+0x4a4,dots ? 0x1f20c0 : 0x1f00c0);
+    // Keep the original sampler deadlines with direct format selected
+    // and texturing disabled. Only the two plain scenes use format zero.
+    v.write(io+0x4a8,plain ? 0 : 7u<<26);
+    unsigned attr = dots || plain ? 0x1f20c0 : 0x1f00c0;
+    v.write(io+0x4a4,scene==WScene::Decal ? attr|0x10 : attr);
     v.write(io+0x500,0);
     v.write(io+0x480,red);
     auto vertex = [&](int x,int y,int w) {
@@ -1384,7 +1389,40 @@ static void w_deadline(Video& v,WScene scene,unsigned extra) {
         vertex(right,right,right);
         vertex(0,-left,left);
     };
-    if (dots) {
+    if (plain) {
+        v.write(io+0x354,24); // rear W=3
+        // A dot issues every other enable. Cyan is closer than red,
+        // but must see the intervening green write. White ties green
+        // exactly. All four W values share the same high 15 bits.
+        auto dot = [&](unsigned rgb,int w) {
+            v.write(io+0x480,rgb);
+            for (int i=0; i<3; ++i) vertex(0,w,w);
+        };
+        for (int i=0; i<24; ++i) {
+            unsigned corner = 0xbf80+i;
+            v.write(io+0x580,(corner<<16)|corner);
+            dot(red,4354+i);
+            dot(green,4352+i);
+            dot(green|blue,4353+i);
+            dot(0x7fff,4352+i);
+        }
+        // Red W=1..2 passes and cyan W=4..6 fails. At X=17 using
+        // the next SETUP's exponent makes red miss or cyan win. Hide
+        // 18 geometric misses behind the first 18 DRAWs, including
+        // the last one immediately before the first cyan SETUP.
+        v.write(io+0x480,red);
+        span(0xbf110100,4096,8192);
+        for (int i=0; i<18; ++i) span(0x02070100,4096,4096);
+        for (int i=1; i<86; ++i) {
+            v.write(io+0x480,i%2 ? green|blue : red);
+            if (i%2) span(0xbf110000,16384,24576);
+            else span(0xbf110000,4096,8192);
+        }
+        // 96*2 + 86*(1+18) + 1 + 21 = 1848. Green X=38 is the
+        // last possible DRAW at 2104. X=39 must set late and stay blue.
+        v.write(io+0x480,green);
+        span(0xbf000012|((38+extra)<<16),4096,4096);
+    } else if (dots) {
         // All dots sort in submission order on row 0. Only one X=256
         // miss can hide behind the first DRAW. 123*15 + 1 + 2 = 1848.
         v.write(io+0x580,0xbfff0000);
@@ -1434,17 +1472,19 @@ static void w_deadline(Video& v,WScene scene,unsigned extra) {
         v.write(io+0x480,green);
         span(0xbf000000|((16+extra)<<16),4096,4096);
     }
-    unsigned count=dots ? 126+extra : wedges ? 88 : layers ? 93 : 90;
+    unsigned count=plain ? 201 : dots ? 126+extra : wedges ? 88 : layers ? 93 : 90;
     texture_swap(v,(3*count<<16)|count);
-    while (v.clock<196*2130) v.step(); // finish sorting before pre-render
+    while (v.clock<(plain ? 198u : 196u)*2130) v.step(); // 11055 enables to sort 201 polygons
     v.clock=261*2130;
     // Freeze first DRAW+2, SETUP+15, and the long span's last DRAW+2.
     // Also cross the final transfer and drain with CE held low.
     // On the first wedge 258, 265, 268 and 275 pause at X=0,224,248,255.
     // At 277 the first cyan SETUP coincides with red's last DRAW+2.
     // Pause on both sides, then at that sample's retirement (292).
-    for (unsigned cycle : {258u,260u,265u,268u,272u,275u,277u,278u,292u,
-                           379u,2101u,2103u,2104u,2106u}) {
+    // Plain W pauses through the first dot handoff, red to cyan at
+    // 467/468, cyan to red at 486/487 and cyan to flat at 2082/2083.
+    for (unsigned cycle : {258u,259u,260u,265u,268u,272u,275u,276u,277u,278u,292u,
+                           379u,467u,468u,469u,486u,487u,2082u,2083u,2101u,2103u,2104u,2106u}) {
         while (v.clock%2130<cycle) v.step();
         for (unsigned pause=0; pause<4; ++pause) v.step(false);
     }
@@ -1452,11 +1492,12 @@ static void w_deadline(Video& v,WScene scene,unsigned extra) {
     for (unsigned x=0; x<256; ++x) {
         for (unsigned i=0; i<6; ++i) v.step();
         check(v.dut.pixel_valid && v.dut.pixel_x==x && v.dut.pixel_y==0,"W deadline pixel order");
-        unsigned want = dots ? (!extra && !x ? green : x<123 ? red : blue)
+        unsigned want = plain ? (x<18 ? red : (x<39 || (x>=128 && x<152)) ? green : blue)
+                             : dots ? (!extra && !x ? green : x<123 ? red : blue)
                              : wedges ? (x<107 ? green : x==255 ? red : blue)
                              : layers ? (x<18 ? red : x<25 ? green : blue)
                              : (x<17 ? green : x<120 ? red : blue);
-        check(v.dut.top_rgb==want,dots ? "W dot deadline" :
+        check(v.dut.top_rgb==want,plain ? "plain W deadline" : dots ? "W dot deadline" :
               wedges ? "W wedge deadline" : layers ? "W layer deadline" : "W span deadline");
     }
     v.expect(io+0x60,extra ? 0x1000 : 0);
@@ -3588,7 +3629,8 @@ int main() try {
     for (bool misses : {false,true})
         for (unsigned extra : {0u,1u}) texture_deadline(v,extra,misses);
     texture_last_dot(v);
-    for (auto scene : {WScene::Spans,WScene::Dots,WScene::Wedges,WScene::Layers})
+    for (auto scene : {WScene::Spans,WScene::Dots,WScene::Wedges,WScene::Layers,
+                       WScene::Plain,WScene::Decal})
         for (unsigned extra : {0u,1u}) w_deadline(v,scene,extra);
     stack_status(v);
     geometry(v);

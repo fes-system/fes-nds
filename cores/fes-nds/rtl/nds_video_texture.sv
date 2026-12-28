@@ -30,7 +30,7 @@ module nds_video_texture (
     // The first DRAW follows SETUP by one enable. Its coordinates
     // finish division at SETUP+15, in time for the read at SETUP+16.
     // Install the saved material on that edge even if SETUP+15 is
-    // also the next SETUP. A miss or plain Z face needs no sample.
+    // also the next SETUP. A miss or plain face needs no sample.
     logic [45:0] pending_material;
     logic [3:0] delay_count;
     always_ff @(posedge clk) begin
@@ -47,18 +47,21 @@ module nds_video_texture (
 
     // GX has already aligned the reciprocals. Keep S and T biased by 2048
     // texels so both coordinate lanes can use simple unsigned division.
-    logic [4:0] exponent_q;
-    // This one-hot shift is data. Keep exponent_q[4] in the LUTs so
+    logic [4:0] exponent_q, draw_exponent;
+    // This one-hot shift is data. Keep draw_exponent[4] in the LUTs so
     // it cannot drive opposite clear polarities on the two bit ranges.
     (* altera_attribute = "-name ALLOW_SYNCH_CTRL_USAGE OFF" *)
     logic [23:0] scale;
     logic [2:0][15:0] inv_w, corrected;
     logic [1:0][2:0][15:0] st;
     always_ff @(posedge clk) begin
-        // A new SETUP can coincide with the previous face's last
-        // DRAW+2. Keep the old scale through every free edge after
-        // that enable, while the divider computes its first bit.
-        if (ce) scale <= 24'd1 << exponent_q;
+        // A plain face can be followed by SETUP at DRAW+1. A pixel
+        // needs its scale at DRAW+2 and through the following free
+        // edge, when the divider consumes the upper scale bits.
+        if (ce) begin
+            draw_exponent <= exponent_q;
+            scale <= 24'd1 << draw_exponent;
+        end
         if (ce && setup) begin
             pending_material <= {image,palette,enable && image[28:26] != 0,mode == 1,mode == 2};
             exponent_q <= exponent;
