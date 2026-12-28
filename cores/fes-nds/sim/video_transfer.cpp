@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 using Packet = std::array<unsigned,12>;
+constexpr unsigned bankEntries=8192;
 
 static void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
@@ -64,7 +65,7 @@ struct Bench {
         for (unsigned i=0; i<12; ++i) d.store_data[i]=p[i];
         idle();
         edge(false,flush);
-        d.store_index=index^2047;
+        d.store_index=index^(bankEntries-1);
         for (unsigned i=0; i<12; ++i) d.store_data[i]=0;
     }
 
@@ -113,21 +114,24 @@ static void interrupted(Bench& b) {
     for (auto cut : {Bench::Stall,Bench::Reply}) for (unsigned half : {0u,1u}) {
         auto old=b.pattern(), fresh=b.pattern();
         unsigned bank=d.front;
-        unsigned slot=2048*bank+2047;
-        d.load_index=2047;
+        unsigned slot=bankEntries*bank+bankEntries-1;
+        d.load_index=bankEntries-1;
         d.load_valid=1;
         b.edge();
         if (half) b.beat(false,slot,0,old);
         b.beat(false,slot,half,old,cut);
+        // A VBlank during the first beat cancels the cache reply but
+        // cannot retract the second beat of the in-flight AXI read.
+        if (!half) b.beat(false,slot,1,old);
         b.idle();
         b.edge();
-        b.read(slot^2048,fresh);
+        b.read(slot^bankEntries,fresh);
         d.load_valid=0;
 
         // A store always uses the bank captured on its acceptance. A
         // load held at the last write response cannot cross that flush.
         auto p=b.pattern();
-        unsigned target=2048*!d.front;
+        unsigned target=bankEntries*!d.front;
         b.put(0,p);
         b.beat(true,target,0,p,half ? Bench::None : cut);
         if (half && cut==Bench::Reply) d.load_valid=1;
@@ -139,7 +143,7 @@ static void interrupted(Bench& b) {
     }
     // Simultaneous store and flush at idle. A second flush before the
     // final ACK must still leave both beats bound to the initial bank.
-    unsigned slot=2048*!d.front+1024;
+    unsigned slot=bankEntries*!d.front+1024;
     auto p=b.pattern();
     b.put(1024,p,true);
     b.beat(true,slot,0,p,Bench::Stall);
@@ -153,7 +157,7 @@ static void interrupted(Bench& b) {
             d.load_index=7;
             b.edge();
         }
-        if (upper) b.beat(write,2048*(d.front^write)+7,0,p);
+        if (upper) b.beat(write,bankEntries*(d.front^write)+7,0,p);
         b.edge();
         check(d.gx_valid && !d.store_ready,"reset test did not interrupt a beat");
         b.reset();
@@ -166,7 +170,7 @@ int main() try {
     auto& d=b.d;
     for (unsigned bank=0; bank<2; ++bank) {
         d.load_valid=1;
-        for (unsigned index=0; index<2048; ++index) {
+        for (unsigned index=0; index<bankEntries; ++index) {
             // Both clients stay pending. Simulate waiting for guest CE
             // after a read, then let an enabled store use that slot.
             d.store_pending=1;
@@ -176,11 +180,11 @@ int main() try {
                 b.edge();
             }
             auto p=b.pattern();
-            unsigned dest=2048*(1-bank)+index;
+            unsigned dest=bankEntries*(1-bank)+index;
             b.put(index,p);
             b.beat(true,dest,0,p);
             b.beat(true,dest,1,p);
-            b.read(2048*bank+index,b.pattern());
+            b.read(bankEntries*bank+index,b.pattern());
         }
         // A waiting swap reserves the idle slot. Never start the old
         // read on the CE that flushes it.

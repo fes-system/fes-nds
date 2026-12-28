@@ -4,7 +4,7 @@
 // for writes. Read data is sampled before the accepting edge (ce && hit && !stall).
 module nds_io (
     output logic gx_hold, gx_valid, gx_write,
-    output logic [12:0] gx_addr,
+    output logic [14:0] gx_addr,
     output logic [255:0] gx_wdata,
     input  logic gx_ready,
     input  logic [255:0] gx_rdata,

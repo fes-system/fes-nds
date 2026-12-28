@@ -694,14 +694,24 @@ or more discards the entire mantissa. The texture sampler still uses
 unit weight for the first vertex of a dot. Storing one five-bit exponent
 per triangle saves ten bits per entry, leaving 380 bits of payload.
 
-The [list controller](rtl/nds_video_list.sv) stores two lists of up to
-2048 triangles in [Bank B](backing.md#gx-list-traffic). A clipped fan
-counts as one polygon in RAM_COUNT but still uses one slot per triangle.
-The vertex counter stops at 6144. A full list discards additional visible
-triangles and latches the overflow flag. Heavy clipping or many quads can
-therefore fill the triangle slots before the DS polygon limit.
+The [list controller](rtl/nds_video_list.sv) stores two lists in
+[Bank B](backing.md#gx-list-traffic). Each accepts up to 2048 polygons
+and 6144 vertices. A quad or clipped fan counts as one polygon, even
+when its triangles cross the old 2048-slot boundary. The first visible
+triangle reserves the whole polygon's vertex count. If either limit
+would be exceeded, the renderer rejects the polygon and latches the
+overflow flag. Once accepted, all visible members have room to finish.
+A fan of N vertices produces at most N−2 triangles and gets charged at
+least N−2 vertices, even when a strip reuses a pair. That bounds the
+triangle count by 6144 and leaves it within the 13-bit slot address.
 
-The [sorter](rtl/nds_video_fx_order.sv) keeps one 36-bit record per
+A pending `SWAP_BUFFERS` hands the list to the renderer at VBlank.
+As [GBATEK describes for RAM_COUNT](https://mgba-emu.github.io/gbatek/#4000604h---ram_count---polygon-list--vertex-ram-count-register-r),
+CPU reads retain the outgoing polygon and vertex counts for ten more
+33.51 MHz cycles. Paused clocks do not advance this delay. Without
+a pending swap, the counts remain live across VBlank.
+
+The [sorter](rtl/nds_video_fx_order.sv) keeps one 38-bit record per
 polygon, including its triangle range, row bounds, shadow and rectangle
 flags. A copy and 19 stable radix passes order the front list by
 translucency, bottom and top. Manual translucent groups share one key.
@@ -844,6 +854,32 @@ stored wedges need more setup cycles than a row allows, even before
 drawing. Run with `--trace` to see two late rows in the preceding frame's
 vertical blank and 190 in the following frame. The final empty swap
 checks that the earlier flags and queue entries are gone.
+
+[Parquet](diagnostic/parquet9.S) fills both lists to the same hardware
+limits of 2048 polygons and 6144 vertices. The lower LCD displays
+2048 independent triangles captured into VRAM C. Each 8×6 cell splits
+into two colors along a diagonal. The upper LCD displays the second
+list directly. Each cell now contains a strip of two 4×6 quads,
+requiring 4096 triangles in total. The guest checks both list counts,
+the capture endpoints and the sticky overflow and late flags. A red
+lower screen indicates failure.
+
+The [checker](sim/parquet.py) evaluates pixel centers independently of
+the renderer. It checks all 3072 colors and the per-frame counters in
+simulation. The [session test](sim/session.cpp) repeats the guest over
+AXI, checks both halves of all 6144 triangles and follows four FV56
+commits through the three slots. It compares all 98,304 pixels of
+frame four to the checked machine image.
+
+Run `python3 sim/parquet.py --fv56 frame.ppm` on a raw
+512×192 RGB24 capture from a kit to verify both LCDs after the fourth
+frame. The raw picture alone carries no per-frame counters.
+
+The [video bench](sim/video.cpp) also draws 2046 quads and two
+eight-vertex clipped polygons. The first fan crosses slot 4096. All
+4104 triangles must arrive in order, and a third fan must produce no
+writes. A separate list has room for another polygon but only four
+vertices. The same eight-vertex shape must again be rejected intact.
 
 Clipping, projection, perspective, depth, lighting and color use fixed-point
 approximations. Each row keeps 24 depth bits. Projected Z and the

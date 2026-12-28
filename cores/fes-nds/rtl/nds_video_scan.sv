@@ -6,12 +6,12 @@ module nds_video_scan (
     input  logic [7:0] row,
     input  logic [11:0] groups,
     output logic [10:0] request,
-    input  logic [10:0] ordered_first,
+    input  logic [12:0] ordered_first,
     input  logic [2:0] ordered_count_minus_one,
     input  logic [8:0] ordered_top, ordered_bottom,
     input  logic ordered_rectangle, ordered_shadow,
     output logic valid, last, empty,
-    output logic [10:0] index,
+    output logic [12:0] index,
     output logic rectangle,
     input  logic ready
 );
@@ -54,7 +54,7 @@ module nds_video_scan (
                 if (advance) cursor <= next_cursor;
                 if (hit && space) begin
                     held <= 1;
-                    index <= ordered_first + {8'd0,member};
+                    index <= ordered_first + {10'd0,member};
                     rectangle <= ordered_rectangle;
                     member <= end_fan ? 3'd0 : member + 3'd1;
                 end

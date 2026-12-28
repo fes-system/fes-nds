@@ -24,6 +24,7 @@ struct Video {
     GXStore gx;
     unsigned clock = 0;
     unsigned gx_reads = 0;
+    unsigned next_store = 0; // nonzero while checking one contiguous GX list
     void step(bool enable = true) {
         // The free master edge samples GX hold for the upcoming enable.
         // After a manual line jump it must see the new counters too.
@@ -42,6 +43,10 @@ struct Video {
         dut.eval();
         gx.drive(dut);
         if (dut.gx_ready && !dut.gx_write) ++gx_reads;
+        if (next_store && dut.gx_ready && dut.gx_write) {
+            check(dut.gx_addr == next_store, "GX list bank or beat order");
+            ++next_store;
+        }
         dut.clk = 1;
         dut.eval();
         if (enable) clock = (clock+1) % (2130*263);
@@ -1071,6 +1076,104 @@ static void strip_count(Video& v) {
     count(11,3);
     pair(4096);
     count(13,4);
+}
+
+static void ram_count_timing(Video& v) {
+    for (bool swap : {false,true}) {
+        v.reset();
+        v.write(power,0x820f);
+        v.write(io+0x4a4,0x1f00c0);
+        v.write(io+0x500,0);
+        v.write(io+0x494,0x1000f000);
+        v.write(io+0x494,0xf000f000);
+        v.write(io+0x494,0x10001000);
+        v.write(io+0x504,0);
+        for (unsigned i=0; i<600; ++i) v.step();
+        v.expect(io+0x604,0x00030001);
+        if (swap) v.write(io+0x540,0);
+        v.blank(192);
+
+        // Each read samples before advancing one CE. Pause just before
+        // the tenth edge, then check both sides of the transition.
+        for (unsigned i=0; i<9; ++i) v.expect(io+0x604,0x00030001);
+        for (unsigned i=0; i<16; ++i) v.step(false);
+        v.expect(io+0x604,0x00030001);
+        v.expect(io+0x604,swap ? 0 : 0x00030001);
+    }
+}
+
+static void polygon_limits(Video& v, bool strips) {
+    v.reset();
+    v.write(power,0x820f);
+    v.write(io,0x10108);
+    v.write(pal,blue);
+    v.write(io+0x350,0x1f0000|blue);
+    v.write(io+0x354,0x7fff);
+    v.write(io+0x4a4,0x1f00c0);
+    constexpr unsigned back = 1u<<14; // first list, 8192 triangles per bank
+    v.next_store = back;
+    auto xy = [&](int x,int y) {
+        v.write(io+0x494,(uint32_t(y)<<16)|uint16_t(x));
+    };
+    // Each group of 64 quads covers a band of 4x3 tiles. The first
+    // 2048 triangles are shades of red, all following tiles green.
+    const unsigned quads = strips ? 2046 : 1533;
+    auto color = [](unsigned band) { return (band<16 ? red : green) | ((band&15)<<10); };
+    for (unsigned band=0; band*64<quads; ++band) {
+        v.write(io+0x500,strips ? 3 : 1);
+        v.write(io+0x480,color(band));
+        int top = 4096-128*int(band);
+        for (unsigned col=0; col<64 && band*64+col<quads; ++col) {
+            int left = 128*int(col)-4096;
+            if (!strips || !col) {
+                xy(left,top);
+                xy(left,top-128);
+            }
+            xy(left+128,strips ? top : top-128);
+            xy(left+128,strips ? top-128 : top);
+        }
+        v.write(io+0x504,0);
+    }
+
+    // Each clipped diamond adds eight vertices and six triangles.
+    // With strips the first fan spans indices 4092..4097 and the last
+    // starts above 4095. Each occupies a separate 32x24 viewport.
+    auto diamond = [&](unsigned n) {
+        v.write(io+0x580,0x5f1f4800+n*0x00200020); // y=96..119
+        v.write(io+0x500,1);
+        v.write(io+0x480,n==0 ? red : n==1 ? green : 0x7fff);
+        xy(-6144,0); xy(0,-6144); xy(6144,0); xy(0,6144);
+        v.write(io+0x504,0);
+    };
+    const unsigned fans = strips ? 2 : 1;
+    for (unsigned i=0; i<fans; ++i) diamond(i);
+    auto counts = [&](unsigned flags) {
+        v.expect(io+0x600,0x06000000);
+        v.expect(io+0x604,strips ? (4172u<<16)|2048 : (6140u<<16)|1534);
+        v.expect(io+0x60,flags);
+        check(v.next_store == back+2*(2*quads+6*fans), "partial or missing GX fan");
+    };
+    for (unsigned i=0; i<16000; ++i) v.step(); // drain even a full FIFO of vertex pairs
+    counts(0);
+    // The strips share one pair per join, leaving ample vertex space
+    // but no polygon slots. Independent quads leave just four vertices
+    // free with many polygon slots. Neither may accept part of the fan.
+    diamond(fans);
+    for (unsigned i=0; i<1200; ++i) v.step();
+    counts(0x2000);
+    v.write(io+0x60,0x2000,2);
+    v.write(io+0x540,0);
+    v.frame(strips ? "polygon limit" : "vertex limit",[=](unsigned x,unsigned y) {
+        if (y<96) return (y/3)*64+x/4 < quads ? color(y/3) : blue;
+        if (y>=120 || x>=32*fans) return blue;
+        unsigned u=x%32, t=y-96;
+        unsigned dx=u<16 ? 31-2*u : 2*u-31;
+        unsigned dy=t<12 ? 23-2*t : 2*t-23;
+        return 3*dx+4*dy<144 ? (x<32 ? red : green) : blue;
+    },122);
+    v.expect(io+0x604,0);
+    v.expect(io+0x60,0);
+    v.next_store = 0;
 }
 
 static void box_test(Video& v) {
@@ -3773,6 +3876,8 @@ int main() try {
     w_buffer(v);
     depth_order(v);
     strip_count(v);
+    ram_count_timing(v);
+    for (bool strips : {true,false}) polygon_limits(v,strips);
     memory(v);
     framebuffer(v);
     affine_lines(v,false);

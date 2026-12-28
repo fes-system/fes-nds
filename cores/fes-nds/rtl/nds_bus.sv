@@ -3,7 +3,7 @@
 // preempt a CPU between requests, but never takes over a stalled request.
 module nds_bus (
     output logic gx_hold, gx_valid, gx_write,
-    output logic [12:0] gx_addr,
+    output logic [14:0] gx_addr,
     output logic [255:0] gx_wdata,
     input  logic gx_ready,
     input  logic [255:0] gx_rdata,

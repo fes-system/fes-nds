@@ -428,7 +428,7 @@ palette read port across CPU and pixel reads and request MLABs for the
 four sprite attribute arrays. Earlier fits split each raster row between
 a 40-bit M20K and ten bits of MLAB storage.
 
-The four shallow raster rows use MLABs. The two 2048-triangle lists
+The four shallow raster rows use MLABs. The two 2048-polygon lists
 live in Bank B. A 512-entry triangle cache uses ten M20Ks at 40 bits
 per block. The two polygon banks and sort scratch each need four M20Ks
 at ten bits per block. Verify the actual packing on each board fit.
@@ -466,19 +466,19 @@ A5EB013BB23BE4SCS at 100 MHz gave the following estimates.
 
 Check the synthesis RAM summary when changing this module. The Yosys
 memory checks passed on both versions. The radix sorter uses three synchronous M20K banks.
-Its 36-bit group record carries the triangle range and rectangle bit
+Its 38-bit group record carries the triangle range and rectangle bit
 through every pass. Only the front list can supply cache misses.
 
 | Storage | Depth × width | Instances | Requested memory |
 | --- | ---: | ---: | --- |
 | Backing cache | 512 × 145 | 1 | M20K |
 | GX triangle cache | 512 × 380 | 1 | M20K |
-| GX cache tags and tickets | 512 × 21 | 1 | MLAB |
+| GX cache tags and tickets | 512 × 25 | 1 | MLAB |
 | GX row queue | 32 × 20 | 1 | MLAB |
 | Wi-Fi RAM | 2048 × 16 | 2 | M20K |
 | GX command queue | 256 × 40 | 1 | MLAB |
 | Modelview stack | 512 × 64 | 1 | MLAB |
-| Polygon groups and scratch | 2048 × 36 | 3 | M20K |
+| Polygon groups and scratch | 2048 × 38 | 3 | M20K |
 | Texture material ring | 16 × 46 | 1 | MLAB |
 | Raster rows | 256 × 59 | 4 | MLAB |
 | Antialiasing background samples | 1024 × 20 | 1 | M20K |

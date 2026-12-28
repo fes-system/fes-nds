@@ -33,7 +33,7 @@ struct Bench {
     }
 
     unsigned word(unsigned triangle,unsigned lane) const {
-        unsigned value=(triangle+2048*frame)*0x9e3779b9u+lane*0x3e617bf9u;
+        unsigned value=(triangle+8192*frame)*0x9e3779b9u+lane*0x3e617bf9u;
         return (value^(value>>13)) & (lane==11 ? 0x0fffffffu : 0xffffffffu);
     }
 
@@ -43,7 +43,7 @@ struct Bench {
         d.reset=reset;
         d.flush=flush;
         d.valid=input!=nullptr;
-        d.index=input ? input->index : ticks%2048;
+        d.index=input ? input->index : ticks%8192;
         d.row=input ? input->row : ticks%256;
         d.rectangle=input && input->rectangle;
         d.last=input && input->last;
@@ -205,17 +205,27 @@ int main() {
     for (unsigned i=0; i<24; ++i) b.require(!b.step(&waiting),"FIFO overflow");
     b.run({waiting},true);
 
-    // Cross both high ticket bits. Alternating direction reuses exactly
-    // the last 512 entries of the preceding full row, then replaces them.
+    // The high two index bits independently distinguish slot 511 aliases.
     b.clear();
-    std::vector<Item> rows;
-    for (unsigned y=0; y<192; ++y)
-        for (unsigned i=0; i<2048; ++i)
-            rows.push_back({y%2 ? 2047-i : i,y,bool(b.rng()%2),i==2047});
     before=b.loads;
-    b.run(rows);
-    b.require(b.loads-before==192*2048-191*512,"full frame miss count");
-    std::printf("PASS GX cache, 192 full rows, %u clocks, %u pops, %u hits, %u fills, "
+    b.run({{2047,0},{4095,0},{8191,0},{8191,0},{6143,0},{2047,0,false,true}});
+    b.require(b.loads-before==5,"high tag alias or lost hit");
+
+    // At 8192 entries, rows 64 and 128 first reuse the entries whose
+    // tickets crossed bits 19 and 20. A truncated ticket looks invalid.
+    // Each reversal reuses 512 entries of the preceding row.
+    for (unsigned width : {2048u,8192u}) {
+        b.clear();
+        std::vector<Item> rows;
+        rows.reserve(192*width);
+        for (unsigned y=0; y<192; ++y)
+            for (unsigned i=0; i<width; ++i)
+                rows.push_back({y%2 ? width-1-i : i,y,bool(b.rng()%2),i==width-1});
+        before=b.loads;
+        b.run(rows);
+        b.require(b.loads-before==192*width-191*512,"full frame miss count");
+    }
+    std::printf("PASS GX cache, 192 rows each at 2048 and 8192 entries, %u clocks, %u pops, %u hits, %u fills, "
                 "%u concurrent reads/writes, 1024 hot entries in %u clocks\n",
                 b.ticks,b.pops,b.hits,b.loads,b.simultaneous,cycles);
 }

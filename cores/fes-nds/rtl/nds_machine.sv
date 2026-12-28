@@ -3,7 +3,7 @@
 // interface accepts a word at a rising edge with bus_ce && mem_valid && mem_ready.
 module nds_machine (
     output logic gx_hold, gx_valid, gx_write,
-    output logic [12:0] gx_addr,
+    output logic [14:0] gx_addr,
     output logic [255:0] gx_wdata,
     input  logic gx_ready,
     input  logic [255:0] gx_rdata,

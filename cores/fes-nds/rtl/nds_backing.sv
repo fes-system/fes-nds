@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// FPGA-side DE25 LPDDR4 Bank B. One 32-byte AXI beat per line, one
-// transaction outstanding. See backing.md for the map and reset contract.
+// FPGA-side DE25 LPDDR4 Bank B. One outstanding transaction, either a
+// 64-byte GX read or a single 32-byte transfer. See backing.md.
 module nds_backing (
     input  logic clk, reset, axi_reset, bus_ce,
     input  logic mem_valid,
@@ -24,13 +24,15 @@ module nds_backing (
     output logic firmware_ready,
     output logic [7:0] firmware_data,
     // Hold each uncached GX beat until gx_valid && gx_ready on clk.
+    // A read starts at the even beat and immediately presents its
+    // odd neighbour on the following cycle, including across VBlank.
     // This port runs even when the guest is paused or waiting for SPI.
     input  logic gx_valid, gx_write,
-    input  logic [12:0] gx_addr,
+    input  logic [14:0] gx_addr,
     input  logic [255:0] gx_wdata,
     output logic gx_ready,
     output logic [255:0] gx_rdata,
-    output logic drained, fault,
+    output logic drained, fault, response_fault,
 
     output logic [29:0] axi_araddr, axi_awaddr,
     output logic [7:0] axi_arlen, axi_awlen,
@@ -44,7 +46,7 @@ module nds_backing (
     output logic axi_bready, axi_rready
 );
     localparam logic [1:0] RAM=0, ROM=1, SAVE=2;
-    localparam logic [2:0] IDLE=0, READ_ADDR=1, READ_DATA=2, WRITE=3, WRITE_RESP=4;
+    localparam logic [2:0] IDLE=0, READ_ADDR=1, READ_DATA=2, WRITE=3, WRITE_RESP=4, READ_FIRST=5;
     logic [2:0] state;
     // Keep the AXI drain flag and its reset visible to the Bank B
     // release audit, including any duplicate the fitter makes.
@@ -52,7 +54,7 @@ module nds_backing (
     logic discard;
     logic done, firmware;
     logic gx, gx_turn, queued, queued_write;
-    logic [12:0] gx_index;
+    logic [14:0] gx_index;
     logic [255:0] gx_payload;
     logic [31:0] held_word, held_mask;
     logic [1:0] turn, owner, selected;
@@ -101,10 +103,13 @@ module nds_backing (
     wire writing = selected == RAM ? |mem_wstrb : selected == SAVE && save_write;
     wire open_bus = selected == ROM && rom_outside;
 
-    // 256 direct-mapped lines. Mix in the bank number so that ARM7 WRAM,
-    // ARM9 main RAM and the card can sustain streams at the same offset.
-    wire [7:0] set_index = request_addr[12:5] ^ {request_addr[29],request_addr[23:17]};
-    wire [7:0] held_index = held_addr[12:5] ^ {held_addr[29],held_addr[23:17]};
+    // Keep streams a cache length apart in different sets. The extra
+    // four bits affect only the upper set bits, preserving 16-line runs.
+    function automatic logic [7:0] line_set(input logic card, input logic [23:5] addr);
+        line_set = addr[12:5] ^ {card,addr[23:17]} ^ {addr[16:13],4'b0};
+    endfunction
+    wire [7:0] set_index = line_set(request_addr[29],request_addr[23:5]);
+    wire [7:0] held_index = line_set(held_addr[29],held_addr[23:5]);
     // Both halves carry the same tag. Each lookup reads one 16-byte row.
     (* ramstyle = "M20K, no_rw_check" *) logic [144:0] cache [0:511];
     logic [255:0] present;
@@ -131,8 +136,8 @@ module nds_backing (
     // A RAM hit can acknowledge a DMA transfer on this same bus edge.
     // Undo the set hash on the resident tag so the late RAM address
     // needs just a line comparison, independent of the card address mux.
-    // RAM has zeroes in physical bits 29:23. Bits 22:17 are row[137:132].
-    wire [7:0] ram_set = row_index ^ {2'd0, row[137:132]};
+    // RAM has zeroes in physical bits 29:23. Bits 22:13 are row[137:128].
+    wire [7:0] ram_set = row_index ^ {2'd0,row[137:132]} ^ {row[131:128],4'b0};
     wire ram_hit = sampled && row_present && {7'd0, mem_addr[22:5]} == {row[144:128], ram_set} &&
                    (paired || row_half == mem_addr[4]);
     assign mem_ready = firmware_ready && (done ? owner == RAM :
@@ -163,25 +168,29 @@ module nds_backing (
     wire refill = idle && fw_miss && !queued && !(gx_valid && gx_turn);
     wire start_gx = idle && gx_valid && (gx_turn || !(queued || launch || fw_miss));
     wire send_write = start_gx ? gx_write : !refill && (queued ? queued_write : writing);
-    // The two 128 KiB GX lists occupy Bank B 00a00000..00a3ffff.
-    assign axi_araddr = gx ? {10'h00a,2'b00,gx_index,5'd0} : {held_addr[29:5],5'd0};
+    // The two 512 KiB GX lists occupy Bank B 00a00000..00afffff.
+    assign axi_araddr = gx ? {10'h00a,gx_index,5'd0} : {held_addr[29:5],5'd0};
     assign axi_awaddr = axi_araddr;
     assign axi_wdata = gx ? gx_payload : {8{held_word}};
     assign axi_wstrb = gx ? 32'hffffffff : held_mask;
     assign axi_awlen = 0;
-    assign axi_arlen = 0;
+    assign axi_arlen = {7'd0,gx};
     assign axi_wlast = 1;
     assign axi_arvalid = !axi_reset && state == READ_ADDR;
     assign axi_awvalid = !axi_reset && state == WRITE && aw_pending;
     assign axi_wvalid = !axi_reset && state == WRITE && w_pending;
     assign axi_bready = !axi_reset && state == WRITE_RESP;
-    assign axi_rready = !axi_reset && state == READ_DATA;
+    assign axi_rready = !axi_reset && (state == READ_DATA || state == READ_FIRST);
     wire take_r = axi_rvalid && axi_rready;
     wire take_b = axi_bvalid && axi_bready;
     wire finish = (take_r && axi_rlast) || take_b;
-    wire failed = (take_r && (!axi_rlast || |axi_rresp)) || (take_b && |axi_bresp);
-    wire commit = running && finish && !failed;
-    assign gx_ready = gx_valid && gx && commit;
+    // Count beats even during STOP drain. Only the first GX beat must
+    // lack RLAST. A malformed response is also visible to the loader
+    // when the guest is already held in reset.
+    assign response_fault = (take_r && (axi_rlast != (state == READ_DATA) || |axi_rresp)) ||
+                            (take_b && |axi_bresp);
+    wire commit = running && finish && !response_fault;
+    assign gx_ready = gx_valid && gx && running && !response_fault && (take_r || take_b);
     assign gx_rdata = axi_rdata;
 
     // Write through. No dirty evictions and no speculative write success.
@@ -264,17 +273,19 @@ module nds_backing (
                         w_pending <= 1;
                     end
                 end
-                READ_ADDR: if (axi_arready) state <= READ_DATA;
+                READ_ADDR: if (axi_arready) state <= gx ? READ_FIRST : READ_DATA;
                 WRITE: begin
                     if (axi_awready) aw_pending <= 0;
                     if (axi_wready) w_pending <= 0;
                     if ((!aw_pending || axi_awready) && (!w_pending || axi_wready))
                         state <= WRITE_RESP;
                 end
+                // An early last beat ends the transaction with a fault.
+                // A missing last beat holds READ_DATA until the drain.
                 default: if (finish) begin
                     state <= IDLE;
                     discard <= 0;
-                end
+                end else if (take_r) state <= READ_DATA;
             endcase
         end
     end
@@ -288,11 +299,11 @@ module nds_backing (
             done <= 0;
             fault <= 0;
         end else begin
-            if (failed && !discard) begin
+            if (response_fault && !discard) begin
                 fault <= 1;
                 done <= 0;
             end
-            if (start_guest || failed) queued <= 0;
+            if (start_guest || response_fault) queued <= 0;
             else if (launch) queued <= 1;
             if (refill || start_guest || start_gx) gx_turn <= !start_gx;
             if (launch) owner <= selected;

@@ -4,11 +4,11 @@
 module nds_video_cache (
     input  logic clk, reset, flush,
     input  logic valid, last, empty, rectangle,
-    input  logic [10:0] index,
+    input  logic [12:0] index,
     input  logic [7:0] row,
     output logic ready,
     output logic load_valid,
-    output logic [10:0] load_index,
+    output logic [12:0] load_index,
     input  logic load_ready,
     input  logic [379:0] load_data,
     output logic q_valid, q_last, q_empty, q_rectangle,
@@ -16,11 +16,11 @@ module nds_video_cache (
     input  logic pop,
     output logic [379:0] payload
 );
-    // At most 192*2048 tickets between flushes. Ticket zero invalidates
+    // At most 192*8192 tickets between flushes. Ticket zero invalidates
     // a slot. The most recent ticket for that slot pins every earlier
     // reference, since the rasterizer consumes them strictly in order.
-    logic [18:0] issued, retired;
-    wire [18:0] ticket = issued + 19'd1;
+    logic [20:0] issued, retired;
+    wire [20:0] ticket = issued + 21'd1;
     wire cancel = reset || flush;
     localparam logic [1:0] CLEAR=0, IDLE=1, CHECK=2, LOAD=3;
     logic [1:0] state;
@@ -34,10 +34,10 @@ module nds_video_cache (
     wire full = issued[5:0] == {~retired[5],retired[4:0]};
     assign ready = !cancel && state == IDLE && !full;
     wire accept = valid && ready;
-    (* ramstyle = "MLAB, no_rw_check" *) logic [20:0] tags [0:511];
-    logic [20:0] tag;
-    wire hit = |tag[18:0] && tag[20:19] == load_index[10:9];
-    wire pinned = tag[18:0] > retired;
+    (* ramstyle = "MLAB, no_rw_check" *) logic [24:0] tags [0:511];
+    logic [24:0] tag;
+    wire hit = |tag[20:0] && tag[24:21] == load_index[12:9];
+    wire pinned = tag[20:0] > retired;
     assign load_valid = !cancel && state == LOAD;
     wire fill = load_valid && load_ready;
     wire push = fill || (!cancel && state == CHECK && (empty_q || hit));
@@ -51,8 +51,8 @@ module nds_video_cache (
             rectangle_q <= rectangle;
         end
         if (!cancel && (state == CLEAR || (push && !empty_q)))
-            tags[state == CLEAR ? clear_slot : slot] <= state == CLEAR ? 21'd0 :
-                                                       {load_index[10:9],ticket};
+            tags[state == CLEAR ? clear_slot : slot] <= state == CLEAR ? 25'd0 :
+                                                       {load_index[12:9],ticket};
     end
     always_ff @(posedge clk) begin
         if (cancel) begin
@@ -90,7 +90,7 @@ module nds_video_cache (
             retired <= 0;
         end else begin
             if (push) issued <= ticket;
-            if (take) retired <= retired + 19'd1;
+            if (take) retired <= retired + 21'd1;
         end
     end
 endmodule

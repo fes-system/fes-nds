@@ -20,7 +20,7 @@ module nds_system (
     output logic [14:0] top_rgb, bottom_rgb,
     output logic [1:0] fault, unmapped,
     output logic [1:0][31:0] pc,
-    output logic guest_ce, drained, memory_fault, save_incomplete,
+    output logic guest_ce, drained, memory_fault, response_fault, save_incomplete,
 
     output logic [29:0] axi_araddr, axi_awaddr,
     output logic [7:0] axi_arlen, axi_awlen,
@@ -49,7 +49,7 @@ module nds_system (
     // STOP or a memory fault inhibits new transfers. Only the registered
     // run bit fans out to the processors, bus and peripheral resets.
     logic gx_hold, gx_valid, gx_write, gx_ready;
-    logic [12:0] gx_addr;
+    logic [14:0] gx_addr;
     logic [255:0] gx_wdata, gx_rdata;
     assign guest_ce = ce && firmware_ready && !gx_hold;
     nds_machine machine (
@@ -71,7 +71,7 @@ module nds_system (
         .rom_valid, .rom_addr, .rom_bytes, .rom_ready, .rom_rdata,
         .save_valid, .save_write, .save_addr, .save_wdata, .save_ready, .save_rdata,
         .firmware_present, .firmware_addr, .firmware_ready, .firmware_data,
-        .drained, .fault(memory_fault),
+        .drained, .fault(memory_fault), .response_fault,
         .axi_araddr, .axi_awaddr, .axi_arlen, .axi_awlen,
         .axi_arvalid, .axi_awvalid, .axi_wvalid, .axi_wlast,
         .axi_arready, .axi_awready, .axi_wready, .axi_wdata, .axi_wstrb,
