@@ -700,9 +700,11 @@ a nonpositive value. A center exactly on this right edge lies outside.
 The current sample still receives all coverage and depth tests.
 This edge test excludes dots, line segments and faces using the sampler.
 
-Enabled Z-buffered textures outside shadow mode can start the next
-triangle while the last samples are still in flight. Setup captures
-texture parameters, palette base, enable and shading mode together.
+Enabled Z-buffered textures outside shadow mode also prefetch the
+next triangle. One off-row miss per draw can overlap the span, including
+the last draw before the sampler drains. Shadow polygons and the final
+list entry still require setup. Setup captures texture parameters,
+palette base, enable and shading mode together.
 They reach the texture address stage 15 enables later, just before
 the first read. A span of N DRAWs waits `max(1,13-N)` enables before
 FETCH. This spaces setups at least 15 enables apart and keeps S/T
@@ -739,6 +741,10 @@ finish on time, including the last five visible samples formerly lost
 on row 56. A separate scene switches slot 1 from compressed texture
 descriptors to direct color for a final sample on cycle 2104. Extending
 the preceding span by one column blocks that sample and sets the late flag.
+Both cases run with and without 81 off-row triangles between the spans.
+A full list also tests a textured dot at index 509, a miss at 510 and
+a contrasting dot at 511. The bench stalls the only draw of the first
+dot and its first drain cycle, then checks the two rows.
 
 [Overload](diagnostic/overload9.S) exercises both limits from ARM9.
 Its 516 full-width wedges lose four triangles at submission. The 512

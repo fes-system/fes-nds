@@ -1309,7 +1309,7 @@ static void texture_hold(Video& v) {
     }
 }
 
-static void texture_deadline(Video& v,unsigned extra) {
+static void texture_deadline(Video& v,unsigned extra,bool misses) {
     texture_setup(v);
     v.write(pal,0x7fff);
     v.write(banks,0x8080);
@@ -1322,24 +1322,92 @@ static void texture_deadline(Video& v,unsigned extra) {
     v.write(banks,0x8b83);
     v.write(banks+4,0x83);
     v.write(io+0x500,0);
+    auto triangle = [&](unsigned viewport,unsigned image,unsigned z) {
+        v.write(io+0x580,viewport);
+        v.write(io+0x4a8,image);
+        for (auto xy : {0x1000f000u,0x10001000u,0xf0000000u}) {
+            v.write(io+0x48c,xy);
+            v.write(io+0x48c,z);
+        }
+    };
     // Seven red spans, one compressed green span, then switch bank B
     // from descriptors to a direct texel. The blue sample at 2104
     // must finish after issue stops. One extra green column blocks it.
     // 7*(256+3) + (30+3) + 1 + 1 = 1848 enables after clear.
+    // On row 2 frame() also pauses CE. Sort 51 misses after the first
+    // red span (maximum Y=190) and 30 after green (maximum Y=191).
+    // The last green DRAW must skip entry 88 to reach blue on time.
+    unsigned row = misses ? 2 : 0;
     for (unsigned i=0; i<9; ++i) {
         unsigned width = i<7 ? 256 : i==7 ? 30+extra : 1;
-        v.write(io+0x580,0xbf000000|((width-1)<<16));
-        v.write(io+0x4a8,i==7 ? 5u<<26 : (7u<<26)|(i==8 ? 0x4001 : 1));
-        for (auto xy : {0x1000f000u,0x10001000u,0xf0000000u}) {
-            v.write(io+0x48c,xy);
-            v.write(io+0x48c,(8-i)*256);
-        }
+        unsigned bottom = !misses || i==8 ? 0 : i==0 ? 2 : 1;
+        triangle(((191-row)<<24)|((width-1)<<16)|(bottom<<8),
+                 i==7 ? 5u<<26 : (7u<<26)|(i==8 ? 0x4001 : 1),(8-i)*256);
+        if (misses && i==0)
+            for (unsigned j=0; j<51; ++j) triangle(0x03070200,0,0);
+        if (misses && i==7)
+            for (unsigned j=0; j<30; ++j) triangle(0x02070100,0,0);
     }
-    texture_swap(v,0x001b0009);
-    v.frame("texture switch deadline",[=](unsigned x,unsigned) {
+    texture_swap(v,misses ? 0x010e005a : 0x001b0009);
+    // Sorting 90 polygons needs 2430 enables after the VBlank swap.
+    if (misses) while (v.clock<194*2130) v.step();
+    v.frame(misses ? "texture skip deadline" : "texture switch deadline",[=](unsigned x,unsigned y) {
+        if (y<row) return 0x7fffu;
         return !extra && !x ? blue : x<30+extra ? green : red;
-    },1);
+    },row+1);
     v.expect(io+0x60,extra ? 0x1001 : 1);
+}
+
+static void texture_last_dot(Video& v) {
+    texture_setup(v);
+    v.write(banks,0x80);
+    v.write(lcdc,0x8000|red);
+    v.write(lcdc+8,0x8000|green);
+    v.write(banks,0x83);
+    auto dots = [&](unsigned count,unsigned x,unsigned y,unsigned image,unsigned attr=0x1f0000) {
+        unsigned corner = ((191-y)<<8)|x;
+        v.write(io+0x580,(corner<<16)|corner);
+        v.write(io+0x4a4,attr|0x20c0);
+        v.write(io+0x4a8,image);
+        v.write(io+0x500,0);
+        for (unsigned i=0; i<3*count; ++i) {
+            v.write(io+0x48c,0x10000000); // Y=+W at the top of the one-pixel viewport
+            v.write(io+0x48c,0);
+        }
+        v.write(io+0x504,0);
+    };
+    // Plain, toon and direct dots give SETUP 257+448*2+4*20+57*15
+    // = 2088 for entry 509. Entry 511 sorts last by translucency.
+    dots(448,0,0,0);
+    dots(4,0,0,0,0x1f0020);
+    dots(57,0,0,7u<<26);
+    dots(1,1,0,7u<<26); // 509 draws red and skips 510 on the same edge
+    dots(1,2,1,0); // 510 must still appear one row later
+    dots(1,3,0,(7u<<26)|1,0x1e0000); // 511 draws green at 2104
+    for (unsigned i=0; i<6000; ++i) v.step();
+    v.expect(io+0x604,0x06000200);
+    v.write(io+0x540,0);
+    while (v.clock%2130) v.step();
+    v.clock=191*2130;
+    while (v.clock<261*2130+2089) v.step();
+    for (unsigned i=0; i<2; ++i) {
+        for (unsigned pause=0; pause<4; ++pause) v.step(false);
+        v.step(); // 509's sole DRAW, then its first DRAIN
+    }
+    while (v.clock) v.step();
+    unsigned count=0;
+    for (unsigned i=0; i<2*2130; ++i) {
+        v.step();
+        if (!v.dut.pixel_valid) continue;
+        unsigned x=count%256, y=count/256;
+        check(v.dut.pixel_x==x && v.dut.pixel_y==y,"textured final-list pixel order");
+        unsigned want = y ? (x==2 ? 0x7fffu : blue) :
+                        x==0 ? 0x7fffu : x==1 ? red : x==3 ? green : blue;
+        check(v.dut.top_rgb==want,"textured final-list dots");
+        ++count;
+    }
+    check(count==512,"textured final-list scan length");
+    v.expect(io+0x60,1);
 }
 
 static void narrow_spans(Video& v,unsigned width) {
@@ -3189,7 +3257,9 @@ int main() try {
     raster_budget(v);
     textured_tiles(v);
     texture_hold(v);
-    for (unsigned extra : {0u,1u}) texture_deadline(v,extra);
+    for (bool misses : {false,true})
+        for (unsigned extra : {0u,1u}) texture_deadline(v,extra,misses);
+    texture_last_dot(v);
     geometry(v);
     lighting(v);
     antialias(v);

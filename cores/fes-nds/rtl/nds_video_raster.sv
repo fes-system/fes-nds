@@ -195,13 +195,16 @@ module nds_video_raster (
     // While clearing, walk only the leading geometric misses. Hold the
     // first possible hit so alpha, texture and stencil state are still
     // sampled at SETUP, never during the rear-plane reads.
-    // A miss or plain Z setup loads the next triangle immediately.
+    // Both plain and textured Z spans latch their inputs at SETUP.
+    // Prefetching does not shorten the sampler's DRAIN or FETCH.
     // Keep the following index ready throughout DRAW, including the
     // one-sample case. No edge test drives the list RAM read enable.
+    wire prefetch = plain || overlap;
+    logic prefetch_q;
     wire advance = (state == SCAN && !in_row) ||
-                   (state == SETUP && (!intersects || plain));
-    wire prefetched = state == DRAW && draw_tag[8];
-    // During a plain DRAW the list output is already position+1. If
+                   (state == SETUP && (!intersects || prefetch));
+    wire prefetched = state == DRAW && prefetch_q;
+    // During a prefetched DRAW the list output is already position+1. If
     // that triangle misses this row, fetch its successor while drawing.
     // Leave shadow group transitions, live alpha tests and the last
     // entry to SETUP. The widened comparison also guards index wrap.
@@ -249,6 +252,7 @@ module nds_video_raster (
                         // The list output can change on this edge.
                         // Retain every field still needed during DRAW.
                         draw_tag <= {filled,plain,face_shadow,polygon[370],polygon[376:371]};
+                        prefetch_q <= prefetch;
                         drain <= overlap ? 12 : 16;
                         end_x <= x_max;
                         rect_q <= rectangle;
@@ -285,8 +289,12 @@ module nds_video_raster (
                         // after DRAW+17, before the next read at DRAW+18.
                         position <= skip ? position + 9'd2 : position + 9'd1;
                         state <= last ? IDLE : SETUP;
-                    end else if (span_end) state <= DRAIN;
-                    else if (skip) position <= position + 9'd1;
+                    end else begin
+                        // Count a miss even on the final textured DRAW.
+                        // DRAIN advances once more before the next FETCH.
+                        if (skip) position <= position + 9'd1;
+                        if (span_end) state <= DRAIN;
+                    end
                 end
                 DRAIN: begin
                     drain <= drain - 1'b1;
