@@ -153,6 +153,11 @@ BASES = (
     _tension('nds-enable-25-x100', _SESSION +
              re.escape('fraction[25]~DUPLICATE_C4_X100_Y36_N0_I35_dff')),
     _tension('nds-stop', _SESSION + re.escape('port|stopping~') + _BLOCK_INPUT),
+    # This block input carries host bit 0 to DATAC of i1532~3. DATAE
+    # takes the final Bank B reset stage. The only load is save_kind[0]
+    # on the same system PLL. Bank B separately times reset release.
+    _tension('nds-save-kind-input', _SESSION +
+             re.escape('port|host_writedata[0]~BLOCK_INPUT_MUX_PASSTHROUGH_X70_Y14_N0_I73_dff')),
     _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-5]|2[0-6])\]~|LessThan_0~(?:[1-6]|[13]xsyn)_)' +
              _BLOCK_INPUT),
     # Fitted low counter bits feed the adders or comparison partials.
