@@ -71,9 +71,14 @@ module nds_video_texture (
 
     // Interpolate U/W and V/W, divide by the interpolated 1/W. Discard
     // four fractional bits in the numerator. Each stage emits one bit.
+    // Flat W and dot faces use linear depth. A later SETUP can switch
+    // modes before this pixel retires. Carry its mode with the divisor,
+    // including the free edge that computes the first quotient bit.
+    logic [13:0] perspective;
     logic [13:0][15:0] divisor;
     always_ff @(posedge clk) begin
         if (ce) begin
+            perspective <= {perspective[12:0],w_buffer};
             divisor[0] <= corrected[0]+corrected[1]+corrected[2];
             divisor[13:1] <= divisor[12:0];
         end
@@ -88,14 +93,14 @@ module nds_video_texture (
     // consumes one numerator bit and appends one quotient bit. In Z
     // mode each stage rotates one bit, returning Z intact after 15.
     function automatic [30:0] divide_step(input logic [30:0] q, input logic [15:0] d,
-                                         input logic saturate);
+                                         input logic saturate, use_w);
         // For an in-range result the prior remainder is below d.
         // Subtracting d after doubling therefore fits signed 17 bits.
         logic [16:0] diff;
         begin
             diff = q[30:14] - {1'b0,d};
             divide_step = {diff[16] ? q[29:14] : diff[15:0], q[13:0],
-                           w_buffer ? (saturate || !diff[16]) : q[14]};
+                           use_w ? (saturate || !diff[16]) : q[14]};
         end
     endfunction
     logic [14:0] first;
@@ -106,12 +111,12 @@ module nds_video_texture (
     wire sat = ~|scale || {1'b0,scale[23:9]} >= divisor[0];
     always_ff @(posedge clk) begin
         if (!ce) begin
-            partial[0] <= divide_step({1'b0,scale[23:9],first},divisor[0],sat);
+            partial[0] <= divide_step({1'b0,scale[23:9],first},divisor[0],sat,perspective[0]);
             overflow[0] <= sat;
         end else begin
             first <= w_buffer ? {scale[8:0],6'd0} : z_in;
             for (int i=1; i<=14; i++)
-                partial[i] <= divide_step(partial[i-1],divisor[i-1],overflow[i-1]);
+                partial[i] <= divide_step(partial[i-1],divisor[i-1],overflow[i-1],perspective[i-1]);
             overflow[13:1] <= overflow[12:0];
         end
     end

@@ -52,16 +52,18 @@ module nds_video_raster (
     wire [8:0] y_min = minimum(vertex[0][38:30], vertex[1][38:30], vertex[2][38:30]);
     wire [8:0] y_max = maximum(vertex[0][38:30], vertex[1][38:30], vertex[2][38:30]);
     logic [8:0] x;
-    logic [2:0] covered, on_edge, past_edge, far_edge, steep_right;
+    logic segment_q, dot_q;
+    logic [2:0] covered, on_edge, past_edge, far_edge, distant_edge, steep_right;
     wire jump = |far_edge;
-    wire [9:0] next_x = {1'b0,x} + (jump ? 10'd8 : 10'd1);
+    wire long_jump = !segment_q && !dot_q && |distant_edge;
+    wire [9:0] next_x = {1'b0,x} + (long_jump ? 10'd32 : jump ? 10'd8 : 10'd1);
     logic [2:0][15:0] weight_q;
     logic [1:0][15:0] weights;
     logic [2:0][29:0] attrib, attrib_q;
     logic equal_z, write_z;
     logic [4:0] alpha;
     logic [24:0] inverse;
-    logic scaled, segment_q;
+    logic scaled;
     wire segment = &polygon[168:167];
     logic [9:0] distance_to_c;
     logic [1:0] edge_flags;
@@ -99,7 +101,7 @@ module nds_video_raster (
                 steep_right[n] <= dy > 0 && !(ax > ay);
                 attrib[n] <= vertex[n][29:0];
             end else if (ce && state == DRAW)
-                delta <= jump ? ahead : delta + step;
+                delta <= long_jump ? delta + (step <<< 5) : jump ? ahead : delta + step;
         end
         assign covered[n] = delta > 0 || (delta == 0 && inclusive);
         // Edge functions are affine in X. One failed non-increasing
@@ -109,6 +111,11 @@ module nds_video_raster (
         // the radius. Skip conservatively beyond its maximum (511).
         assign past_edge[n] = segment_q ? stride > 0 && !on_edge[n] : stride <= 0 && !covered[n];
         assign far_edge[n] = stride > 0 && ahead < 0 && (!segment_q || !(&ahead[19:9]));
+        // A positive stride below 512 cannot recover a deficit
+        // greater than 16384 in 32 columns. Test high bits so the
+        // long skip does not depend on another lookahead adder.
+        assign distant_edge[n] = stride > 0 && !stride[9] &&
+                                 delta[20] && !(&delta[19:14]);
         assign on_edge[n] = delta < $signed({10'd0,radius}) ||
                             (delta == $signed({10'd0,radius}) && !inclusive);
         // For a covered center, estimate the filled width perpendicular
@@ -179,13 +186,13 @@ module nds_video_raster (
     // span visits x_min once unless it lies beyond the right edge.
     wire in_row = !x_min[8] && target >= y_min && (target < y_max || target == y_min);
     wire intersects = in_row && (face_mask || face_alpha > threshold);
-    logic dot_q, wireframe_q;
+    logic wireframe_q;
     logic [8:0] end_x;
     logic [9:0] draw_tag;
     // Format zero in modulation or decal returns the interpolated
     // color. Linear Z has a fixed delay independent of sampler setup.
     wire plain = !w_buffer && !polygon[369] && polygon[353:351] == 0;
-    wire overlap = !w_buffer && !face_shadow && texturing && polygon[353:351] != 0;
+    wire overlap = !face_shadow && (w_buffer || (texturing && polygon[353:351] != 0));
     // Match the polygon sorter: A3I5 and A5I3 are translucent
     // polygons even where a texel is solid, except in decal mode.
     wire alpha_texture = (polygon[353:351] == 1 || polygon[353:351] == 6) &&
@@ -195,7 +202,7 @@ module nds_video_raster (
     // While clearing, walk only the leading geometric misses. Hold the
     // first possible hit so alpha, texture and stencil state are still
     // sampled at SETUP, never during the rear-plane reads.
-    // Both plain and textured Z spans latch their inputs at SETUP.
+    // Plain Z, textured Z and W spans latch their inputs at SETUP.
     // Prefetching does not shorten the sampler's DRAIN or FETCH.
     // Keep the following index ready throughout DRAW, including the
     // one-sample case. No edge test drives the list RAM read enable.
@@ -277,7 +284,7 @@ module nds_video_raster (
                 DRAW: begin
                     x <= next_x[8:0];
                     first_column <= 0;
-                    // For a Z texture, count its DRAWs toward the
+                    // For W or a Z texture, count DRAWs toward the
                     // SETUP+15 material transfer. At least one DRAIN
                     // and a FETCH remain, so the last S/T use at
                     // DRAW+2 precedes the next SETUP. Other sampler

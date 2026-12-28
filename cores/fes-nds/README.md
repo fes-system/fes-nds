@@ -670,9 +670,12 @@ It also checks the scale boundary and vertex counts for strips in which
 a culled face contributes coordinates without consuming vertex RAM.
 
 The [rasterizer](rtl/nds_video_raster.sv) evaluates the three edge functions
-at the center of each sample. It advances eight columns when an increasing
-edge is still negative eight columns ahead. It ends the span when a failed
-edge cannot recover. All three interpolation weights use the same new X.
+at the center of each sample. For triangles, an edge below
+−16,384 with a positive step smaller than 512 cannot reach zero in
+32 columns. The renderer skips those columns together. Otherwise it
+can skip eight columns when an increasing edge will still be negative
+eight columns ahead. It ends the span when a failed edge cannot recover.
+All three interpolation weights use the same new X.
 The rasterizer reads the first sorted triangle at line cycle 1. While
 clearing the row, it can skip up to 255 leading triangles whose bounds
 miss that row. The first possible hit waits for cycle 257, when setup
@@ -700,17 +703,23 @@ a nonpositive value. A center exactly on this right edge lies outside.
 The current sample still receives all coverage and depth tests.
 This edge test excludes dots, line segments and faces using the sampler.
 
-Enabled Z-buffered textures outside shadow mode also prefetch the
-next triangle. One off-row miss per draw can overlap the span, including
-the last draw before the sampler drains. Shadow polygons and the final
-list entry still require setup. Setup captures texture parameters,
-palette base, enable and shading mode together.
-They reach the texture address stage 15 enables later, just before
-the first read. A span of N DRAWs waits `max(1,13-N)` enables before
-FETCH. This spaces setups at least 15 enables apart and keeps S/T
-through the last DRAW + 2. W buffering, shadows and the other sampler
-paths keep their full 17-enable wait. As with skipped misses, advancing
-a later face can change which samples see a live VRAM or register write.
+W-buffered faces and enabled Z-buffered textures outside shadow
+mode also prefetch the next triangle. One off-row miss per draw can
+overlap the span, including the last draw before the sampler drains.
+Shadow polygons and the final list entry still require setup.
+Setup captures texture parameters, palette base, enable and shading
+mode together. They reach the texture address stage 15 enables later,
+just before the first read. A span of N DRAWs waits `max(1,13-N)`
+enables before FETCH. This spaces setups at least 15 enables apart
+and keeps S/T and the scale through the free edge following the last
+DRAW + 2. Shadows and the remaining sampler paths keep their full
+17-enable wait.
+
+In W mode the divider recovers depth from the interpolated reciprocal.
+For a dot or a face with uniform depth it passes linear depth through
+instead. Each pixel carries this choice alongside its divisor. Switching
+modes at the next setup, even for an alpha-rejected face, cannot change
+the last quotient bits of a pixel already in flight.
 
 The last allowed sample enters the pipeline on line cycle 2104. Its row
 write commits on the free edge following cycle 2121, before the row can
@@ -745,6 +754,17 @@ Both cases run with and without 81 off-row triangles between the spans.
 A full list also tests a textured dot at index 509, a miss at 510 and
 a contrasting dot at 511. The bench stalls the only draw of the first
 dot and its first drain cycle, then checks the two rows.
+
+Three W-buffered scenes fill all 1,848 enables after clear. One puts
+74 off-row misses between 120-column spans. Another interleaves
+off-screen dots with 123 visible dots. The third draws 87 wedges
+followed by a green span. Each wedge reaches only X = 255 on the
+first row. Seven 32-column skips, three eight-column skips and eight
+single steps cut each wedge from 39 draw cycles to 18. All three
+scenes check every pixel of the first row, pause the sampler and
+distinguish the exact deadline from a one-enable overrun. Separate
+scenes check both orders of a flat and a sloping face against a
+common rear depth.
 
 [Overload](diagnostic/overload9.S) exercises both limits from ARM9.
 Its 516 full-width wedges lose four triangles at submission. The 512

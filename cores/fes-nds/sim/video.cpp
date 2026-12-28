@@ -1358,6 +1358,95 @@ static void texture_deadline(Video& v,unsigned extra,bool misses) {
     v.expect(io+0x60,extra ? 0x1001 : 1);
 }
 
+enum class WScene { Spans, Dots, Wedges };
+static void w_deadline(Video& v,WScene scene,unsigned extra) {
+    bool dots=scene==WScene::Dots, wedges=scene==WScene::Wedges;
+    texture_setup(v);
+    v.write(io+0x60,0);
+    v.write(io+0x540,2); // W buffering applies to the following list.
+    while (v.clock%2130) v.step();
+    v.clock=191*2130;
+    while (v.clock<192*2130) v.step();
+    // W=1+z, projected Z=-z/W. Only W buffering puts green in front.
+    v.write(io+0x440,0);
+    for (int i=0; i<16; ++i)
+        v.write(io+0x458,i==10 ? -4096 : i%5==0 || i==11 ? 4096 : 0);
+    v.write(io+0x4a4,dots ? 0x1f20c0 : 0x1f00c0);
+    v.write(io+0x500,0);
+    v.write(io+0x480,red);
+    auto vertex = [&](int x,int y,int w) {
+        v.write(io+0x48c,(uint32_t(y)<<16)|uint16_t(x));
+        v.write(io+0x48c,w-4096);
+    };
+    if (dots) {
+        // All dots sort in submission order on row 0. Only one X=256
+        // miss can hide behind the first DRAW. 123*15 + 1 + 2 = 1848.
+        v.write(io+0x580,0xbfff0000);
+        auto dot = [&](int x,int w) {
+            for (unsigned i=0; i<3; ++i) vertex((x-128)*w/128,w,w);
+        };
+        dot(0,8192);
+        for (unsigned i=0; i<2+extra; ++i) dot(256,8192);
+        for (int x=1; x<123; ++x) dot(x,8192);
+        v.write(io+0x480,green);
+        dot(0,4096);
+    } else if (wedges) {
+        // (256,0), (256,192), (0,192) covers only X=255 on row 0.
+        // Seven 32-column skips, three 8-column skips and eight
+        // single steps take 18 DRAWs. With SETUP, DRAIN and FETCH:
+        // 87*(18+3) + 1 + 20 = 1848. All Y bounds tie, so green
+        // sorts last and its column 19 issues on cycle 2104.
+        v.write(io+0x580,0xbfff0000);
+        for (unsigned i=0; i<87; ++i) {
+            vertex(8192,8192,8192);
+            vertex(8192,-8192,8192);
+            vertex(-8192,-8192,8192);
+        }
+        v.write(io+0x480,green);
+        v.write(io+0x580,0xbf000000|((19+extra)<<16));
+        vertex(-4096,4096,4096);
+        vertex(4096,4096,4096);
+        vertex(0,-4096,4096);
+    } else {
+        // First span and 74 geometric misses have maximum Y=191.
+        // The remaining spans sort after them at Y=192. All misses
+        // hide behind DRAW. 15*(120+3) + 1 + 2 = 1848 enables.
+        auto span = [&](unsigned viewport,int left,int right) {
+            v.write(io+0x580,viewport);
+            vertex(-left,left,left);
+            vertex(right,right,right);
+            vertex(0,-left,left);
+        };
+        span(0xbf770100,8192,12288);
+        for (unsigned i=0; i<74; ++i) span(0x02070100,4096,4096);
+        for (unsigned i=1; i<15; ++i) span(0xbf770000,8192,12288);
+        v.write(io+0x480,green);
+        span(0xbf000000|((1+extra)<<16),4096,4096);
+    }
+    unsigned count=dots ? 126+extra : wedges ? 88 : 90;
+    texture_swap(v,(3*count<<16)|count);
+    while (v.clock<196*2130) v.step(); // finish sorting before pre-render
+    v.clock=261*2130;
+    // Freeze first DRAW+2, SETUP+15, and the long span's last DRAW+2.
+    // Also cross the final transfer and drain with CE held low.
+    // On the first wedge 258, 265, 268 and 275 pause at X=0,224,248,255.
+    for (unsigned cycle : {258u,260u,265u,268u,272u,275u,379u,2101u,2103u,2104u,2106u}) {
+        while (v.clock%2130<cycle) v.step();
+        for (unsigned pause=0; pause<4; ++pause) v.step(false);
+    }
+    while (v.clock) v.step();
+    for (unsigned x=0; x<256; ++x) {
+        for (unsigned i=0; i<6; ++i) v.step();
+        check(v.dut.pixel_valid && v.dut.pixel_x==x && v.dut.pixel_y==0,"W deadline pixel order");
+        unsigned want = dots ? (!extra && !x ? green : x<123 ? red : blue)
+                             : wedges ? (x<20 ? green : x==255 ? red : blue)
+                             : (x<2 ? green : x<120 ? red : blue);
+        check(v.dut.top_rgb==want,dots ? "W dot deadline" :
+              wedges ? "W wedge deadline" : "W span deadline");
+    }
+    v.expect(io+0x60,extra ? 0x1000 : 0);
+}
+
 static void texture_last_dot(Video& v) {
     texture_setup(v);
     v.write(banks,0x80);
@@ -1960,6 +2049,33 @@ static void w_buffer(Video& v) {
     v.write(io+0x354,0x7000);
     v.frame("flat W at rear",[](unsigned,unsigned) { return blue; },16);
     v.expect(io+0x60,0);
+
+    // Two disjoint quads with the same Y bounds retire in submission
+    // order. The second SETUP must not change the first quad's last
+    // depth bits, even when the alpha test rejects the second quad.
+    // Flat W = 3584 is one unit in front of the rear in 12.3 format.
+    // For the ramp, W = 2048 / (1 - (x + 1/2)/128) crosses it at 55.
+    projection(2048*4096);
+    v.write(io+0x60,4);
+    v.write(io+0x340,1);
+    v.write(io+0x354,0x7001);
+    for (bool reject : {false,true}) for (bool ramp_first : {true,false}) {
+        for (unsigned side=0; side<2; ++side) {
+            v.write(io+0x580,side ? 0xbf7fb040 : 0xbf3fb000);
+            v.write(io+0x4a4,side && reject ? 0x0100c0 : 0x1f00c0);
+            if ((side==0)==ramp_first) quad(green,4096,8192);
+            else quad(red,7168,7168);
+        }
+        swap(2,2);
+        v.frame(reject ? "W transition to rejected quad" : "W transition",[=](unsigned x,unsigned) {
+            if (x>=128 || (reject && x>=64)) return blue;
+            if ((x<64)==ramp_first) return x%64<55 ? green : blue;
+            return red;
+        },16);
+        v.expect(io+0x60,4);
+    }
+    v.write(io+0x60,0);
+    v.write(io+0x340,0);
 
     // Both halves of this narrow rectangle include samples whose
     // nearest exterior edge belongs to the other triangle. W varies
@@ -3260,6 +3376,8 @@ int main() try {
     for (bool misses : {false,true})
         for (unsigned extra : {0u,1u}) texture_deadline(v,extra,misses);
     texture_last_dot(v);
+    for (auto scene : {WScene::Spans,WScene::Dots,WScene::Wedges})
+        for (unsigned extra : {0u,1u}) w_deadline(v,scene,extra);
     geometry(v);
     lighting(v);
     antialias(v);
