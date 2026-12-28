@@ -28,6 +28,10 @@ class NdsIdentityTest(unittest.TestCase):
         bound = machine_findings.sources({"source_inputs": inputs}, table)
         self.assertEqual(bound["boards/de25nano/nds/nds_emif.sv"],
                          nds_bank.PINNED["fes_fpga_ddr/nds_emif.sv"])
+        # The guest enable combines tick and firmware readiness in nds_system.
+        changed = inputs | {"cores/fes-nds/rtl/nds_system.sv": "0" * 64}
+        with self.assertRaisesRegex(machine_findings.BuildError, "nds_system"):
+            machine_findings.sources({"source_inputs": changed}, table)
         # Both backing reset terms depend on the receiving controller.
         changed = inputs | {"cores/fes-nds/rtl/nds_backing.sv": "0" * 64}
         with self.assertRaisesRegex(machine_findings.BuildError, "nds_backing"):
@@ -105,6 +109,8 @@ class NdsIdentityTest(unittest.TestCase):
                      "fraction[21]~BLOCK_INPUT_MUX_PASSTHROUGH_X105_Y10_N0_I60_dff",
                      "fraction[20]~BLOCK_INPUT_MUX_PASSTHROUGH_X83_Y41_N0_I41_dff",
                      "fraction[23]~BLOCK_INPUT_MUX_PASSTHROUGH_X83_Y41_N0_I44_dff",
+                     "loader|guest|guest_ce~0xsyn_BLOCK_INPUT_MUX_PASSTHROUGH_X72_Y21_N0_I42_dff",
+                     "loader|guest|machine|phase~BLOCK_INPUT_MUX_PASSTHROUGH_X72_Y21_N0_I40_dff",
                      "loader|guest|machine|i22~BLOCK_INPUT_MUX_PASSTHROUGH_X62_Y26_N0_I11_dff",
                      "loader|guest|machine|i22~BLOCK_INPUT_MUX_PASSTHROUGH_X62_Y26_N0_I79_dff",
                      "fraction[21]~C4_X94_Y11_N0_I0_dff", "fraction[14]~C4_X94_Y11_N0_I8_dff",
@@ -189,6 +195,14 @@ class NdsIdentityTest(unittest.TestCase):
                      "LessThan_0~7_" + site, "LessThan_1~4_" + site,
                      "LessThan_0~6_" + site.replace("_N0", ""),
                      "LessThan_0~4xsyn_" + site, "fraction[23]~" + site + "_q",
+                     "loader|guest|guest_ce~0_BLOCK_INPUT_MUX_PASSTHROUGH_X72_Y21_N0_I42_dff",
+                     "loader|guest|guest_ce~0xsyn_BLOCK_INPUT_MUX_PASSTHROUGH_X72_Y21_N0_I40_dff",
+                     "loader|guest|guest_ce~0xsyn_BLOCK_INPUT_MUX_PASSTHROUGH_X71_Y21_N0_I42_dff",
+                     "loader|guest|ce~0xsyn_BLOCK_INPUT_MUX_PASSTHROUGH_X72_Y21_N0_I42_dff",
+                     "loader|guest|machine|phase~BLOCK_INPUT_MUX_PASSTHROUGH_X72_Y21_N0_I42_dff",
+                     "loader|guest|machine|phase~BLOCK_INPUT_MUX_PASSTHROUGH_X72_Y20_N0_I40_dff",
+                     "loader|guest|phase~BLOCK_INPUT_MUX_PASSTHROUGH_X72_Y21_N0_I40_dff",
+                     "loader|guest|machine|phase~BLOCK_INPUT_MUX_PASSTHROUGH_X72_Y21_N0_I40_dff~DUPLICATE",
                      "loader|guest|machine|i22~BLOCK_INPUT_MUX_PASSTHROUGH_X62_Y26_N0_I10_dff",
                      "loader|guest|machine|i23~BLOCK_INPUT_MUX_PASSTHROUGH_X62_Y26_N0_I11_dff",
                      "loader|guest|machine|i22~BLOCK_INPUT_MUX_PASSTHROUGH_X62_Y25_N0_I11_dff",

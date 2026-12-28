@@ -16,6 +16,7 @@ SOURCES = {
     'cores/fes-nds/rtl/nds_backing.sv': 'bf36541ff32b434fa5010aa78a16fba85a451926c840cd4c19e3b44c702c85ee',
     'cores/fes-nds/rtl/nds_loader.sv': 'bc67228896ea62b4f37ee380f5ff677560f890f65038d0299c243f93ab753984',
     'cores/fes-nds/rtl/nds_machine.sv': 'aa4510b4402cbb5427d0bba2931331350cb290f1fa79598f50ce79c5db282e5d',
+    'cores/fes-nds/rtl/nds_system.sv': '3609ee042090be2c6364d60d022652abdb5779ac3c9eb5609822b4813bc3da16',
     'boards/de25nano/nds/nds_session.sv': '1889266257eeda347f21e8ea20b92c0e3637491815d618dd0536c7878e4de261',
     'boards/de25nano/nds/nds_emif.sv': '0d2c8f8247717b0905730f8e57a86cfc7579883797e9ebf7c8d3b6ea60a1de95',
     'boards/de25nano/nds/fes_de25_nds.sv': '2825c6947108d5ff479ad144aa28225d7542bd72169f436b9d41bf7a367d7a1f',
@@ -70,6 +71,13 @@ BASES = (
     _tension('nds-guest', _GUEST + r'(?:backing|machine\|(?:bus|cpu\[[01]\]\.processor))\|' + _REGISTER),
     # nds_machine divides the guest enable into bus phases.
     _tension('nds-phase', _GUEST + re.escape('machine|phase') + _COPY),
+    # Two registered block inputs feed only machine|i6~0 at X72 Y21.
+    # Its DATAE takes guest_ce~0xsyn and DATAC takes phase~.comb, both
+    # on the system PLL. Bind each to its measured site and input.
+    _tension('nds-guest-enable-input', _GUEST +
+             re.escape('guest_ce~0xsyn_BLOCK_INPUT_MUX_PASSTHROUGH_X72_Y21_N0_I42_dff')),
+    _tension('nds-bus-phase-input', _GUEST +
+             re.escape('machine|phase~BLOCK_INPUT_MUX_PASSTHROUGH_X72_Y21_N0_I40_dff')),
     # The fitted i22 LUT combines phase with the session tick, pause
     # and backing controls. Its two registered block inputs feed bus
     # logic on the same PLL. Bind the sites because i22 is generated.
