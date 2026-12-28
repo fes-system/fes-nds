@@ -3,7 +3,7 @@
 [nds_backing](rtl/nds_backing.sv) connects the machine's RAM, card, save and
 firmware ports to one AXI4 manager. [nds_system](rtl/nds_system.sv) wires
 the clock enables and resets. The target is the
-[DE25 FPGA-side LPDDR4 Bank B user port](https://github.com/fes-system/fes/blob/ed9119828d4912995541291cae0bf763e9c0eec4/sources/misteross/boards/de25nano/mister_shell/fes_mister_lpddr_board.v#L65).
+[DE25 FPGA-side LPDDR4 Bank B user port](https://github.com/fes-system/fes/blob/264a747af2c170151892622b5ae2f70475d809ca/sources/misteross/boards/de25nano/mister_shell/fes_mister_lpddr_board.v#L65).
 The shell supplies the controller, calibration, loader and clock.
 
 ## Byte addresses
