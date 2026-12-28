@@ -2023,6 +2023,39 @@ static void w_buffer(Video& v) {
             },16);
         }
     }
+    // Reset starts in Z mode. The third swap above selects W for this
+    // list. Keep W selected through the texture test below.
+    auto depth_pair = [&](const char* label,int plane,int l,int r) {
+        for (bool green_first : {false,true}) {
+            if (green_first) quad(green,l,r);
+            quad(red,plane,plane);
+            if (!green_first) quad(green,l,r);
+            swap(2,2);
+            v.frame(label,[=](unsigned x,unsigned) {
+                if (x>=64) return blue;
+                // Interpolate 1/W at the pixel center, then compare by
+                // cross multiplication. A true tie keeps the first face.
+                int64_t u = 2*x+1;
+                int64_t ramp = 128LL*l*r;
+                int64_t flat = plane*((128-u)*r+u*l);
+                return ramp<flat || (ramp==flat && green_first) ? green : red;
+            },16);
+            v.expect(io+0x60,0); // no missed row or list overflow
+        }
+    };
+    // Homogeneous scaling keeps XY and depth order unchanged. At 2x
+    // the old 15-bit depths differ (17 and 16), at 1x both become 8.
+    projection(8192);
+    depth_pair("scaled W control",4352,4096,4096);
+    projection(4096);
+    depth_pair("near W planes",4352,4096,4096);
+    depth_pair("one W unit",4353,4352,4352);
+    depth_pair("equal W planes",4353,4353,4353);
+    // All three values share the same high 15 bits. The harmonic mean
+    // is exactly 4320, placing the crossover between columns 31 and 32
+    // with more than three W units of margin at either nearest center.
+    depth_pair("near W crossover",4320,4104,4560);
+
     // Perspective-correct U and W use the same denominator. Check
     // both decisions together on a gradient cut off at W = 2.
     v.write(banks,0x80);

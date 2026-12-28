@@ -44,7 +44,7 @@ module nds_video_gx (
     logic [14:0] dot_depth;
     logic coincident, same_xy;
     logic [2:0][18:0] subpixel;
-    logic [2:0][101:0] projected;
+    logic [2:0][110:0] projected;
     logic [31:0] texture;
     logic [12:0] pal_base;
     localparam logic [1:0] IDLE=0, AREA=1, RECIP=2, SWAP=3;
@@ -142,7 +142,7 @@ module nds_video_gx (
     logic [31:0] attr_pending, attr;
     logic [1:0] kind;
     logic counted;
-    logic [101:0] a, b, c;
+    logic [110:0] a, b, c;
     nds_video_light lights (
         .clk, .reset, .ce, .accept(consume), .opcode, .param, .arg,
         .enabled(attr[3:0]), .normal_ready, .light_ready,
@@ -215,6 +215,14 @@ module nds_video_gx (
     logic [4:0] w_exp;
     wire [96:0] second = area < 0 ? c[96:0] : b[96:0];
     wire [96:0] third  = area < 0 ? b[96:0] : c[96:0];
+    // The W sampler needs either one exact depth or the reciprocal
+    // weights already in the list. Reuse B's projected Z for the low
+    // bits of A and the choice, preserving the 380-bit list layout.
+    wire [23:0] wa = {a[29:15],a[110:102]};
+    wire [23:0] wb = {b[29:15],b[110:102]};
+    wire [23:0] wc = {c[29:15],c[110:102]};
+    logic varying_w;
+    wire [14:0] second_depth = w_build ? {5'd0,varying_w,wa[8:0]} : second[29:15];
     wire store = state == RECIP && bit_no == 24;
     wire skip = state == AREA && (!visible || length == 512);
     wire rejected = state == AREA && visible && length == 512;
@@ -284,7 +292,8 @@ module nds_video_gx (
                 lists[{!front,length[8:0]}] <= {magnitude >= 256,fan_edges,attr[29:24],attr[15],attr[5:4],
                     pal_base,texture[29:0],w_exp,
                     third[96:49],second[96:49],a[96:49],
-                    attr[14],attr[11],attr[20:16],packed_inverse,third[47:0],second[47:0],a[47:0]};
+                    attr[14],attr[11],attr[20:16],packed_inverse,third[47:0],
+                    second[47:30],second_depth,second[14:0],a[47:0]};
         end
     end
 
@@ -367,6 +376,7 @@ module nds_video_gx (
                 state <= RECIP;
                 w_exp <= exp_ab < c[101:97] ? exp_ab : c[101:97];
                 segment_q <= segment;
+                varying_w <= !single_dot && (wa != wb || wa != wc);
                 magnitude <= segment ? {11'd0, ax >= ay ? ax : ay} : area < 0 ? -area : area;
                 // Suppress internal fan diagonals in wireframe mode. A
                 // winding reversal interchanges the first and last edges.

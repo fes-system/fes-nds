@@ -17,7 +17,7 @@ module nds_video_3d_clip (
     output logic [31:0] nearest_w,
     output logic [2:0][18:0] subpixel,
     input  logic ready, prior_counted,
-    output logic [2:0][101:0] triangle
+    output logic [2:0][110:0] triangle
 );
     localparam logic [3:0] IDLE=0, LOAD=1, SELECT=2, EDGE=3, RATIO=4,
         INTERPOLATE=5, EMIT=6, COPY=7, PROJECT=8, DIVIDE=9, RESULT=10;
@@ -122,11 +122,11 @@ module nds_video_3d_clip (
     wire [8:0] x = {1'b0,viewport[7:0]} + (unity[0] ? width_px : x_scaled[24:16]);
     wire [8:0] y = 9'd192 - {1'b0,viewport[15:8]} - (unity[1] ? height_px : y_scaled[24:16]);
     wire [14:0] z = unity[2] ? 15'h7fff : fractions[2][15:1];
-    // A W-buffered list has no use for projected Z. Keep the directly
-    // quantized vertex W in its place for constant-depth triangles.
-    wire [14:0] linear_w = |w[31:24] ? 15'h7fff : w[23:9];
-    wire [101:0] screen = {exponent,mantissa,head[159:128],!w[31] && |w,x,y,
-                           w_buffer ? linear_w : z,head[174:160]};
+    // Keep the low nine bits until the fan can distinguish a flat W
+    // from a gradient wholly inside one fog interval.
+    wire [23:0] linear_w = |w[31:24] ? 24'hffffff : w[23:0];
+    wire [110:0] screen = {linear_w[8:0],exponent,mantissa,head[159:128],!w[31] && |w,x,y,
+                           w_buffer ? linear_w[23:9] : z,head[174:160]};
     // Keep nine fractional bits of viewport X,Y before the Y reversal.
     // Unity is an exact integer boundary. Clipping can introduce rounded
     // intersections, so leave their subpixel winding indeterminate.
@@ -135,7 +135,7 @@ module nds_video_3d_clip (
     wire [18:0] fine = |any_out ? 19'd0 :
         {exact_x && exact_y, unity[0] ? 9'd0 : x_scaled[15:7],
                              unity[1] ? 9'd0 : y_scaled[15:7]};
-    logic [101:0] origin, prior;
+    logic [110:0] origin, prior;
     assign triangle = {screen,prior,origin};
 
     // Both divides start with step zero on the free clock after an
