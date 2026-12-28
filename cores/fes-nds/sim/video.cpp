@@ -3470,6 +3470,46 @@ static void effects(Video& v) {
         }
     }
 
+    // A continuous sloping surface, one long side opposite two shorter
+    // ones. The middle of the exact 5.25..12.75 edge projects to 9.0.
+    // Quantizing the three Y positions gives 6, 9 and 13. At a center
+    // sample the two outlines can expose a dotted line of rear color.
+    scene();
+    v.write(io+0x350,0x3f000000|blue);
+    v.write(io+0x330,red,3);
+    v.write(io+0x4a4,0x011f00c0);
+    v.write(io+0x500,1);
+    v.write(io+0x480,red);
+    auto ground = [&](int x) {
+        // Y = 5.25 + 7.5*x/32, in quarter pixels at each vertex.
+        int y4 = 21 + 15*x/16;
+        v.write(io+0x48c,(uint32_t((48-y4)*4096/48)<<16)|uint16_t((x-16)*256));
+        v.write(io+0x48c,0);
+    };
+    for (int x : {0,16}) {
+        vertex(x,0,0x4000); ground(x); ground(x+16); vertex(x+16,0,0x4000);
+    }
+    ground(0); vertex(0,24,0x4000); vertex(32,24,0x4000); ground(32);
+    v.write(io+0x504,0);
+    draw(3);
+    v.frame("unmarked ground centers",[](unsigned x,unsigned y) {
+        if (x>=32 || y>=24) return blue;
+        unsigned center=2*x+1;
+        unsigned line=32*(2*y+1);
+        unsigned upper=x<16 ? 384+6*center : 320+8*center;
+        return line<upper || line>=384+7*center ? red : blue;
+    },26);
+    for (unsigned mode : {0x20u,0x30u}) {
+        // The transparent rear keeps straight RGB on a marked silhouette.
+        // Leave the interior a single ID so neither ink nor AA can hide
+        // any hole in the ground.
+        v.write(io+0x60,mode);
+        v.frame("marked ground join",[=](unsigned x,unsigned y) {
+            if (x>=32 || y>=24) return blue;
+            return red;
+        },26);
+    }
+
     // Fill all 2048 entries in four descending sweeps. Every row uses
     // four distinct indices per cache slot. Verify all 11 bits by color.
     scene();

@@ -741,13 +741,23 @@ surfaces one VTX_16 depth unit apart under three cyclic vertex orders.
 It also checks the scale boundary and vertex counts for strips in which
 a culled face contributes coordinates without consuming vertex RAM.
 
-The [rasterizer](rtl/nds_video_raster.sv) evaluates the three edge functions
-at the center of each sample. For triangles, an edge below
-−16,384 with a positive step smaller than 512 cannot reach zero in
-32 columns. The renderer skips those columns together. Otherwise it
-can skip eight columns when an increasing edge will still be negative
-eight columns ahead. It ends the span when a failed edge cannot recover.
-All three interpolation weights use the same new X.
+The [rasterizer](rtl/nds_video_raster.sv) evaluates three edge functions
+at pixel centers. With [edge marking](https://mgba-emu.github.io/gbatek/#polygon-size)
+enabled, opaque filled faces include sloping perimeter samples less than half a pixel outside along the minor axis. The hardware
+uses the larger projected axis length as the limit in doubled edge units.
+This approximates full-size polygon edges. Internal fan diagonals keep
+the center rule. Added samples clamp interpolation weights to the face.
+With AA on, the extra samples can fill a transparent rear pixel but cannot
+replace a surface already present. The video bench projects a sloping
+plane whose long edge meets two shorter ones. Rounding the middle vertex
+leaves isolated rear pixels with center sampling. The bench checks the
+unmarked image and both marked modes.
+
+An increasing edge with a step below 512 and a deficit greater than 16,384
+still misses after 31 steps, even allowing a 511-unit margin. The renderer
+skips these 32 columns together. It can skip eight columns when an increasing
+edge still misses eight columns ahead. It ends the span when a failed edge
+cannot recover. All three weights use the same new X.
 The rasterizer reads the first sorted triangle at line cycle 1. While
 clearing the row, it can skip up to 255 leading triangles whose bounds
 miss that row. The first possible hit waits for cycle 257, when setup
