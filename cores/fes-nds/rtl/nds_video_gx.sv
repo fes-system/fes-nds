@@ -115,7 +115,7 @@ module nds_video_gx (
         .clear_image(ctrl[14]), .image_offset,
         .rear({clear_color[29:24],clear_color[15],clear_depth,clear_color[20:16],clear_color[14:0]}),
         .texturing(ctrl[0]), .highlight(ctrl[1]), .toon_table, .compressed, .tex_addr, .tex_data,
-        .blend(ctrl[3]), .threshold(ctrl[2] ? alpha_test : 5'd0), .late,
+        .full_edges(ctrl[5] && !ctrl[4]), .blend(ctrl[3]), .threshold(ctrl[2] ? alpha_test : 5'd0), .late,
         .center_z, .center_rgb, .center_group, .coverage, .under, .scanout, .mark, .smooth_edge
     );
 

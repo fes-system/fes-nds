@@ -22,7 +22,7 @@ module nds_video_raster (
     input  logic [41:0] rear,
     input  logic clear_image,
     input  logic [15:0] image_offset,
-    input  logic blend,
+    input  logic full_edges, blend,
     input  logic [4:0] threshold,
     output logic late,
     output logic [14:0] center_z, center_rgb,
@@ -71,6 +71,9 @@ module nds_video_raster (
     logic [2:0][4:0][8:0] major, residue;
     logic [2:0][4:0][3:0] fraction_q;
 
+    logic filled;
+    wire [2:0] perimeter_edges = {polygon[378:377],1'b1};
+    wire beyond_c;
     for (genvar n=0; n<3; n++) begin : g_edge
         localparam int P = (n+1)%3, Q = (n+2)%3;
         wire signed [9:0] dx = $signed({1'b0,vertex[Q][47:39]}) - $signed({1'b0,vertex[P][47:39]});
@@ -82,6 +85,8 @@ module nds_video_raster (
         wire signed [20:0] step = {{10{stride[10]}},stride};
         wire signed [20:0] ahead = delta + (step <<< 3);
         logic inclusive;
+        logic [9:0] margin;
+        wire expand = full_edges && filled && perimeter_edges[n] && dx != 0 && dy != 0;
         // The largest single step toward the outside of this edge is
         // twice max(abs(dx),abs(dy)). Only boundary pixels can be marked.
         wire [9:0] ax = dx < 0 ? -dx : dx;
@@ -97,19 +102,27 @@ module nds_video_raster (
                 inclusive <= segment ? dy > 0 || (dy == 0 && dx < 0) :
                                       dy < 0 || (dy == 0 && dx > 0);
                 radius <= segment ? {1'b0,ax > ay ? ax : ay} : {ax > ay ? ax : ay,1'b0};
-                steep_right[n] <= dy > 0 && !(ax > ay);
+                // Edge marking requests full polygon edges (GBATEK, Polygon
+                // Size). Cover the external slope through its outer half
+                // pixel. Never grow the diagonal of a triangulated quad.
+                margin <= expand ? (ax > ay ? ax : ay) : 0;
+                steep_right[n] <= dy > 0 && !(ax > ay) && !expand;
                 attrib[n] <= vertex[n][29:0];
             end else if (ce && state == DRAW)
                 delta <= long_jump ? delta + (step <<< 5) : jump ? ahead : delta + step;
         end
-        assign covered[n] = delta > 0 || (delta == 0 && inclusive);
+        if (n == 2) begin : g_third
+            assign beyond_c = delta[20];
+        end
+        wire signed [20:0] outside_limit = -$signed({11'd0,margin});
+        assign covered[n] = delta > outside_limit || (delta == 0 && inclusive);
         // Edge functions are affine in X. One failed non-increasing
         // edge rules out the remaining span. An increasing edge still
         // negative eight columns ahead rules out all eight samples.
         // For lines the opposite edge fails once delta exceeds
         // the radius. Skip conservatively beyond its maximum (511).
         assign past_edge[n] = segment_q ? stride > 0 && !on_edge[n] : stride <= 0 && !covered[n];
-        assign far_edge[n] = stride > 0 && ahead < 0 && (!segment_q || !(&ahead[19:9]));
+        assign far_edge[n] = stride > 0 && ahead < outside_limit && (!segment_q || !(&ahead[19:9]));
         // A positive stride below 512 cannot recover a deficit
         // greater than 16384 in 32 columns. Test high bits so the
         // long skip does not depend on another lookahead adder.
@@ -148,7 +161,12 @@ module nds_video_raster (
             wire [16:0] along = edge_flags[0] == 1'(n) ? {7'd0,distance_to_c} : 0;
             wire [16:0] area = segment_q ? along : delta[16:0];
             wire [41:0] fraction = area * inverse;
-            assign weights[n] = scaled ? fraction[33:18] : fraction[25:10];
+            // The center of a full edge can fall outside the face.
+            // Limit interpolation to the edge, even on a thin wedge.
+            wire [15:0] normalized = scaled ? fraction[33:18] : fraction[25:10];
+            wire overflow = scaled ? |fraction[41:33] : |fraction[41:25];
+            assign weights[n] = !segment_q && delta[20] ? 0 :
+                                overflow ? 16'd32768 : normalized;
             wire unused = &{1'b0,fraction};
         end
         if (P == 2) begin : g_distance
@@ -195,7 +213,7 @@ module nds_video_raster (
     // polygons even where a texel is solid, except in decal mode.
     wire alpha_texture = (polygon[353:351] == 1 || polygon[353:351] == 6) &&
                          polygon[369:368] != 1;
-    wire filled = !(single_dot || segment || wireframe || face_shadow || alpha_texture);
+    assign filled = !(single_dot || segment || wireframe || face_shadow || alpha_texture);
     // SCAN skips leading misses within a clipped fan while clearing.
     // The cache holds the next triangle through DRAW. Only a shadow
     // needs to drain before fetching the next member. Keep its final
@@ -416,6 +434,10 @@ module nds_video_raster (
             edge_2 <= edge_1;
             attrib_q <= attrib;
             weight_q <= {third_weight,weights};
+            if (beyond_c && !segment_q) begin
+                weight_q[1] <= 16'd32768 - weights[0];
+                weight_q[2] <= 0;
+            end
             // Zero reciprocal gives (0,0,1). Move that exact unit
             // weight to the first vertex without muxing all 48 bits.
             if (dot_q) begin
