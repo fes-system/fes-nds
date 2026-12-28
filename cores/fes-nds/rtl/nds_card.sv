@@ -8,7 +8,7 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
     input  logic [1:0][3:0] wstrb,
     output logic [1:0] hit, dma_req,
     output logic [1:0][31:0] rdata, events,
-    output logic rom_valid, wifi_power, speaker_power,
+    output logic rom_valid, wifi_power, speaker_power, rtc_pin_low,
     output logic [31:0] rom_addr,
     input  logic rom_ready,
     input  logic [31:0] rom_rdata,
@@ -52,7 +52,7 @@ module nds_card #(parameter int RTC_HZ = 33513982) (
     end
     nds_card_rtc #(.HZ(RTC_HZ)) clock_chip (
         .clk, .reset, .ce(rtc_ce), .rtc_bcd, .wr(rtc_write), .data(wdata[1][7:0]),
-        .pins(rtc_data), .irq(rtc_irq)
+        .pins(rtc_data), .irq(rtc_irq), .pin_low(rtc_pin_low)
     );
     always_ff @(posedge clk) begin
         if (reset) begin

@@ -802,24 +802,52 @@ static void key_sleep(Bus& b) {
     check(!b.d.sleeping && b.access(arm7, flags)==key, "key wake on sleep entry");
 }
 
+static void rtc_clock_output(Bus& b) {
+    auto pin = [&](unsigned value) {
+        b.access(arm7, 0x04000138, value, 3);
+        b.until(b.cycle + 167);
+    };
+    pin(0x72);
+    pin(0x76);
+    // Status 2 mode 8 routes the 32.768 kHz signal to /INT.
+    for (unsigned value : {0x46,8})
+        for (int i=0; i<8; ++i) {
+            pin(0x74 | ((value>>i)&1));
+            pin(0x76 | ((value>>i)&1));
+        }
+    pin(0x72);
+}
+
+static void rtc_poll(Bus& b) {
+    constexpr unsigned rcnt = 0x04000134, serial = 1u << 7;
+    b.reset();
+    b.access(arm7, rcnt, 0x8100, 3);
+    rtc_clock_output(b);
+    for (unsigned mode : {0x8100, 0x8000}) {
+        // Only the upper byte changes. The SI direction stays input.
+        b.access(arm7, rcnt, mode, 2);
+        b.access(arm7, flags, serial, 1);
+        unsigned edges = 0;
+        bool prev = b.access(arm7, rcnt) & 4;
+        for (int i=0; i<2048; ++i) {
+            unsigned sample = b.access(arm7, rcnt);
+            check((sample & 0xfffb) == mode, "RTC changed other RCNT bits");
+            bool si = sample & 4;
+            edges += prev && !si;
+            prev = si;
+        }
+        check(edges == 2, "RTC input polling missed falling edges");
+        check((b.access(arm7, flags) & serial) == (mode & 256 ? serial : 0),
+              "RCNT interrupt enable affected SI or lost IF7");
+    }
+}
+
 static void rtc_sleep(Bus& b) {
     for (unsigned rcnt : {0x8044,0x8144}) {
         b.reset();
         b.d.lid_closed = 1;
         b.access(arm7, 0x04000134, rcnt, 3);
-        auto pin = [&](unsigned value) {
-            b.access(arm7, 0x04000138, value, 3);
-            b.until(b.cycle + 167);
-        };
-        pin(0x72);
-        pin(0x76);
-        // Status 2 mode 8 routes the 32.768 kHz signal to /INT.
-        for (unsigned value : {0x46,8})
-            for (int i=0; i<8; ++i) {
-                pin(0x74 | ((value>>i)&1));
-                pin(0x76 | ((value>>i)&1));
-            }
-        pin(0x72);
+        rtc_clock_output(b);
         // Clear setup edges between two RTC transitions, then sleep.
         b.until(8000);
         b.access(arm7, ie, 128, 1);
@@ -963,6 +991,7 @@ int main() {
         halt(b);
         sleep_mode(b);
         key_sleep(b);
+        rtc_poll(b);
         rtc_sleep(b);
         power_management(b);
         std::puts("PASS: DS mappings, waits, TCM, BIOS, two DMA controllers, priority, repeat, display FIFO, Wi-Fi, HALT and system sleep");

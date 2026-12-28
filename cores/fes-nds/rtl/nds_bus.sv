@@ -55,6 +55,7 @@ module nds_bus (
     logic [1:0] owner, grant;
     logic [1:0] card_hit, card_dma;
     logic [1:0][31:0] card_data, card_events;
+    logic rtc_pin_low;
     logic audio_hit, audio_req, audio_mapped, audio_ro;
     logic [3:0] audio_strobe;
     logic [31:0] audio_payload;
@@ -94,7 +95,7 @@ module nds_bus (
         .rom_valid, .rom_addr, .rom_ready, .rom_rdata, .rom_size_code,
         .save_kind, .save_valid, .save_write, .save_incomplete, .save_addr, .save_wdata, .save_ready, .save_rdata, .rtc_bcd,
         .clk, .reset, .ce(bus_ce), .sleep_tick, .valid(io_sel), .addr(a), .wdata(d), .wstrb(lanes),
-        .hit(card_hit), .dma_req(card_dma), .rdata(card_data), .events(card_events)
+        .rtc_pin_low, .hit(card_hit), .dma_req(card_dma), .rdata(card_data), .events(card_events)
     );
 
     // Physical speakers, downstream of the DAC and internal sound capture.
@@ -128,7 +129,7 @@ module nds_bus (
     wire [1:0] swap_ram;
     wire [1:0] swap_read = lock_next & ~use_dma;
     nds_io peripherals (
-        .swap_read, .display_req, .display_first, .line_start, .vram9_data, .vram9_reply,
+        .rtc_pin_low, .swap_read, .display_req, .display_first, .line_start, .vram9_data, .vram9_reply,
         .firmware_present, .firmware_data, .firmware_addr,
         .clk, .reset, .ce(bus_ce), .sleep_tick, .valid(io_sel), .addr(a), .wdata(d), .wstrb(lanes),
         .rdata(io_data), .hit(io_hit), .stall(io_stall), .irq, .wake(unused_wake), .resume_request, .amplifier, .power_off,

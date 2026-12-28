@@ -8,7 +8,7 @@ module nds_card_rtc #(parameter int HZ = 33513982) (
     input  logic wr,
     input  logic [7:0] data,
     output logic [7:0] pins,
-    output logic irq
+    output logic irq, pin_low
 );
     function automatic [7:0] inc(input [7:0] x);
         inc = x + (x[3:0] == 9 ? 8'd7 : 8'd1);
@@ -190,7 +190,7 @@ module nds_card_rtc #(parameter int HZ = 33513982) (
     wire selected_tone = (mode == 1 || mode == 5) && |(tones & alarm1[20:16]);
     // Both interrupt sources drive one active-low pin. Reading status
     // clears the flags, whereas disabling a latched source releases the pin.
-    wire pin_low = held1 || held2 || selected_tone || (mode[3] && phase[0]);
+    assign pin_low = held1 || held2 || selected_tone || (mode[3] && phase[0]);
     assign irq = pin_low && !was_low;
     always_ff @(posedge clk) begin
         if (reset || (ce && reset_clock)) begin

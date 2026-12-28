@@ -191,7 +191,7 @@ checks still apply.
 | Block | Implemented behaviour | Open work |
 | --- | --- | --- |
 | [IPC](rtl/nds_ipc.sv) | IPCSYNC, two 16-word queues, disabled peeks, last-word reads, flush, sticky errors and FIFO interrupt edges | No same-cycle forwarding between queues. |
-| [Interrupts](rtl/nds_io.sv) | Per-CPU IME, IE, write-one-to-clear IF, ARM7 HALT, system sleep, lid, keypad and RTC wake, active-low keys and RCNT latches | Wake timing, other wake sources and external link ports. |
+| [Interrupts](rtl/nds_io.sv) | Per-CPU IME, IE, write-one-to-clear IF, ARM7 HALT, system sleep, lid, keypad and RTC wake, active-low keys, RCNT latches and RTC input polling | Wake timing, other wake sources and external link ports. |
 | [Timers and arithmetic](rtl/nds_aux.sv) | Four timers per CPU, prescalers, cascade, keypad IRQ, signed division and integer square root | Hardware timing comparisons, including reload races. |
 | [SPI](rtl/nds_aux_spi.sv) | Touch ADC, TSC2046 PENIRQ at SPI byte boundaries, signed microphone input, gain, power registers and reads from a supplied flash or built-in synthetic profile | Analog behaviour, variable pressure, firmware writes. |
 | [DMA](rtl/nds_dma.sv) | Four channels per CPU, priority, fill, halfword and word transfers, repeat, reload, immediate, blanking, visible line start, display FIFO, card, Wi-Fi IRQ and geometry bursts of up to 112 words | Hardware burst timing. |
@@ -269,6 +269,14 @@ checks the snapshots after IPC. Both panels stay red on a mismatch or a
 missing reply. Success turns the upper panel cyan (RGB555 `7FE0h`) and
 the lower panel magenta (`7C1Fh`). The simulator checks the RAM signatures
 in frame one and every pixel in frame two with `--clock --stalls`.
+
+ARM7 can poll the [RTC interrupt pin](https://mgba-emu.github.io/gbatek/#ds-serial-port)
+on RCNT bit 2 (SI). Select [GPIO](https://mgba-emu.github.io/gbatek/#sio-general-purpose-mode)
+with bits 15–14 set to `10` and clear direction bit 6. The pin reads low
+while the RTC asserts its output. Bit 8 enables falling-edge interrupts
+independently of polling. The [bus test](sim/bus.cpp) counts two falling
+edges in 2,048 reads with interrupts enabled and again with them masked.
+Output mode reads back the latch. Electrical contention is unmodeled.
 
 The [card bench](sim/card.cpp) uses an accelerated clock to exercise
 rollovers, simultaneous alarms, output latches and frequency modes.

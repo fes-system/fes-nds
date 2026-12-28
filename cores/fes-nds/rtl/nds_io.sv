@@ -24,7 +24,7 @@ module nds_io (
     input  logic signed [11:0] mic_sample,
 
     input  logic [11:0] keys, // active high, KEYINPUT[9:0], X, Y
-    input  logic pen_down, lid_closed,
+    input  logic pen_down, lid_closed, rtc_pin_low,
     output logic pixel_valid,
     output logic [7:0] pixel_x, pixel_y,
     output logic [14:0] top_rgb, bottom_rgb
@@ -108,8 +108,10 @@ module nds_io (
     );
 
     // ARM7 RCNT shares an aligned word with the read-only extended keys.
-    // Retain the GPIO mode and output latches. No link peer is attached.
+    // The RTC drives SI in GPIO input mode. Read the actual level even
+    // with edge interrupts masked. Switching direction keeps the latch.
     logic [15:0] rcnt;
+    wire si = rcnt[15:14] == 2'b10 && !rcnt[6] ? !rtc_pin_low : rcnt[2];
     always_ff @(posedge clk) begin
         if (reset) rcnt <= 0;
         else if (ce && request[1] && addr[1] == EXT) begin
@@ -186,7 +188,8 @@ module nds_io (
                 EXT: begin
                     hit[i] = i == 1 && request[i] && (reading || |strobe[1:0]);
                     if (i == 1)
-                        rdata[i] = {8'd0, lid_closed, pen_irq_n, 4'hf, ~keys[11:10], rcnt};
+                        rdata[i] = {8'd0, lid_closed, pen_irq_n, 4'hf, ~keys[11:10],
+                                    rcnt[15:3], si, rcnt[1:0]};
                 end
                 SYNC, FIFO: begin
                     rdata[i] = {16'd0, a == SYNC ? sync_value[i] : control[i]};
