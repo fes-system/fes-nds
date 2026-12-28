@@ -5,7 +5,7 @@
 // appending intersections and surviving endpoints at the tail. A quad
 // can grow to ten vertices. Only then divide by W and emit a triangle fan.
 module nds_video_3d_clip (
-    input  logic clk, reset, ce,
+    input  logic clk, reset, ce, spare,
     input  logic begin_list, vertex, far_enable, box_active, w_buffer,
     output logic face_hit,
     input  logic [1:0] kind,
@@ -138,13 +138,18 @@ module nds_video_3d_clip (
     logic [101:0] origin, prior;
     assign triangle = {screen,prior,origin};
 
+    // Both divides start with step zero on the free clock after an
+    // enabled edge. Run the even step there and the odd step on ce.
+    // Both last steps are odd, so only ce can advance the state,
+    // consume a vertex or expose a result to the next stage.
+    wire divide_step = spare && !step[0] && (state == RATIO || state == DIVIDE);
     always_ff @(posedge clk) begin
         if (reset) begin
             state <= IDLE;
             n <= 0;
             flip <= 0;
             joined <= 0;
-        end else if (ce) begin
+        end else if (ce || divide_step) begin
             if (pop) rd <= rd + 1'b1;
             if (push) wr <= wr + 1'b1;
             // Compare original XYZW pairs on the first walk around

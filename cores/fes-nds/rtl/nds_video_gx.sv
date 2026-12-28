@@ -149,8 +149,12 @@ module nds_video_gx (
         .vector({transformed[2][12:0],transformed[1][12:0],transformed[0][12:0]}),
         .busy(lighting), .color
     );
+    // Each bus enable has at least one free master clock after it.
+    // Allow one internal division step there, even on a long pause.
+    logic spare;
+    always_ff @(posedge clk) spare <= ce && !reset;
     nds_video_3d_clip clipper (
-        .clk, .reset, .ce, .box_active, .face_hit, .w_buffer(w_build),
+        .clk, .reset, .ce, .spare, .box_active, .face_hit, .w_buffer(w_build),
         .begin_list((consume && opcode == 'h40) || (box_command && last)),
         .vertex, .far_enable(attr[12]), .kind(box_active ? 2'd1 : kind), .transformed,
         .texcoord, .viewport, .color, .busy(clipping), .valid(clip_valid),
@@ -218,6 +222,25 @@ module nds_video_gx (
     // Sample on each bus enable, before the two DISP3DCNT flags latch.
     wire [11:0] gx_trace /* verilator public_flat_rd */ = {late,rejected,front_length};
 `endif
+
+    // The first 24 bits alternate between spare and enabled clocks.
+    // Hold the final bit for the enabled list write. Align the three
+    // reciprocal W mantissas in lockstep with the same 24 steps.
+    always_ff @(posedge clk) begin
+        if (ce && clip_valid && state == IDLE) {c,b,a} <= projected;
+        if (ce && state == AREA && !skip) begin
+            bit_no <= 0;
+            remainder <= scale ? 22'd256 : 22'd1;
+            reciprocal <= 0;
+        end else if (state == RECIP && !store && (ce || spare)) begin
+            if (bit_no < a[101:97] - w_exp) a[96:81] <= a[96:81] >> 1;
+            if (bit_no < b[101:97] - w_exp) b[96:81] <= b[96:81] >> 1;
+            if (bit_no < c[101:97] - w_exp) c[96:81] <= c[96:81] >> 1;
+            remainder <= (remainder - (quotient_bit ? {1'b0,magnitude} : 22'd0)) << 1;
+            reciprocal <= quotient;
+            bit_no <= bit_no + 1'b1;
+        end
+    end
 
     // Classification happens when the polygon is submitted, including
     // A3I5/A5I3 textures unless decal mode ignores their alpha.
@@ -330,7 +353,6 @@ module nds_video_gx (
                 endcase
             end
             if (clip_valid && state == IDLE) begin
-                {c,b,a} <= projected;
                 same_xy <= projected[0][48] && projected[1][48] && projected[2][48] &&
                            projected[0][47:30] == projected[1][47:30] &&
                            projected[0][47:30] == projected[2][47:30];
@@ -343,12 +365,9 @@ module nds_video_gx (
             if (state == AREA && !same_xy) coincident <= 0;
             if (state == AREA && !skip) begin
                 state <= RECIP;
-                bit_no <= 0;
                 w_exp <= exp_ab < c[101:97] ? exp_ab : c[101:97];
                 segment_q <= segment;
                 magnitude <= segment ? {11'd0, ax >= ay ? ax : ay} : area < 0 ? -area : area;
-                remainder <= scale ? 22'd256 : 22'd1;
-                reciprocal <= 0;
                 // Suppress internal fan diagonals in wireframe mode. A
                 // winding reversal interchanges the first and last edges.
                 // A line has no fan diagonals. Save its major axis and
@@ -365,17 +384,7 @@ module nds_video_gx (
                     vertices <= vertices + {9'd0,clip_added};
                 end
             end
-            if (state == RECIP) begin
-                // Shift in place while dividing the area. All 16 bits
-                // can shift out before the store at iteration 24.
-                if (bit_no < a[101:97] - w_exp) a[96:81] <= a[96:81] >> 1;
-                if (bit_no < b[101:97] - w_exp) b[96:81] <= b[96:81] >> 1;
-                if (bit_no < c[101:97] - w_exp) c[96:81] <= c[96:81] >> 1;
-                remainder <= (remainder - (quotient_bit ? {1'b0,magnitude} : 22'd0)) << 1;
-                reciprocal <= quotient;
-                bit_no <= bit_no + 1'b1;
-                if (store) length <= length + 1'b1;
-            end
+            if (store) length <= length + 1'b1;
             if (store || skip) state <= IDLE;
             if (state == SWAP && vblank) begin
                 manual <= next_manual;

@@ -491,6 +491,15 @@ box through the transform and clip stages without adding them to the
 polygon list. Tests include a box that encloses the entire view volume
 and one that intersects it without a corner inside.
 
+The geometry dividers use the first free master clock after each bus
+enable. A long pause allows just one internal step. Vertex projection
+computes 16 bits in eight bus enables and the clipping ratio computes
+24 bits in twelve. The triangle area reciprocal takes 13 enables for
+25 bits. Its last bit feeds the list write on an enabled edge. These
+operations retain the original one-bit shift and subtract datapaths.
+The [video bench](sim/video.cpp) checks time to idle, polygon counts
+and pauses for unclipped and clipped faces.
+
 The [matrix unit](rtl/nds_video_matrix.sv) streams one word per enabled
 cycle into an inactive slot. Each projection and texture matrix has
 three slots so a saved matrix can survive repeated updates to the active

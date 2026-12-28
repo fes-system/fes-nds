@@ -3159,6 +3159,71 @@ static void effects(Video& v) {
     },130);
 }
 
+static void geometry_timing(Video& v) {
+    constexpr uint32_t gxstat = io+0x600, idle = 0x06000000, active = 0x0e000000;
+    auto start = [&](bool cut) {
+        v.reset();
+        v.write(power,0x820f);
+        v.expect(gxstat,idle);
+        v.expect(io+0x604,0);
+        v.write(io,0x10108);
+        v.write(pal,blue);
+        v.write(io+0x354,0x7fff);
+        v.write(io+0x580,0xbf1fa800); // 32x24 viewport
+        v.write(io+0x4a4,0x1f00c0);
+        v.write(io+0x500,0);
+        auto vertex = [&](int x,int y,int z) {
+            v.write(io+0x48c,(uint32_t(y)<<16)|uint16_t(x));
+            v.write(io+0x48c,uint16_t(z));
+            v.expect(gxstat,0x0a010000); // dispatch the remaining VTX_16 word
+            for (int i=0; i<5; ++i) v.expect(gxstat,active); // transform XYZW, result
+        };
+        v.write(io+0x480,30);
+        vertex(-4096,4096,cut ? -8192 : 0);
+        v.expect(gxstat,idle);
+        v.write(io+0x480,0);
+        vertex(-4096,-4096,0);
+        v.expect(gxstat,idle);
+        vertex(4096,4096,0);
+    };
+
+    // Three loads, one SELECT for an inside face. A near cut walks all
+    // six planes plus the final SELECT, with EDGE/COPY on three edges
+    // and RATIO, nine interpolations and EMIT at each of two crossings.
+    constexpr unsigned inside = 3+1, clipped = 3+7+3*2+2*(12+9+1);
+    constexpr unsigned project = 1+8+1, triangle = 1+13; // AREA then reciprocal/store
+    // Reset after a spare divide step, first in RATIO, then with the
+    // fourth projection and the first area reciprocal both in flight.
+    for (unsigned stop : {10u,clipped+3*project+5}) {
+        start(true);
+        for (unsigned i=0; i<stop; ++i) v.expect(gxstat,active);
+        v.step(false);
+    }
+
+    for (bool cut : {false,true}) for (bool stall : {false,true}) {
+        start(cut);
+        // The fourth PROJECT and DIVIDE overlap the first triangle.
+        // Its RESULT waits for the store and takes one more tick.
+        // Including dispatch + transform, idle follows the last Z word
+        // by exactly 54 enables for one triangle or 125 for the fan.
+        unsigned ticks = (cut ? clipped : inside)+3*project+triangle+(cut ? 1+triangle : 0);
+        for (unsigned i=0; i<ticks; ++i) {
+            if (stall) for (unsigned j=0; j<2+i%5; ++j) v.step(false);
+            v.expect(gxstat,active);
+        }
+        v.expect(gxstat,idle);
+        v.expect(io+0x604,cut ? 0x00040001 : 0x00030001);
+        v.write(io+0x540,0);
+        while (v.clock%2130) v.step();
+        v.clock = 191*2130;
+        while (v.clock < 192*2130) v.step();
+        v.frame("geometry timing",[&](unsigned x,unsigned y) {
+            unsigned d = 3*(2*x+1)+4*(2*y+1);
+            return d>=192 || (cut && d<96) ? blue : (30*(192-d)+96)/192;
+        },25);
+    }
+}
+
 static void clipping(Video& v) {
     auto scene = [&] {
         v.reset();
@@ -3497,6 +3562,7 @@ int main() try {
     lighting(v);
     antialias(v);
     effects(v);
+    geometry_timing(v);
     clipping(v);
     textures(v);
     packed_vram(v);
