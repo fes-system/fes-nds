@@ -39,7 +39,11 @@ module nds_backing (
     localparam logic [1:0] RAM=0, ROM=1, SAVE=2;
     localparam logic [2:0] IDLE=0, READ_ADDR=1, READ_DATA=2, WRITE=3, WRITE_RESP=4;
     logic [2:0] state;
-    logic discard, done, firmware;
+    // Keep the AXI drain flag and its reset visible to the Bank B
+    // release audit, including any duplicate the fitter makes.
+    (* altera_attribute = "-name ALLOW_REGISTER_RETIMING OFF" *)
+    logic discard;
+    logic done, firmware;
     logic [1:0] turn, owner, selected;
     logic [29:0] request_addr, held_addr;
     logic [31:0] reply;
