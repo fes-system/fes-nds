@@ -14,7 +14,7 @@ TOGGLE_ASSIGNMENT = ()
 SOURCES = {
     'boards/de25nano/nds/nds_host_port.sv': '12d71a1868a25b89a87e5bcad2ebc4cdd4938cbada15c01acb47a998f8a93dae',
     'cores/fes-nds/rtl/nds_backing.sv': 'bf36541ff32b434fa5010aa78a16fba85a451926c840cd4c19e3b44c702c85ee',
-    'cores/fes-nds/rtl/nds_loader.sv': '97d6753d451ede4456b41770c485603caaad4c52b3fee9d7e8ca0dce9ea3210a',
+    'cores/fes-nds/rtl/nds_loader.sv': '458fa8aca7bbb449da70786259d9d5070c3858577a040759bc9c5bf95e4ca01b',
     'cores/fes-nds/rtl/nds_machine.sv': 'aa4510b4402cbb5427d0bba2931331350cb290f1fa79598f50ce79c5db282e5d',
     'boards/de25nano/nds/nds_session.sv': '722a07a3eb64f064f109af760182120110a77d6ebbc609afac6920e0bcbeee3b',
     'boards/de25nano/nds/nds_emif.sv': '0d2c8f8247717b0905730f8e57a86cfc7579883797e9ebf7c8d3b6ea60a1de95',
@@ -130,6 +130,20 @@ BASES = (
     # The duplicate C4 STOP latch drives host writes, STOP and reset.
     _tension('nds-stop-duplicate-c4', _SESSION +
              re.escape('port|stopping~DUPLICATE_C4_X90_Y31_N0_I1_dff')),
+    # Tick comparator inputs routed to LessThan_0~2, LessThan_0~3
+    # and its synthesized copy. Keep duplicates tied to their own sites.
+    _tension('nds-enable-17-x98', _SESSION +
+             re.escape('fraction[17]~DUPLICATE_BLOCK_INPUT_MUX_PASSTHROUGH_X98_Y36_N0_I28_dff')),
+    _tension('nds-enable-18-x98', _SESSION +
+             re.escape('fraction[18]~BLOCK_INPUT_MUX_PASSTHROUGH_X98_Y36_N0_I29_dff')),
+    _tension('nds-enable-19-x98', _SESSION +
+             re.escape('fraction[19]~BLOCK_INPUT_MUX_PASSTHROUGH_X98_Y36_N0_I27_dff')),
+    _tension('nds-enable-21-x98', _SESSION +
+             re.escape('fraction[21]~DUPLICATE_BLOCK_INPUT_MUX_PASSTHROUGH_X98_Y36_N0_I36_dff')),
+    _tension('nds-enable-24-x98', _SESSION +
+             re.escape('fraction[24]~DUPLICATE_BLOCK_INPUT_MUX_PASSTHROUGH_X98_Y36_N0_I35_dff')),
+    _tension('nds-enable-25-x100', _SESSION +
+             re.escape('fraction[25]~DUPLICATE_C4_X100_Y36_N0_I35_dff')),
     _tension('nds-stop', _SESSION + re.escape('port|stopping~') + _BLOCK_INPUT),
     _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-5]|2[0-6])\]~|LessThan_0~(?:[1-6]|[13]xsyn)_)' +
              _BLOCK_INPUT),

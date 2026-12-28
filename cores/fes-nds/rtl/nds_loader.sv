@@ -40,7 +40,11 @@ module nds_loader (
     logic loading, firmware_present, guest_drained, guest_fault, save_incomplete;
     logic [2:0] save_kind;
     logic [7:0] rom_size_code;
-    logic [29:0] rom_bytes, progress;
+    // Keep every card-size bit at the loader boundary. Bank B release
+    // checks need to identify the reset path for all 30 bits individually.
+    (* altera_attribute = "-name ALLOW_REGISTER_RETIMING OFF" *)
+    logic [29:0] rom_bytes;
+    logic [29:0] progress;
     logic [3:0] covered;
     logic [15:0] boot_bytes;
     wire active = state != IDLE;
