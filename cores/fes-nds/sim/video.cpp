@@ -3475,7 +3475,7 @@ static void effects(Video& v) {
     // Quantizing the three Y positions gives 6, 9 and 13. At a center
     // sample the two outlines can expose a dotted line of rear color.
     scene();
-    v.write(io+0x350,0x3f1f0000|blue);
+    v.write(io+0x350,0x3f000000|blue);
     v.write(io+0x330,red,3);
     v.write(io+0x4a4,0x011f00c0);
     v.write(io+0x500,1);
@@ -3499,10 +3499,16 @@ static void effects(Video& v) {
         unsigned upper=x<16 ? 384+6*center : 320+8*center;
         return line<upper || line>=384+7*center ? red : blue;
     },26);
-    v.write(io+0x60,0x20);
-    v.frame("marked ground join",[=](unsigned x,unsigned y) {
-        return x<32 && y<24 ? red : blue;
-    },26);
+    for (unsigned mode : {0x20u,0x30u}) {
+        // The transparent rear keeps straight RGB on a marked silhouette.
+        // Leave the interior a single ID so neither ink nor AA can hide
+        // any hole in the ground.
+        v.write(io+0x60,mode);
+        v.frame("marked ground join",[=](unsigned x,unsigned y) {
+            if (x>=32 || y>=24) return blue;
+            return red;
+        },26);
+    }
 
     // Fill all 2048 entries in four descending sweeps. Every row uses
     // four distinct indices per cache slot. Verify all 11 bits by color.

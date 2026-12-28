@@ -22,7 +22,7 @@ module nds_video_raster (
     input  logic [41:0] rear,
     input  logic clear_image,
     input  logic [15:0] image_offset,
-    input  logic full_edges, blend,
+    input  logic full_edges, aa_edges, blend,
     input  logic [4:0] threshold,
     output logic late,
     output logic [14:0] center_z, center_rgb,
@@ -73,6 +73,7 @@ module nds_video_raster (
 
     logic filled;
     wire [2:0] perimeter_edges = {polygon[378:377],1'b1};
+    wire [2:0] center_covered;
     wire beyond_c;
     for (genvar n=0; n<3; n++) begin : g_edge
         localparam int P = (n+1)%3, Q = (n+2)%3;
@@ -115,7 +116,8 @@ module nds_video_raster (
             assign beyond_c = delta[20];
         end
         wire signed [20:0] outside_limit = -$signed({11'd0,margin});
-        assign covered[n] = delta > outside_limit || (delta == 0 && inclusive);
+        assign center_covered[n] = delta > 0 || (delta == 0 && inclusive);
+        assign covered[n] = center_covered[n] || delta > outside_limit;
         // Edge functions are affine in X. One failed non-increasing
         // edge rules out the remaining span. An increasing edge still
         // negative eight columns ahead rules out all eight samples.
@@ -317,12 +319,16 @@ module nds_video_raster (
     // Carry face state from DRAW alongside valid_1, valid_2 and pipe_valid.
     // Any later polygon, including a shadow or texture, can be in SETUP.
     logic [LATENCY+1:0][9:0] tags;
+    logic [LATENCY+1:0] fringe;
     // The tightest exterior edge limits coverage at a corner. The
     // estimate arrives four enables after the corresponding DRAW.
     wire [4:0] ab = edge_coverage[0] < edge_coverage[1] ? edge_coverage[0] : edge_coverage[1];
     logic [LATENCY-4:0][4:0] factors;
     always_ff @(posedge clk) if (ce) begin
         tags <= {tags[LATENCY:0],draw_tag};
+        // Only extra perimeter samples can lack a center. Keep the test
+        // with that pixel until the previous layer is available.
+        fringe <= {fringe[LATENCY:0],aa_edges && !segment_q && !dot_q && !(&center_covered)};
         factors <= {factors[LATENCY-5:0],ab < edge_coverage[2] ? ab : edge_coverage[2]};
     end
     wire [9:0] tag = tags[LATENCY+1];
@@ -507,7 +513,11 @@ module nds_video_raster (
     wire fill_image = bitmap && line_cycle >= 4 && line_cycle < 260;
     wire clear_row = fill_image || (line_cycle < 256 && !(line_cycle == 0 ? clear_image : bitmap));
     wire [41:0] background = fill_image ? {rear[41:36],zf,{5{rgba[15]}},rgba[14:0]} : rear;
-    wire paint = pipe_valid[LATENCY-1] && depth_pass &&
+    // Our AA path stores a single resolved surface, not a second Z.
+    // Do not let an off-center sample displace the surface below a
+    // foreground silhouette. An empty rear sample has no color to mix.
+    wire visible_sample = !fringe[LATENCY+1] || old_alpha == 0;
+    wire paint = pipe_valid[LATENCY-1] && visible_sample && depth_pass &&
                  opacity > threshold && !duplicate && shadow_pass;
     // Only a translucent write needs a second polygon ID. Reuse its
     // slot on opaque writes for eligibility and the five-bit factor.

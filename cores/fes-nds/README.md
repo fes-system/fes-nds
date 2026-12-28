@@ -743,14 +743,15 @@ a culled face contributes coordinates without consuming vertex RAM.
 
 The [rasterizer](rtl/nds_video_raster.sv) evaluates three edge functions
 at pixel centers. With [edge marking](https://mgba-emu.github.io/gbatek/#polygon-size)
-enabled and antialiasing off, opaque filled faces include sloping perimeter
-samples less than half a pixel outside along the minor axis. The hardware
+enabled, opaque filled faces include sloping perimeter samples less than half a pixel outside along the minor axis. The hardware
 uses the larger projected axis length as the limit in doubled edge units.
 This approximates full-size polygon edges. Internal fan diagonals keep
 the center rule. Added samples clamp interpolation weights to the face.
-The video bench projects a sloping plane whose long edge meets two shorter
-ones. Rounding the middle vertex leaves isolated rear pixels with center
-sampling. It checks both the unmarked image and the continuous marked surface.
+With AA on, the extra samples can fill a transparent rear pixel but cannot
+replace a surface already present. The video bench projects a sloping
+plane whose long edge meets two shorter ones. Rounding the middle vertex
+leaves isolated rear pixels with center sampling. The bench checks the
+unmarked image and both marked modes.
 
 An increasing edge with a step below 512 and a deficit greater than 16,384
 still misses after 31 steps, even allowing a 511-unit margin. The renderer
