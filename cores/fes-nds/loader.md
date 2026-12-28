@@ -1,6 +1,6 @@
 # Stopped-machine loader
 
-[LaunchImage](https://github.com/fes-system/fes/blob/ed9119828d4912995541291cae0bf763e9c0eec4/sources/libmister-runtime/src/native/de25_nds_stream.hpp) shares the [boot layout](https://github.com/fes-system/fes/blob/ed9119828d4912995541291cae0bf763e9c0eec4/sources/libmister-runtime/src/native/de25_nds_image.hpp) with
+[LaunchImage](https://github.com/fes-system/fes/blob/7808a5eaaa390a84a0fa2b84ccb3dcf6d18dbc6f/sources/libmister-runtime/src/native/de25_nds_stream.hpp) shares the [boot layout](https://github.com/fes-system/fes/blob/7808a5eaaa390a84a0fa2b84ccb3dcf6d18dbc6f/sources/libmister-runtime/src/native/de25_nds_image.hpp) with
 the simulator. The caller supplies an immutable card file, save capacity
 and optional system files. It reads the card in blocks up to 16 KiB and
 writes every mapped range, including unused RAM and erased backup bytes.
@@ -17,7 +17,7 @@ Stop the machine to read back RAM or save data. Stopping resets both CPUs,
 so a later launch starts a new session.
 
 The host follows the single-word Avalon convention of the
-[FES DE25 Dreamcast loader](https://github.com/fes-system/fes/blob/ed9119828d4912995541291cae0bf763e9c0eec4/sources/misteross/boards/de25nano/dreamcast/fes_dreamcast_loader.sv).
+[FES DE25 Dreamcast loader](https://github.com/fes-system/fes/blob/7808a5eaaa390a84a0fa2b84ccb3dcf6d18dbc6f/sources/misteross/boards/de25nano/dreamcast/fes_dreamcast_loader.sv).
 The DS host port uses the generated FES fabric contract
 `fes.fabric.de25-nds-loader` 1.0 at peripheral offset `0x10800`. Confirm
 both the ID and version before any writes. Reading the version has no
@@ -69,7 +69,7 @@ These are the only host windows. Unmapped and unaligned accesses fail.
    media, then write LOAD. Each configuration write cancels prior staging.
 2. Validate the file as in [Image](sim/image.h). The host supplies the
    initialized RAM image including both executable ranges, the header,
-   startup records and the original [bootstrap](https://github.com/fes-system/fes/blob/ed9119828d4912995541291cae0bf763e9c0eec4/sources/libmister-runtime/src/native/de25_nds_bootstrap.S)
+   startup records and the original [bootstrap](https://github.com/fes-system/fes/blob/7808a5eaaa390a84a0fa2b84ccb3dcf6d18dbc6f/sources/libmister-runtime/src/native/de25_nds_bootstrap.S)
    at RAM offsets `3ff900` and `3ffa00`. Initialize unused RAM, BIOS,
    firmware and save bytes as required. LOAD does not erase memory.
    A successful write of lane 1 at host address `403ff800` sets the
