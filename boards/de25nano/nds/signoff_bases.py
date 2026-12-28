@@ -115,6 +115,21 @@ BASES = (
     # The C8 copy is clocked by the system PLL. Its four loads
     # feed the host write control, STOP and backing reset logic.
     _tension('nds-stop-c8', _SESSION + re.escape('port|stopping~C8_X94_Y23_N0_I0_dff')),
+    # The R6 STOP copy drives only backing_reset~0xsyn. Four adjacent
+    # bits of the tick accumulator feed LessThan_0~2 via block inputs.
+    # The lower two are duplicated. Bind each to its measured site.
+    _tension('nds-stop-r6', _SESSION + re.escape('port|stopping~R6_X84_Y20_N0_I0_dff')),
+    _tension('nds-enable-16', _SESSION +
+             re.escape('fraction[16]~DUPLICATE_BLOCK_INPUT_MUX_PASSTHROUGH_X117_Y35_N0_I29_dff')),
+    _tension('nds-enable-17', _SESSION +
+             re.escape('fraction[17]~DUPLICATE_BLOCK_INPUT_MUX_PASSTHROUGH_X117_Y35_N0_I24_dff')),
+    _tension('nds-enable-18', _SESSION +
+             re.escape('fraction[18]~BLOCK_INPUT_MUX_PASSTHROUGH_X117_Y35_N0_I27_dff')),
+    _tension('nds-enable-19', _SESSION +
+             re.escape('fraction[19]~BLOCK_INPUT_MUX_PASSTHROUGH_X117_Y35_N0_I26_dff')),
+    # The duplicate C4 STOP latch drives host writes, STOP and reset.
+    _tension('nds-stop-duplicate-c4', _SESSION +
+             re.escape('port|stopping~DUPLICATE_C4_X90_Y31_N0_I1_dff')),
     _tension('nds-stop', _SESSION + re.escape('port|stopping~') + _BLOCK_INPUT),
     _tension('nds-enable', _SESSION + r'(?:fraction\[(?:1[0-5]|2[0-6])\]~|LessThan_0~(?:[1-6]|[13]xsyn)_)' +
              _BLOCK_INPUT),
