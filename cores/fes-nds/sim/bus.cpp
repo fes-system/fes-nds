@@ -479,7 +479,7 @@ static void display(Bus& b) {
 
     b.reset();
     constexpr unsigned frame = 2130*263;
-    constexpr uint32_t fixed_dest = 2u << 21;
+    constexpr uint32_t fifo_control = enable | words | repeat | (2u << 21) | (4u << 27) | 4;
     auto color = [](unsigned i) { return (i*19+5) & 0x7fff; };
     for (unsigned i = 0; i < 256*192; i += 2)
         b.ram(i*2) = color(i) | color(i+1) << 16;
@@ -488,7 +488,7 @@ static void display(Bus& b) {
     b.access(arm9, 0x04000240, 0x80, 1); // A as LCDC
     b.access(arm9, 0x04000064, 0xa2300000, 15); // Capture the same FIFO into A
     b.setup(arm9, 3, main_ram, 0x04000068);
-    b.access(arm9, dma(3)+8, enable | words | repeat | fixed_dest | (4u << 27) | 4, 15);
+    b.access(arm9, dma(3)+8, fifo_control, 15);
     while (b.cycle < frame-25) {
         b.step();
         check(!b.d.hold_cpu, "display request before frame boundary");
@@ -511,6 +511,32 @@ static void display(Bus& b) {
     const Access pair{0x06800020};
     check(!b.step(pair) && b.step(pair) == 1 &&
           (b.result & 0x7fff7fff) == b.ram(32), "FIFO capture lost refill pair");
+
+    // The final burst requests at dot 247, phase 2 (cycle 1484).
+    // Either hold its last read across VBlank, or finish the third
+    // write at 2128 so the last grant would coincide with VBlank.
+    for (bool in_flight : {true, false}) {
+        constexpr uint32_t done = 1u << 11;
+        const unsigned row = (in_flight ? 2 : 3)*frame + 191*2130;
+        const unsigned offset = 256*192*2 - (in_flight ? 4 : 8);
+        b.access(arm9, dma(3)+8, fifo_control | irq, 15);
+        b.until(row + 1480);
+        b.access(arm9, flags, done, 2);
+        check(!(b.access(arm9, flags) & done), "display IRQ not cleared before last burst");
+        b.until(row + (in_flight ? 1495 : 1492));
+        while (b.cycle < row + (in_flight ? 2131 : 2127)) {
+            b.step({}, {}, false);
+            check(b.waiting && b.held.addr == offset && !b.held.strobe, "lost display DMA read");
+        }
+        b.step();
+        check((b.d.transaction_valid & b.d.transaction_write & 1) &&
+              uint32_t(b.d.transaction_addr) == 0x04000068, "missing display FIFO write");
+        b.step();
+        if (!in_flight) b.step(); // Enter VBlank.
+        check(!(b.d.hold_cpu & 1) && !b.d.mem_valid, "new display DMA grant at VBlank");
+        check(bool(b.access(arm9, flags) & done) == in_flight, "display DMA completion IRQ");
+        check(!(b.access(arm9, dma(3)+8) & enable), "stalled display DMA still armed");
+    }
 }
 
 static void sound_reads(Bus& b) {

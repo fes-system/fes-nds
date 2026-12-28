@@ -18,7 +18,7 @@ module nds_dma #(parameter bit ARM7 = 0) (
 );
     logic [3:0][31:0] source, dest, control, fill, src, dst;
     logic [3:0][21:0] remaining;
-    logic [3:0] pending;
+    logic [3:0] pending, eligible;
     logic [1:0] channel;
     logic writing;
     logic [31:0] data;
@@ -64,8 +64,8 @@ module nds_dma #(parameter bit ARM7 = 0) (
             data <= 0;
         end else if (ce) begin
             if (!busy) begin
-                busy <= |pending;
-                channel <= pending[0] ? 0 : pending[1] ? 1 : pending[2] ? 2 : 3;
+                busy <= |eligible;
+                channel <= eligible[0] ? 0 : eligible[1] ? 1 : eligible[2] ? 2 : 3;
             end else if (ack) begin
                 if (!writing) begin
                     data <= word_size ? bus_rdata : current[1] ?
@@ -95,6 +95,10 @@ module nds_dma #(parameter bit ARM7 = 0) (
         // words, fixed destination and repeat) per group of eight pixels.
         // A newly enabled channel must wait until the following frame.
         logic displaying;
+        // VBlank retires the queue on this edge. Exclude its old value
+        // from arbitration while keeping any granted unit intact.
+        wire end_display = displaying && vblank;
+        assign eligible[i] = pending[i] && !end_display;
         always_ff @(posedge clk) begin
             if (reset) displaying <= 0;
             else if (ce) begin
@@ -139,7 +143,7 @@ module nds_dma #(parameter bit ARM7 = 0) (
                         remaining[i] <= length == 0 ? LIMIT : length;
                         pending[i] <= next_ctrl[29:27] == 0;
                     end
-                end else if (displaying && vblank) begin
+                end else if (end_display) begin
                     // Repeat spans the groups of one framebuffer. Only
                     // disarm a channel that actually started this frame.
                     control[i][31] <= 0;

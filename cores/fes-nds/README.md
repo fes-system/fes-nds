@@ -333,8 +333,10 @@ then checks byte stores to C and D and readback after reassignment.
 Display layers include text, affine, bitmap,
 regular and affine objects, windows, priority, BG and OBJ mosaic, effects
 and master brightness. Display DMA supplies four words per eight pixels,
-starting on the next frame and stopping at VBlank. The bus bench verifies
-a complete main-memory frame with memory waits.
+starting on the next frame and stopping at VBlank. A word already granted
+can finish across VBlank. Queued display words lose eligibility on that edge.
+The bus bench verifies a complete main-memory frame with memory waits and
+checks both cases at the last burst, including the completion interrupt.
 Software must initialize its own maps, tiles, palettes and object attributes.
 
 Each engine reads back DISPCNT bit 7 immediately. Setting it during
