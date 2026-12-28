@@ -692,22 +692,33 @@ GX aligns the three reciprocal W values once per triangle. During the
 the difference from the smallest vertex exponent. A difference of 16
 or more discards the entire mantissa. The texture sampler still uses
 unit weight for the first vertex of a dot. Storing one five-bit exponent
-per triangle saves ten bits per entry, reducing the combined lists to
-1024 × 380 bits without adding setup cycles.
+per triangle saves ten bits per entry, leaving 380 bits of payload.
 
-Each of the two lists holds 512 triangles. A clipped fan still takes one
-entry per triangle. The sorter stripes polygon records across four
-256 × 38 MLAB banks. Each bank reads the front list and accepts writes
-to the back list. Two registered comparisons reduce four winners to one.
-The final store supplies a rectangle flag alongside the sort key. The
-512 × 10 index table carries that flag with each triangle in the fan.
-For G polygons and T triangles, sorting takes G × (ceil(G/4) + 3) + T
-enables after the swap. The worst case of 512 separate polygons takes
-67,584 enables. Even if VCOUNT skips nine of the 69 lines before the
-first row, 127,800 enables remain available. The [order bench](sim/video_fx_order.cpp)
-compares 1,306 lists with a stable software sort, covering ties, partial
-batches, all fan lengths, stalls, reset and concurrent writes to the
-other list. The scanline budget still limits overdraw.
+The [list controller](rtl/nds_video_list.sv) stores two lists of up to
+2048 triangles in [Bank B](backing.md#gx-list-traffic). A clipped fan
+counts as one polygon in RAM_COUNT but still uses one slot per triangle.
+The vertex counter stops at 6144. A full list discards additional visible
+triangles and latches the overflow flag. Heavy clipping or many quads can
+therefore fill the triangle slots before the DS polygon limit.
+
+The [sorter](rtl/nds_video_fx_order.sv) keeps one 36-bit record per
+polygon, including its triangle range, row bounds, shadow and rectangle
+flags. A copy and 19 stable radix passes order the front list by
+translucency, bottom and top. Manual translucent groups share one key.
+The opposite bank accepts new geometry throughout. Sorting G groups
+takes 20 × (G + 2) user clocks, at most 41,000. The [order bench](sim/video_fx_order.cpp)
+compares the result with a stable software sort while writing the other bank.
+
+The [scanner](rtl/nds_video_scan.sv) skips groups outside the current
+row, except shadow groups, whose stencil transitions must survive.
+It emits fan members in order and marks the final triangle or an empty
+row. The [cache](rtl/nds_video_cache.sv) holds 512 triangles and queues
+32 references. Each slot records the latest ticket using it. A conflicting
+load waits for that ticket to retire. A late row discards its remaining
+references before the new row starts. Every VBlank restarts the scan,
+including when the same front list repeats. External waits slow guest
+time while the scanline budget still limits overdraw.
+
 For projected triangles with a doubled area of at least 256, setup scales
 the reciprocal numerator by 256. The list stores the scale bit alongside
 the 25-bit reciprocal. The rasterizer shifts the product by eight more
@@ -727,49 +738,48 @@ All three interpolation weights use the same new X.
 The rasterizer reads the first sorted triangle at line cycle 1. While
 clearing the row, it can skip up to 255 leading triangles whose bounds
 miss that row. The first possible hit waits for cycle 257, when setup
-can sample the alpha test and texture controls as usual. If sorting is
-still busy when the row starts, the rasterizer checks again at 255.
+can sample the alpha test and texture controls as usual.
 Each later miss costs an enable unless the current span can hide it.
 Skipping misses brings visible faces forward. A register or VRAM write during the scanline
 can therefore affect a different face even if the whole row finishes
 on time. The timing of mid-row writes has not been verified on a DS.
 
-With Z buffering, format-zero modulation and decal faces fetch the
-next triangle during setup. The current span retains its end column,
-edge flags, wireframe bit and fragment tags. Each draw enable can skip
-one prefetched triangle that misses the row, including on the last dot
+In both depth modes each non-shadow face fetches the next triangle
+during setup. The current span retains its end column, edge flags,
+wireframe bit and fragment tags. Each draw enable can skip one
+prefetched triangle that misses the row, including on the last dot
 of a span. Shadow polygons and the final list entry always go through
 setup. Two dots at the same X can issue two enables apart. The first
 commits on the free edge after DRAW + 17, before the second reads the
-row at DRAW + 18.
+row at DRAW + 18. Shadows keep their 17-enable wait and fetch so all
+stencil writes finish before the next group.
 
-On these same Z-buffered faces, a right edge with `dy >= abs(dx)`
-and positive `dy` can end a triangle span one sample earlier.
+For format-zero modulation and decal faces a right edge with
+`dy >= abs(dx)` and positive `dy` can end a triangle span one sample earlier.
 The edge test already compares the center's edge function with
 `2*dy`. When the value is at most that large, the next center has
 a nonpositive value. A center exactly on this right edge lies outside.
 The current sample still receives all coverage and depth tests.
 This edge test excludes dots, line segments and faces using the sampler.
 
-W-buffered faces and enabled Z-buffered textures outside shadow
-mode also prefetch the next triangle. One off-row miss per draw can
-overlap the span, including the last draw before the sampler drains.
-Shadow polygons and the final list entry still require setup.
-Setup captures texture parameters, palette base, enable and shading
-mode together. They reach the texture address stage 15 enables later,
-just before the first read. A span of N DRAWs waits `max(1,14-N)`
-enables before the next setup. The prefetched triangle stays on the
-list RAM output during this wait, saving one enable for spans of at
-least 13 DRAWs. The earliest next setup coincides with the last S/T
-use at DRAW + 2. Delaying the new exponent one enable keeps the old
-scale through the free edges that follow. Shadows and the remaining
-sampler paths keep their full 17-enable wait and fetch.
+Setup saves texture parameters, palette base, enable and shading
+mode together in a 16-entry circular buffer. Each setup reaches the
+texture address stage 15 enables later, just before its first bank
+read. The descriptor, palette and shading stages retain their own
+flags. A new setup can change any of these fields while the preceding
+fragment is still in flight. One register stage keeps its original
+texture coordinates through DRAW + 2. A pause holds both the cursor
+and the pending setup bits.
 
 In W mode the divider recovers depth from the interpolated reciprocal.
 For a dot or a face with uniform depth it passes linear depth through
 instead. Each pixel carries this choice alongside its divisor. Switching
 modes at the next setup, even for an alpha-rejected face, cannot change
 the last quotient bits of a pixel already in flight.
+On any non-shadow face the next setup can arrive at DRAW + 1. The pipeline
+keeps the depth mode and flat value through DRAW + 2. It also delays
+the exponent so the divider sees the same scale on DRAW + 2 and
+the free edge that consumes its upper bits.
 
 The last allowed sample enters the pipeline on line cycle 2104. Its row
 write commits on the free edge following cycle 2121, before the row can
@@ -777,11 +787,10 @@ return to scanout at 2124.
 
 The [video bench](sim/video.cpp) places 20 full-width wedges ahead of a
 final triangle. It checks every pixel on the first 24 rows, distinguishes
-an exact deadline from a miss by one column and verifies that triangle 513
-cannot corrupt the stored list. With a direct texture selected and
-texturing disabled, 506 leading misses and five full-width spans
-leave room for 221 columns. The plain Z
-path handles 505 leading misses, six full spans and 55 columns. The bench
+an exact deadline from a miss by one column and verifies all 2048 index
+colors after rejecting triangle 2049. Four distinct triangles per cache
+slot exercise aliases on the same row. Both format zero and disabled direct
+texturing handle 505 leading misses, six full spans and 55 columns. The bench
 also puts a visible span first, so no misses can overlap the clear.
 That first span can hide 256 of the 505 misses. It leaves space for
 56 columns after the six full spans, with column 57 reaching the late flag.
@@ -800,18 +809,29 @@ finish on time, including the last five visible samples formerly lost
 on row 56. A separate scene switches slot 1 from compressed texture
 descriptors to direct color for a final sample on cycle 2104. Extending
 the preceding span by one column blocks that sample and sets the late flag.
-Both cases run with and without 89 off-row triangles between the spans.
+Both cases run with and without 97 off-row triangles between the spans.
 A full list also tests a textured dot at index 509, a miss at 510 and
 a contrasting dot at 511. The bench stalls the only draw of the first
-dot and its first drain cycle, then checks the two rows.
+dot and both enables of the final dot, then checks the two rows.
+Adding a column earlier in the list loses the final sample.
+Another pair of scenes issues 32 dots and 32 narrow spans in Z and W
+mode. Seven materials alternate across ring wraps, including slot 1
+as descriptor or direct data, changing palette bases and toon shading.
 
-Four W-buffered scenes fill all 1,848 enables after clear. One puts
+Two plain W scenes use modulation and decal. Each revisits 24 dots
+four times at the same X with small depth changes and exact ties.
+After those 96 draws, 86 overlapping spans alternate W exponents
+while the first hides 18 off-row misses. The final 21 columns fit
+exactly. A 22nd column sets the late flag.
+
+Four W-buffered scenes with direct format selected and texturing
+disabled fill all 1,848 enables after clear. One puts
 74 off-row misses between 120-column spans. Another interleaves
 off-screen dots with 123 visible dots. The third draws 87 wedges
 followed by a green span. Each wedge reaches only X = 255 on the
 first row. Seven 32-column skips, three eight-column skips and eight
 single steps cut each wedge from 39 draw cycles to 18. The fourth
-draws 92 overlapping 18-column spans before seven green pixels.
+draws 92 overlapping 18-column spans before 99 green pixels.
 Changing the W exponent tests the last depth samples of the first and
 last layers. All four scenes check every pixel of the first row, pause
 the sampler and distinguish the exact deadline from a one-enable overrun.
@@ -819,10 +839,11 @@ Separate scenes check both orders of a flat and a sloping face against
 a common rear depth.
 
 [Overload](diagnostic/overload9.S) exercises both limits from ARM9.
-Its 516 full-width wedges lose four triangles at submission. The 512
-stored wedges fit on row zero but run late on the other 191 rows.
-Run with `--trace` to see the first late row in the preceding frame's
-vertical blank, since rendering leads scanout by two lines.
+Its 2052 full-width wedges lose four triangles at submission. The 2048
+stored wedges need more setup cycles than a row allows, even before
+drawing. Run with `--trace` to see two late rows in the preceding frame's
+vertical blank and 190 in the following frame. The final empty swap
+checks that the earlier flags and queue entries are gone.
 
 Clipping, projection, perspective, depth, lighting and color use fixed-point
 approximations. Each row keeps 24 depth bits. Projected Z and the

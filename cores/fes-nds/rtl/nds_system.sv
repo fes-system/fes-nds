@@ -48,8 +48,12 @@ module nds_system (
     // The backing port withdraws firmware_ready as soon as reset,
     // STOP or a memory fault inhibits new transfers. Only the registered
     // run bit fans out to the processors, bus and peripheral resets.
-    assign guest_ce = ce && firmware_ready;
+    logic gx_hold, gx_valid, gx_write, gx_ready;
+    logic [12:0] gx_addr;
+    logic [255:0] gx_wdata, gx_rdata;
+    assign guest_ce = ce && firmware_ready && !gx_hold;
     nds_machine machine (
+        .gx_hold, .gx_valid, .gx_write, .gx_addr, .gx_wdata, .gx_ready, .gx_rdata,
         .clk, .reset(!running), .ce(guest_ce), .entry, .sleeping(unused_sleeping),
         .rom_valid, .rom_addr, .rom_ready, .rom_rdata, .rom_size_code,
         .save_valid, .save_write, .save_incomplete, .save_kind, .save_addr, .save_wdata, .save_ready, .save_rdata,
@@ -61,6 +65,7 @@ module nds_system (
         .transaction_addr, .cp15_control, .cp15_dtcm, .cp15_itcm
     );
     nds_backing backing (
+        .gx_valid, .gx_write, .gx_addr, .gx_wdata, .gx_ready, .gx_rdata,
         .clk, .reset(backing_reset), .axi_reset, .bus_ce,
         .mem_valid, .mem_addr, .mem_wstrb, .mem_wdata, .mem_ready, .mem_rdata,
         .rom_valid, .rom_addr, .rom_bytes, .rom_ready, .rom_rdata,

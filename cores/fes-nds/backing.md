@@ -1,7 +1,7 @@
 # DE25 external backing store
 
-[nds_backing](rtl/nds_backing.sv) connects the machine's RAM, card, save and
-firmware ports to one AXI4 manager. [nds_system](rtl/nds_system.sv) wires
+[nds_backing](rtl/nds_backing.sv) connects the machine's RAM, card, save,
+firmware and GX ports to one AXI4 manager. [nds_system](rtl/nds_system.sv) wires
 the clock enables and resets. The target is the
 [DE25 FPGA-side LPDDR4 Bank B user port](https://github.com/fes-system/fes/blob/7808a5eaaa390a84a0fa2b84ccb3dcf6d18dbc6f/sources/misteross/boards/de25nano/mister_shell/fes_mister_lpddr_board.v#L65).
 The shell supplies the controller, calibration, loader and clock.
@@ -13,6 +13,7 @@ The shell supplies the controller, calibration, loader and clock.
 | `00000000–007fffff` | [Machine backing offsets](README.md#backing-store), including WRAM and BIOS |
 | `00800000–008fffff` | Save bytes, with chip size and write protection handled by the card |
 | `00900000–0093ffff` | Optional 256 KiB read-only SPI firmware |
+| `00a00000–00a3ffff` | Private GX lists, two banks of 2048 × 64 bytes |
 | `20000000–3fffffff` | Plain card image, up to 512 MiB |
 
 Load the guest RAM, boot records, save and any ROM or firmware while the
@@ -64,7 +65,7 @@ immediately precede a bus tick, leaving no intervening clock to sample
 the next fetch address. A matching read can then complete on that bus
 tick. A conflicting tag in the sampled set can also start a miss one
 lookup earlier. The normal arbitration, tag and half checks still apply.
-Reset, a firmware miss or a new AXI transaction invalidates the sample.
+Reset, a firmware miss or a new guest miss invalidates the sample.
 A firmware miss during the deposit still lets both rows reach the cache.
 The next guest access needs a lookup clock in that case. A write always
 waits for its AXI response.
@@ -75,6 +76,30 @@ bridge and AXI clock running during that pause. The bridge can fetch a
 firmware line while holding a completed guest reply. The SPI address can
 also change during command assembly, so a partially assembled address may
 cause a refill.
+
+## GX list traffic
+
+The [triangle transfer port](rtl/nds_video_transfer.sv) runs on the
+user clock. It holds each beat until `gx_valid && gx_ready`, independently
+of guest time. Each triangle occupies two little-endian 32-byte beats.
+The second beat has 124 payload bits and 132 zero bits. Both writes use
+all 32 byte enables. This area needs no preload. An empty front list
+after reset and a write barrier at swap prevent reads of stale entries.
+The equal numerical offset of an FV56 capture in HPS memory refers to
+a different physical bank.
+
+The backing port alternates between competing GX and guest requests.
+GX bypasses the guest cache. Reads that hit can complete during a GX
+transfer. A guest miss or store reserves its turn on the bus enable,
+keeping its address, write data and sampled row until it completes.
+A held guest reply leaves AXI available for GX and firmware fetches.
+
+The machine can wait for an available write slot or for the next sorted
+triangle. The wait freezes guest time, including audio, timers and LCD.
+The scanner and transfer port keep running. A simultaneous store and
+empty raster queue allow reads until the raster has its next entry.
+VBlank invalidates queued references and drains an outstanding read
+without refilling the new frame. A write in progress finishes both beats.
 
 ## AXI and reset
 

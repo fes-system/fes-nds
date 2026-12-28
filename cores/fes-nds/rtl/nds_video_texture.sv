@@ -21,46 +21,73 @@ module nds_video_texture (
     input  logic [23:0] z_in,
     output logic [23:0] depth
 );
+    // SETUP supplies a new material as often as every second enable.
+    // The first DRAW follows one enable later. Its coordinates finish
+    // division at SETUP+15, in time for the bank read at SETUP+16.
+    // Replay each setup after 15 enables. Keep its material for every
+    // following pixel until the next setup reaches the same stage.
+    (* ramstyle = "MLAB, no_rw_check" *) logic [45:0] materials [0:15];
+    logic [3:0] cursor;
+    logic [14:0] pending;
     logic [29:0] cfg;
-    logic [12:0] pal;
-    logic decal_q, toon_q, active;
-    wire [2:0] format = cfg[28:26];
-    assign compressed = active && format == 5;
+    logic [12:0] palette_addr, pal;
+    logic sample_active, sample_decal, sample_toon;
+    logic palette_active, palette_decal, palette_toon;
+    logic active, decal_q, toon_q, direct_format, transparent_zero;
+    logic [2:0] format;
+    logic compressed_q, material_present;
+    assign compressed = material_present && sample_active && cfg[28:26] == 5;
 
-    // The first DRAW follows SETUP by one enable. Its coordinates
-    // finish division at SETUP+15, in time for the read at SETUP+16.
-    // Install the saved material on that edge even if SETUP+15 is
-    // also the next SETUP. A miss or plain Z face needs no sample.
-    logic [45:0] pending_material;
-    logic [3:0] delay_count;
+    always_ff @(posedge clk) begin
+        if (ce && setup) materials[cursor] <= {image,palette,enable && image[28:26] != 0,
+                                               mode == 1,mode == 2};
+        if (ce && pending[14])
+            {cfg,palette_addr,sample_active,sample_decal,sample_toon} <= materials[cursor + 4'd1];
+    end
     always_ff @(posedge clk) begin
         if (reset) begin
-            delay_count <= 0;
-            active <= 0;
+            cursor <= 0;
+            pending <= 0;
+            material_present <= 0;
         end else if (ce) begin
-            if (setup) delay_count <= 15;
-            else if (delay_count != 0) delay_count <= delay_count - 1'b1;
-            if (delay_count == 1)
-                {cfg,pal,active,decal_q,toon_q} <= pending_material;
+            cursor <= cursor + 1'b1;
+            pending <= {pending[13:0],setup};
+            if (pending[14]) material_present <= 1;
         end
+    end
+
+    // Texture and descriptor reads, palette lookup and final shading
+    // can now belong to different polygons. Each keeps its own flags.
+    always_ff @(posedge clk) if (ce) begin
+        {transparent_zero,format} <= cfg[29:26];
+        pal <= palette_addr;
+        compressed_q <= compressed;
+        direct_format <= format == 7;
+        {palette_active,palette_decal,palette_toon} <= {sample_active,sample_decal,sample_toon};
+        {active,decal_q,toon_q} <= {palette_active,palette_decal,palette_toon};
     end
 
     // GX has already aligned the reciprocals. Keep S and T biased by 2048
     // texels so both coordinate lanes can use simple unsigned division.
-    logic [4:0] exponent_q;
-    // This one-hot shift is data. Keep exponent_q[4] in the LUTs so
+    logic [4:0] exponent_q, draw_exponent;
+    // This one-hot shift is data. Keep draw_exponent[4] in the LUTs so
     // it cannot drive opposite clear polarities on the two bit ranges.
     (* altera_attribute = "-name ALLOW_SYNCH_CTRL_USAGE OFF" *)
     logic [23:0] scale;
     logic [2:0][15:0] inv_w, corrected;
-    logic [1:0][2:0][15:0] st;
+    logic [1:0][2:0][15:0] st, draw_st;
     always_ff @(posedge clk) begin
-        // A new SETUP can coincide with the previous face's last
-        // DRAW+2. Keep the old scale through every free edge after
-        // that enable, while the divider computes its first bit.
-        if (ce) scale <= 24'd1 << exponent_q;
+        // A plain face can be followed by SETUP at DRAW+1. A pixel
+        // needs its scale at DRAW+2 and through the following free
+        // edge, when the divider consumes the upper scale bits.
+        if (ce) begin
+            // The final DRAW uses S/T at DRAW+2. The next SETUP
+            // can update the input registers at DRAW+1.
+            draw_st <= st;
+            draw_exponent <= exponent_q;
+            scale <= 24'd1 << draw_exponent;
+        end
         if (ce && setup) begin
-            pending_material <= {image,palette,enable && image[28:26] != 0,mode == 1,mode == 2};
             exponent_q <= exponent;
             for (int n=0; n<3; n++) begin
                 // A dot takes S,T directly from vertex zero. Normalize
@@ -141,9 +168,9 @@ module nds_video_texture (
     logic [1:0][12:0][27:0] rems;
     logic [1:0][12:0][11:0] quot;
     for (genvar axis=0; axis<2; axis++) begin : g_coords
-        wire [31:0] weighted = corrected[0]*st[axis][0] +
-                               corrected[1]*st[axis][1] +
-                               corrected[2]*st[axis][2];
+        wire [31:0] weighted = corrected[0]*draw_st[axis][0] +
+                               corrected[1]*draw_st[axis][1] +
+                               corrected[2]*draw_st[axis][2];
         always_ff @(posedge clk) begin
             if (ce) begin
                 rems[axis][0] <= weighted[31:4];
@@ -174,7 +201,7 @@ module nds_video_texture (
     wire [18:0] block_offset = ({11'd0,uv[1][9:2]} << pitch) + {9'd0,uv[0][9:2],2'd0};
     logic [18:0] offset;
     always_comb begin
-        case (format)
+        case (cfg[28:26])
             2: offset = {1'b0,linear[19:2]};
             3: offset = linear[19:1];
             5: offset = block_offset;
@@ -221,11 +248,11 @@ module nds_video_texture (
             7: alpha = {5{raw[15]}};
             default: ;
         endcase
-        if (cfg[29] && format >= 2 && format <= 4 && index == 0) alpha = 0;
+        if (transparent_zero && format >= 2 && format <= 4 && index == 0) alpha = 0;
     end
     wire [16:0] palette_base = format == 2 ? {1'b0,pal,3'd0} : {pal,4'd0};
     wire [16:0] palette_address = palette_base + {8'd0,index,1'b0} +
-                                  (compressed ? {1'b0,descriptor[13:0],2'd0} : 17'd0);
+                                  (compressed_q ? {1'b0,descriptor[13:0],2'd0} : 17'd0);
     assign tex_addr[2] = {2'd0,palette_address[16:2]};
     logic [4:0] alpha_q;
     logic [14:0] direct_q;
@@ -237,7 +264,7 @@ module nds_video_texture (
             direct_q <= raw[14:0];
             upper <= palette_address[1];
             mix_first <= 0;
-            if (compressed && compression[0] && packed_index[1])
+            if (compressed_q && compression[0] && packed_index[1])
                 mix_first <= !compression[1] ? 4 : packed_index[0] ? 3 : 5;
         end
     end
@@ -263,7 +290,7 @@ module nds_video_texture (
         wire [4:0] c0 = tex_data[2][n+:5];
         wire [4:0] c1 = tex_data[2][16+n+:5];
         wire [8:0] mixed = c0 * mix_first + c1 * (9'd8 - {5'd0,mix_first});
-        wire [4:0] texel = format == 7 ? direct_q[n+:5] : mix_first != 0 ?
+        wire [4:0] texel = direct_format ? direct_q[n+:5] : mix_first != 0 ?
                            mixed[7:3] : upper ? c1 : c0;
         // The bank returns the palette word on the free master edge
         // after CE and holds it through pauses. Split palette selection

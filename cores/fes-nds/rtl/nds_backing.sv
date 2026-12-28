@@ -23,6 +23,13 @@ module nds_backing (
     input  logic [17:0] firmware_addr,
     output logic firmware_ready,
     output logic [7:0] firmware_data,
+    // Hold each uncached GX beat until gx_valid && gx_ready on clk.
+    // This port runs even when the guest is paused or waiting for SPI.
+    input  logic gx_valid, gx_write,
+    input  logic [12:0] gx_addr,
+    input  logic [255:0] gx_wdata,
+    output logic gx_ready,
+    output logic [255:0] gx_rdata,
     output logic drained, fault,
 
     output logic [29:0] axi_araddr, axi_awaddr,
@@ -44,12 +51,16 @@ module nds_backing (
     (* altera_attribute = "-name ALLOW_REGISTER_RETIMING OFF" *)
     logic discard;
     logic done, firmware;
+    logic gx, gx_turn, queued, queued_write;
+    logic [12:0] gx_index;
+    logic [255:0] gx_payload;
+    logic [31:0] held_word, held_mask;
     logic [1:0] turn, owner, selected;
     logic [29:0] request_addr, held_addr;
     logic [31:0] reply;
     logic aw_pending, w_pending;
     wire running = !axi_reset && !reset && !discard && !fault;
-    assign drained = state == IDLE && !done;
+    assign drained = state == IDLE && !done && !queued;
 
     // The SPI byte port has no wait input. The surrounding shell gates
     // machine.ce with firmware_ready. A refill uses the free-running clock,
@@ -101,7 +112,11 @@ module nds_backing (
     logic [127:0] other;
     logic [7:0] row_index;
     logic row_present, sampled, row_half, paired, deposit;
-    wire can_lookup = firmware_ready && drained;
+    // GX has its own address and data registers and never touches cache.
+    // Keep serving hits under its AXI stalls. A reserved miss or store
+    // pins the guest's sampled row until it can take the external port.
+    wire cache_slot = (state == IDLE || gx) && !queued;
+    wire can_lookup = firmware_ready && cache_slot && !done;
     wire lookup = can_lookup && any_request;
     wire indexed = sampled && row_index == set_index;
     wire hit = indexed && row_present && row[144:128] == request_addr[29:13];
@@ -121,7 +136,7 @@ module nds_backing (
     wire ram_hit = sampled && row_present && {7'd0, mem_addr[22:5]} == {row[144:128], ram_set} &&
                    (paired || row_half == mem_addr[4]);
     assign mem_ready = firmware_ready && (done ? owner == RAM :
-        state == IDLE && mem_valid && selected == RAM && !(|mem_wstrb) && ram_hit);
+        cache_slot && mem_valid && selected == RAM && !(|mem_wstrb) && ram_hit);
     assign rom_ready = ready && dest == ROM;
     assign save_ready = ready && dest == SAVE;
 
@@ -140,9 +155,19 @@ module nds_backing (
     // that row without issuing a redundant AXI read or rotating the grant.
     // External reads and writes start only from a locked guest request.
     wire launch = lookup && bus_ce && (writing || (indexed && !hit && !open_bus));
-    wire refill = running && state == IDLE && fw_miss;
-    assign axi_araddr = {held_addr[29:5],5'd0};
+    // Reserve a locked guest request on bus_ce even if that pulse never
+    // coincides with AXI idle. Alternate GX with the guest side at each
+    // contested grant. A held guest reply doesn't compete for AXI.
+    wire idle = running && state == IDLE;
+    wire start_guest = idle && (queued || launch) && !(gx_valid && gx_turn);
+    wire refill = idle && fw_miss && !queued && !(gx_valid && gx_turn);
+    wire start_gx = idle && gx_valid && (gx_turn || !(queued || launch || fw_miss));
+    wire send_write = start_gx ? gx_write : !refill && (queued ? queued_write : writing);
+    // The two 128 KiB GX lists occupy Bank B 00a00000..00a3ffff.
+    assign axi_araddr = gx ? {10'h00a,2'b00,gx_index,5'd0} : {held_addr[29:5],5'd0};
     assign axi_awaddr = axi_araddr;
+    assign axi_wdata = gx ? gx_payload : {8{held_word}};
+    assign axi_wstrb = gx ? 32'hffffffff : held_mask;
     assign axi_awlen = 0;
     assign axi_arlen = 0;
     assign axi_wlast = 1;
@@ -156,21 +181,23 @@ module nds_backing (
     wire finish = (take_r && axi_rlast) || take_b;
     wire failed = (take_r && (!axi_rlast || |axi_rresp)) || (take_b && |axi_bresp);
     wire commit = running && finish && !failed;
+    assign gx_ready = gx_valid && gx && commit;
+    assign gx_rdata = axi_rdata;
 
     // Write through. No dirty evictions and no speculative write success.
     // The row sampled at launch stays pinned until its B response.
-    wire update = commit && take_b && row_present && row[144:128] == held_addr[29:13];
+    wire update = commit && !gx && take_b && row_present && row[144:128] == held_addr[29:13];
     // Write data repeats across the beat. Only one half has enabled bytes.
-    wire [15:0] mask = axi_wstrb[31:16] | axi_wstrb[15:0];
+    wire [15:0] mask = held_mask[31:16] | held_mask[15:0];
     logic [127:0] merged;
     for (genvar n=0; n<16; ++n) begin : lane
-        assign merged[n*8+:8] = mask[n] ? axi_wdata[n*8+:8] : row[n*8+:8];
+        assign merged[n*8+:8] = mask[n] ? held_word[(n%4)*8+:8] : row[n*8+:8];
     end
     // Commit the low half with R. While depositing the high half on the
     // first done cycle, read back the low row and retain the high data in
     // other. The RAM ports address distinct rows. No guest lookup can
     // coincide, even if a firmware refill starts or arbitration changes.
-    wire fill = commit && !firmware && take_r;
+    wire fill = commit && !firmware && !gx && take_r;
     wire store_half = deposit || (update && held_addr[4]);
     wire [127:0] store_data = deposit ? other : update ? merged : axi_rdata[127:0];
     wire [7:0] read_index = deposit ? held_index : set_index;
@@ -193,9 +220,26 @@ module nds_backing (
             sampled <= 0;
         end else begin
             // Hold the pair through a paused reply or an ARM9 execute
-            // gap. A firmware miss or new AXI transaction invalidates it.
-            sampled <= lookup || (firmware_ready && state == IDLE && (sampled || deposit));
+            // gap. A firmware miss or new guest transaction invalidates it.
+            sampled <= lookup || (firmware_ready && cache_slot && (sampled || deposit));
             if (deposit) present[held_index] <= 1;
+        end
+    end
+
+    // Capture GX independently of the late guest grant. Neither packet
+    // depends on live pins once AW or W can be presented, even on STOP.
+    always_ff @(posedge clk) begin
+        if (state == IDLE && gx_valid) begin
+            gx_index <= gx_addr;
+            if (gx_write) gx_payload <= gx_wdata;
+        end
+        if (refill || launch)
+            held_addr <= refill ? {10'h009,2'b00,firmware_addr} : request_addr;
+        if (launch) begin
+            queued_write <= writing;
+            held_word <= selected == SAVE ? {4{save_wdata}} : mem_wdata;
+            held_mask <= selected == SAVE ? 32'd1 << save_addr[4:0] :
+                         {28'd0,mem_wstrb} << {mem_addr[4:2],2'b00};
         end
     end
 
@@ -206,20 +250,18 @@ module nds_backing (
         if (axi_reset) begin
             state <= IDLE;
             discard <= 0;
+            gx <= 0;
         end else begin
             if (reset && state != IDLE) discard <= 1;
             case (state)
-                IDLE: if (refill || launch) begin
+                IDLE: if (refill || start_guest || start_gx) begin
                     firmware <= refill;
-                    held_addr <= refill ? {10'h009,2'b00,firmware_addr} : request_addr;
-                    if (refill || !writing) state <= READ_ADDR;
+                    gx <= start_gx;
+                    if (!send_write) state <= READ_ADDR;
                     else begin
                         state <= WRITE;
                         aw_pending <= 1;
                         w_pending <= 1;
-                        axi_wdata <= selected == SAVE ? {32{save_wdata}} : {8{mem_wdata}};
-                        axi_wstrb <= selected == SAVE ? 32'd1 << save_addr[4:0] :
-                                     {28'd0,mem_wstrb} << {mem_addr[4:2],2'b00};
                     end
                 end
                 READ_ADDR: if (axi_arready) state <= READ_DATA;
@@ -240,18 +282,26 @@ module nds_backing (
     always_ff @(posedge clk) begin
         if (axi_reset || reset) begin
             turn <= RAM;
+            queued <= 0;
+            gx_turn <= 0;
             fw_valid <= 0;
             done <= 0;
             fault <= 0;
         end else begin
-            if (failed && !discard) fault <= 1;
+            if (failed && !discard) begin
+                fault <= 1;
+                done <= 0;
+            end
+            if (start_guest || failed) queued <= 0;
+            else if (launch) queued <= 1;
+            if (refill || start_guest || start_gx) gx_turn <= !start_gx;
             if (launch) owner <= selected;
             if (commit && firmware) begin
                 fw_valid <= 1;
                 fw_tag <= held_addr[17:5];
                 fw_line <= axi_rdata;
             end
-            if (commit && !firmware) begin
+            if (commit && !firmware && !gx) begin
                 done <= 1;
                 reply <= take_b ? 32'd0 : owner == SAVE ? {24'd0,axi_rdata[{held_addr[4:0],3'd0}+:8]} :
                                         axi_rdata[{held_addr[4:2],5'd0}+:32];

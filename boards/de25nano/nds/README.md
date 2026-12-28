@@ -144,7 +144,8 @@ distribution pin separately.
    unsigned accumulator that wraps at 100 million.
    The external `pause` input and the host pause bit each freeze guest time
    while the two memory ports keep draining.
-   A firmware buffer miss can delay guest execution.
+   Firmware misses and GX list waits can delay guest execution.
+   The backing port, sorter and row prefetch run on the user clock.
 4. STOP resets the processors. A mailbox hold during execution also
    stops the machine. Releasing it alone cannot resume a stopped guest. Wait for both `drained` and `window_idle`
    before releasing the grant, changing its base or starting another
@@ -427,12 +428,10 @@ palette read port across CPU and pixel reads and request MLABs for the
 four sprite attribute arrays. Earlier fits split each raster row between
 a 40-bit M20K and ten bits of MLAB storage.
 
-With 512 triangles per list the rasterizer moves all four shallow
-rows into MLABs. This saves four blocks. Sharing one reciprocal W
-exponent per triangle reduces the list width from 390 to 380 bits.
-At 1024 words per block and 20 bits per word, the two lists together
-are expected to use 19 M20Ks. That leaves very little margin.
-Validate both memory placement and timing on a fresh board fit.
+The four shallow raster rows use MLABs. The two 2048-triangle lists
+live in Bank B. A 512-entry triangle cache uses ten M20Ks at 40 bits
+per block. The two polygon banks and sort scratch each need four M20Ks
+at ten bits per block. Verify the actual packing on each board fit.
 
 The DS board component requests MLABs for the shared PCM2 writer's
 64 × 128-bit buffer. The full board at `8629e2f` used 42,589 ALMs and
@@ -466,20 +465,21 @@ A5EB013BB23BE4SCS at 100 MHz gave the following estimates.
 | Module-level arrays | 1,825 | 275 | 512 × 9 and two 512 × 37 |
 
 Check the synthesis RAM summary when changing this module. The Yosys
-memory checks passed on both versions. The current sorter divides the
-groups across four banks to finish during a shortened VBlank. Both the
-groups and the indices carry a bit to mark rectangular fans. These
-changes need their own fit and timing checks.
+memory checks passed on both versions. The radix sorter uses three synchronous M20K banks.
+Its 36-bit group record carries the triangle range and rectangle bit
+through every pass. Only the front list can supply cache misses.
 
 | Storage | Depth × width | Instances | Requested memory |
 | --- | ---: | ---: | --- |
 | Backing cache | 512 × 145 | 1 | M20K |
-| GX triangle lists | 1024 × 380 | 1 | M20K |
+| GX triangle cache | 512 × 380 | 1 | M20K |
+| GX cache tags and tickets | 512 × 21 | 1 | MLAB |
+| GX row queue | 32 × 20 | 1 | MLAB |
 | Wi-Fi RAM | 2048 × 16 | 2 | M20K |
 | GX command queue | 256 × 40 | 1 | MLAB |
 | Modelview stack | 512 × 64 | 1 | MLAB |
-| Polygon groups | 256 × 38 | 4 | MLAB |
-| Sorted triangle indices and rectangle flags | 512 × 10 | 1 | MLAB |
+| Polygon groups and scratch | 2048 × 36 | 3 | M20K |
+| Texture material ring | 16 × 46 | 1 | MLAB |
 | Raster rows | 256 × 59 | 4 | MLAB |
 | Antialiasing background samples | 1024 × 20 | 1 | M20K |
 | Backup chip page buffer | 256 × 8 | 1 | MLAB |

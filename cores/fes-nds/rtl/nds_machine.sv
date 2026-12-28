@@ -2,6 +2,11 @@
 // Direct entry after loading both executable regions. The external memory
 // interface accepts a word at a rising edge with bus_ce && mem_valid && mem_ready.
 module nds_machine (
+    output logic gx_hold, gx_valid, gx_write,
+    output logic [12:0] gx_addr,
+    output logic [255:0] gx_wdata,
+    input  logic gx_ready,
+    input  logic [255:0] gx_rdata,
     output logic rom_valid,
     output logic [31:0] rom_addr,
     input  logic rom_ready,
@@ -65,6 +70,7 @@ module nds_machine (
 
     wire unused = fetch[1];
     nds_bus bus (
+        .gx_hold, .gx_valid, .gx_write, .gx_addr, .gx_wdata, .gx_ready, .gx_rdata,
         .rom_valid, .rom_addr, .rom_ready, .rom_rdata, .rom_size_code,
         .save_kind, .save_valid, .save_write, .save_incomplete, .save_addr, .save_wdata, .save_ready, .save_rdata, .rtc_bcd,
         .firmware_present, .firmware_data, .firmware_addr,

@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // GBATEK DS 3D geometry commands, status and rear plane. The front list
 // stays immutable during scanout. SWAP_BUFFERS blocks subsequent commands
-// until vertical blank. Each of the two lists holds 512 triangles.
+// until vertical blank. Each of the two lists holds 2048 triangles.
 module nds_video_gx (
+    output logic gx_hold, gx_valid, gx_write,
+    output logic [12:0] gx_addr,
+    output logic [255:0] gx_wdata,
+    input  logic gx_ready,
+    input  logic [255:0] gx_rdata,
     input  logic clk, reset, ce,
     input  logic [1:0] power,
     input  logic valid, write,
@@ -80,14 +85,12 @@ module nds_video_gx (
     logic [14:0] clear_depth;
     logic [15:0] image_offset;
     logic [4:0] alpha_test;
-    logic [9:0] length, front_length;
+    logic [11:0] length;
     logic [11:0] polygons;
     logic [12:0] vertices;
     logic front, late;
     logic w_pending, w_build, w_front;
-    logic [8:0] index, order_request;
-    logic sorting, list_read, ordered_rectangle, rectangle;
-    (* ramstyle = "M20K, no_rw_check" *) logic [379:0] lists [0:1023];
+    logic list_read, row_empty, polygon_last, rectangle;
     logic [379:0] triangle;
     logic [31:0][14:0] toon_table;
     logic [14:0] center_z, center_rgb;
@@ -106,7 +109,7 @@ module nds_video_gx (
     );
     nds_video_raster raster (
         .clk, .reset, .ce, .line, .line_cycle, .phase, .read_x,
-        .list_length(sorting ? 10'd0 : front_length), .list_index(order_request), .list_read, .polygon(triangle),
+        .row_empty, .polygon_last, .list_read, .polygon(triangle),
         .rectangle,
         .w_buffer(w_front),
         .clear_image(ctrl[14]), .image_offset,
@@ -224,11 +227,18 @@ module nds_video_gx (
     logic varying_w;
     wire [14:0] second_depth = w_build ? {5'd0,varying_w,wa[8:0]} : second[29:15];
     wire store = state == RECIP && bit_no == 24;
-    wire skip = state == AREA && (!visible || length == 512);
-    wire rejected = state == AREA && visible && length == 512;
+    wire [12:0] total_vertices = vertices + {9'd0,clip_added};
+    wire full = length == 2048 || (!counted && total_vertices > 6144);
+    wire skip = state == AREA && (!visible || full);
+    wire rejected = state == AREA && visible && full;
 `ifdef VERILATOR
     // Sample on each bus enable, before the two DISP3DCNT flags latch.
-    wire [11:0] gx_trace /* verilator public_flat_rd */ = {late,rejected,front_length};
+    logic [11:0] front_length;
+    always_ff @(posedge clk) begin
+        if (reset) front_length <= 0;
+        else if (ce && state == SWAP && vblank) front_length <= length;
+    end
+    wire [13:0] gx_trace /* verilator public_flat_rd */ = {late,rejected,front_length};
 `endif
 
     // The first 24 bits alternate between spare and enabled clocks.
@@ -255,7 +265,7 @@ module nds_video_gx (
     wire alpha_texture = (texture[28:26] == 1 || texture[28:26] == 6) && attr[5:4] != 1;
     wire translucent = (attr[20:16] > 0 && attr[20:16] < 31) || alpha_texture;
     logic manual, next_manual;
-    logic [8:0] first_index;
+    logic [10:0] first_index;
     logic [8:0] top_y, bottom_y;
     logic [1:0] fan_edges;
     wire [8:0] y0 = a[38:30], y1 = b[38:30], y2 = c[38:30];
@@ -276,26 +286,19 @@ module nds_video_gx (
                  (horizontal_first && a[47:39] == c[47:39] && b[38:30] == c[38:30]));
         end
     end
-    nds_video_fx_order order_ram (
-        .clk, .reset, .ce, .front, .store, .swap(state == SWAP && vblank),
-        .translucent, .manual, .polygons(polygons[9:0]), .length,
-        .rectangle(rectangular), .ordered_rectangle,
-        .top_y, .bottom_y, .first_index, .request(order_request), .index, .busy(sorting)
+    wire [379:0] store_data = {magnitude >= 256,fan_edges,attr[29:24],attr[15],attr[5:4],
+        pal_base,texture[29:0],w_exp,
+        third[96:49],second[96:49],a[96:49],
+        attr[14],attr[11],attr[20:16],packed_inverse,third[47:0],
+        second[47:30],second_depth,second[14:0],a[47:0]};
+    nds_video_list lists (
+        .clk, .reset, .ce, .vblank, .front, .store, .swap(state == SWAP && vblank),
+        .translucent, .manual, .rectangle(rectangular), .shadow(attr[5:4] == 3),
+        .polygons, .length, .top_y, .bottom_y, .first_index, .store_data,
+        .line, .line_cycle, .list_read, .row_empty, .polygon_last,
+        .polygon_rectangle(rectangle), .triangle,
+        .gx_hold, .gx_valid, .gx_write, .gx_addr, .gx_wdata, .gx_ready, .gx_rdata
     );
-    always_ff @(posedge clk) begin
-        if (ce) begin
-            if (list_read) begin
-                triangle <= lists[{front,index}];
-                rectangle <= ordered_rectangle;
-            end
-            if (store)
-                lists[{!front,length[8:0]}] <= {magnitude >= 256,fan_edges,attr[29:24],attr[15],attr[5:4],
-                    pal_base,texture[29:0],w_exp,
-                    third[96:49],second[96:49],a[96:49],
-                    attr[14],attr[11],attr[20:16],packed_inverse,third[47:0],
-                    second[47:30],second_depth,second[14:0],a[47:0]};
-        end
-    end
 
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -320,7 +323,6 @@ module nds_video_gx (
             w_front <= 0;
             front <= 0;
             length <= 0;
-            front_length <= 0;
             vertices <= 0;
             polygons <= 0;
         end else if (ce) begin
@@ -389,9 +391,9 @@ module nds_video_gx (
                 // RAM_COUNT tracks one original polygon per triangle fan.
                 if (!counted) begin
                     counted <= 1;
-                    first_index <= length[8:0];
+                    first_index <= length[10:0];
                     polygons <= polygons + 1'b1;
-                    vertices <= vertices + {9'd0,clip_added};
+                    vertices <= total_vertices;
                 end
             end
             if (store) length <= length + 1'b1;
@@ -401,7 +403,6 @@ module nds_video_gx (
                 w_build <= w_pending;
                 w_front <= w_build;
                 front <= !front;
-                front_length <= length;
                 length <= 0;
                 polygons <= 0;
                 vertices <= 0;

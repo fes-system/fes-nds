@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Drive the physical VRAM through the ARM ports. Never inspect a DUT memory.
 #include "Vnds_video.h"
+#include "gx_store.h"
 #include <cstdint>
 #include <iostream>
 #include <random>
@@ -20,18 +21,41 @@ static void check(bool ok, const char* message) {
 }
 struct Video {
     Vnds_video dut;
+    GXStore gx;
     unsigned clock = 0;
+    unsigned gx_reads = 0;
     void step(bool enable = true) {
-        // One bus enable per two master clocks, as in nds_machine.
-        if (enable && dut.ce) step(false);
+        // The free master edge samples GX hold for the upcoming enable.
+        // After a manual line jump it must see the new counters too.
+        if (enable && (dut.ce || dut.line!=clock/2130 || dut.line_cycle!=clock%2130))
+            step(false);
+        for (unsigned wait=0; enable && dut.gx_hold; ++wait) {
+            // A jump can leave most of a 192-row scan to discard.
+            if (wait==4*1024*1024)
+                throw std::runtime_error("GX hold at video clock "+std::to_string(clock));
+            step(false);
+        }
         dut.ce = enable;
         dut.line_cycle = clock % 2130;
         dut.line = clock / 2130;
         dut.clk = 0;
         dut.eval();
+        gx.drive(dut);
+        if (dut.gx_ready && !dut.gx_write) ++gx_reads;
         dut.clk = 1;
         dut.eval();
         if (enable) clock = (clock+1) % (2130*263);
+    }
+    void blank(unsigned first=261) {
+        while (clock%2130) step();
+        // Even when reusing the front list, restart its row scan at
+        // the VBlank boundary before jumping to the pre-render lines.
+        // Drive a whole dot to preserve the six-phase pixel clock.
+        if (clock<192*2130 || clock>first*2130) {
+            clock=192*2130-6;
+            while (clock<192*2130) step();
+        }
+        clock=first*2130;
     }
     void reset() {
         dut.reset = 1;
@@ -79,8 +103,7 @@ struct Video {
     template<class Expected>
     void frame(const char* label, Expected expected, unsigned lines = 192) {
         // Prime two GX rows and the first line's sprites and tile maps.
-        while (clock % 2130) step();
-        clock = 261 * 2130;
+        blank();
         do step(); while (clock);
         unsigned count = 0;
         for (unsigned i = 0; i < 2130*lines; i++) {
@@ -244,8 +267,7 @@ static void affine_lines(Video& v, bool mosaic) {
         v.write(regs+0x38,10<<8);
         v.write(regs+0x3c,8<<8);
     }
-    while (v.clock%2130) v.step();
-    v.clock=261*2130;
+    v.blank();
     do v.step(); while (v.clock);
     unsigned count=0;
     while (v.clock<8*2130) {
@@ -316,8 +338,7 @@ static void capture_boundary(Video& v, bool armed, bool high_byte) {
     v.write(pal,green);
     v.write(lcdc,0x12345678);
     v.write(io+0x64,armed ? 0x80300000 : 0x00300000);
-    while (v.clock%2130) v.step();
-    v.clock=262*2130;
+    v.blank(262);
     while (v.clock<263*2130-1) v.step();
     // The enabled edge entering line 0 also accepts a register store.
     // A masked high byte must preserve the previous capture enable.
@@ -384,8 +405,7 @@ static void window_vertical(Video& v) {
         }
         v.write(pal,0);
         v.write(pal+0x400,0);
-        while (v.clock%2130) v.step();
-        v.clock=248*2130;
+        v.blank(248);
         do {
             // The workaround enables both windows after LY 262 has begun.
             if (pattern == 1 && v.clock == 262*2130+128) {
@@ -477,8 +497,7 @@ static void window_horizontal(Video& v) {
         v.write(regs+0x48,1u<<(8*p));
         v.write(regs,0x10100 | (0x2000u<<p));
     }
-    while (v.clock%2130) v.step();
-    v.clock=261*2130;
+    v.blank();
     do v.step(); while (v.clock);
     auto move = [&](unsigned bounds) {
         v.write(io+0x40,bounds);
@@ -1097,6 +1116,17 @@ static void box_test(Video& v) {
     test(0,0,0,512,512,512,false,false);
 }
 
+// A vertical segment exactly on +W survives clipping and covers the
+// requested row in the sorted table. Raster rejects it at X=256. Check
+// RAM_COUNT in each caller to catch a miss dropped before admission.
+static void right_edge_miss(Video& v,unsigned row,unsigned bottom) {
+    v.write(io+0x580,((191-row)<<24)|0x00ff0000|(bottom<<8));
+    for (auto xy : {0x10001000u,0xf0001000u,0xf0001000u}) {
+        v.write(io+0x48c,xy);
+        v.write(io+0x48c,0);
+    }
+}
+
 static void raster_budget(Video& v) {
     v.reset();
     v.write(power,0x820f);
@@ -1136,10 +1166,9 @@ static void raster_budget(Video& v) {
     },24);
     v.expect(io+0x60,0);
 
-    // Keep the conservative sampler path with direct texture format
-    // selected but texturing disabled. Six spans cost 6*(2+256+17).
-    // The next span starts at 1908. Column 196 reaches the pipeline
-    // on the last allowed DRAW edge (2104). Column 197 is too late.
+    // Direct format with texturing disabled. Each span costs one SETUP
+    // plus its DRAWs. 6*257 + 108 + 1 + 197 = 1848. Column 196 reaches
+    // the pipeline on DRAW 2104. Column 197 is too late.
     for (unsigned width : {197u,198u}) {
         v.reset();
         v.write(power,0x820f);
@@ -1149,17 +1178,17 @@ static void raster_budget(Video& v) {
         v.write(io+0x4a4,0x1f00c0);
         v.write(io+0x4a8,7u<<26);
         v.write(io+0x500,0);
-        for (unsigned i=0; i<7; ++i) {
-            v.write(io+0x580,0xbf000000 | ((i==6 ? width-1 : 255)<<16));
-            v.write(io+0x480,i==6 ? green : red);
+        for (unsigned i=0; i<8; ++i) {
+            v.write(io+0x580,0xbf000000 | ((i==7 ? width-1 : i==6 ? 106 : 255)<<16));
+            v.write(io+0x480,i==7 ? green : red);
             for (auto xy : {0x1000f000u,0x10001000u,0xf0000000u}) {
                 v.write(io+0x48c,xy);
-                v.write(io+0x48c,i==6 ? 0 : 0x800);
+                v.write(io+0x48c,i==7 ? 0 : 0x800);
             }
         }
         v.write(io+0x504,0);
         for (int i=0; i<1800; ++i) v.step();
-        v.expect(io+0x604,0x00150007);
+        v.expect(io+0x604,0x00180008);
         v.write(io+0x540,0);
         while (v.clock%2130) v.step();
         v.clock=191*2130;
@@ -1172,19 +1201,17 @@ static void raster_budget(Video& v) {
 
     // Reach DRAW 2104 exactly, then exceed it by one. With all misses
     // first, 255 fit during clear. A visible first span blocks that scan.
-    // Sampler: (506-255) + 5*(2+256+17) + 2 + 221 = 1849.
-    // Plain Z: (505-255) + 6*(1+256) + 2 + 55 = 1849.
-    // A plain first span hides 256 misses, including one on its final
-    // DRAW. (505-256) + 6*(1+256) + 2 + 56 = 1849. Start it at row 2
+    // Both formats cost (505-255) + 6*(1+256) + 1 + 55 = 1848.
+    // A visible first span hides 256 misses, including one on its final
+    // DRAW. (505-256) + 6*(1+256) + 1 + 56 = 1848. Start it at row 2
     // so frame() stalls CE repeatedly during those prefetched skips.
     struct Budget { bool sampler, leading; unsigned misses, limit; };
     for (auto budget : {
-             Budget{true,true,506,221}, Budget{false,true,505,55},
-             Budget{true,false,507,240}, Budget{false,false,506,56},
+             Budget{true,true,505,55}, Budget{false,true,505,55},
+             Budget{true,false,505,56}, Budget{false,false,506,56},
              Budget{false,false,505,56}})
     for (unsigned extra : {0u,1u}) {
-        bool overlap = !budget.leading && !budget.sampler;
-        unsigned row = overlap && budget.misses==505 ? 2 : 0;
+        unsigned row = !budget.leading && budget.misses==505 ? 2 : 0;
         unsigned top = (191-row)<<24;
         v.reset();
         v.write(power,0x820f);
@@ -1195,11 +1222,13 @@ static void raster_budget(Video& v) {
         v.write(io+0x4a8,budget.sampler ? 7u<<26 : 0);
         v.write(io+0x500,0);
         for (unsigned i=0; i<512; ++i) {
-            // At maximum Y=191 the top-aligned span sorts before the
-            // misses. All other spans have maximum Y=192.
+            // At maximum Y=191 the first span ties the misses and
+            // retains submission order. Other spans have maximum Y=192.
             if (!budget.leading && !i) v.write(io+0x580,top|0xff0100);
-            else if (i<budget.misses+!budget.leading) v.write(io+0x580,0x02070100);
-            else v.write(io+0x580,top | ((i==511 ? budget.limit+extra-1 : 255)<<16));
+            else if (i<budget.misses+!budget.leading) {
+                right_edge_miss(v,row,1);
+                continue;
+            } else v.write(io+0x580,top | ((i==511 ? budget.limit+extra-1 : 255)<<16));
             v.write(io+0x480,i==511 ? green : red);
             for (auto xy : {0x1000f000u,0x10001000u,0xf0000000u}) {
                 v.write(io+0x48c,xy);
@@ -1214,8 +1243,8 @@ static void raster_budget(Video& v) {
         v.clock=191*2130;
         while (v.clock<261*2130) v.step();
         // The former 506-miss plain deadline now fits both widths.
-        bool recovered = overlap && budget.misses==506;
-        v.frame("full-list raster deadline",[&](unsigned x,unsigned y) {
+        bool recovered = budget.misses==506;
+        v.frame("raster skip deadline",[&](unsigned x,unsigned y) {
             if (y<row) return blue;
             return x<budget.limit+(recovered ? extra : 0) ? green : red;
         },row+1);
@@ -1271,8 +1300,8 @@ static void textured_tiles(Video& v) {
 }
 
 static void texture_hold(Video& v) {
-    // Three adjacent spans. The first queues its fetch material at
-    // SETUP 257, the second replaces it on the transfer edge at 272.
+    // Three adjacent spans at SETUP 257, 259 and 271. All three are
+    // already in flight when the first texture read arrives at 273.
     texture_setup(v);
     v.write(banks,0x80);
     v.write(lcdc,0x8000|red);
@@ -1291,15 +1320,15 @@ static void texture_hold(Video& v) {
         x+=w;
     }
     texture_swap(v,0x00090003);
-    v.clock=261*2130;
+    v.blank();
     while (v.clock%2130<258) v.step();
     v.write(io+0x60,0); // Only the second span samples disabled.
+    while (v.clock%2130<270) v.step();
+    v.write(io+0x60,1);
     while (v.clock%2130<273) v.step();
     v.write(banks,0); // The simultaneous read sees the old mapping.
     for (int i=0; i<5; ++i) v.step(false);
     v.write(banks,0x83);
-    while (v.clock%2130<278) v.step();
-    v.write(io+0x60,1);
     while (v.clock) v.step();
     for (x=0; x<256; ++x) {
         for (int i=0; i<6; ++i) v.step();
@@ -1307,6 +1336,97 @@ static void texture_hold(Video& v) {
         unsigned want = !x ? red : x<12 ? 0x7fff : x<24 ? green : blue;
         check(v.dut.top_rgb==want,"texture setup or VRAM mapping changed in flight");
     }
+}
+
+static void adjacent_materials(Video& v,bool w_buffer) {
+    texture_setup(v);
+    if (w_buffer) {
+        v.write(io+0x540,2);
+        while (v.clock%2130) v.step();
+        v.clock=191*2130;
+        while (v.clock<192*2130) v.step();
+    }
+    v.write(pal,0);
+    v.write(io+0x384,green|blue); // toon entry 2
+    // Bank B switches between compressed descriptors and direct texels.
+    // Each 4x4 block selects its own four entries from the first palette.
+    v.write(banks,0x8080);
+    v.write(banks+4,0x80);
+    for (unsigned i=0; i<4; ++i) v.write(lcdc+4*i,0xe4e4e4e4);
+    v.write(lcdc+0x20000,0x80028000);
+    v.write(lcdc+0x20004,0x80068004);
+    auto palette = [](unsigned i) { return 0x400u|i; };
+    auto direct = [](unsigned s,unsigned t) { return blue|((t+1)<<5)|(s+1); };
+    for (unsigned i=0; i<32; i+=2)
+        v.write(lcdc+0x80000+2*i,palette(i)|(palette(i+1)<<16));
+    for (unsigned t=0; t<8; ++t) {
+        for (unsigned s=0; s<8; s+=2)
+            v.write(lcdc+0x20080+16*t+2*s,0x80008000|direct(s,t)|(direct(s+1,t)<<16));
+        for (unsigned s=0; s<8; s+=4) {
+            unsigned indices=0;
+            for (unsigned i=0; i<4; ++i) indices |= ((s+i+2*t)&7)<<(8*i);
+            v.write(lcdc+0x100+8*t+s,indices);
+        }
+    }
+    v.write(banks,0x8b83);
+    v.write(banks+4,0x83);
+    v.write(io+0x440,0);
+    for (unsigned i=0; i<16; ++i) v.write(io+0x458,i%5==0 || i==11 ? 4096 : 0);
+
+    // Thirty-two dots issue two enables apart. Follow with one- to
+    // three-column spans at varying W. All start on row 2 so frame()
+    // pauses the pipeline. Seven materials rotate across the 16 slots.
+    unsigned expected[256]={}, x=0;
+    for (unsigned i=0; i<64; ++i) {
+        unsigned s=(3*i+i/8)&7, t=(5*i+i/8)&7, index=(s+2*t)&7;
+        unsigned image=0, mode=0, base=0, color=0x7fff, want;
+        switch (i%7) {
+            case 0:
+                image=5u<<26;
+                want=palette(8*(t/4)+s);
+                break;
+            case 1:
+                image=(7u<<26)|0x4010; mode=1; color=red;
+                want=direct(s,t);
+                break;
+            case 2:
+            case 4:
+                base=i%7==2 ? 2 : 3;
+                image=(4u<<26)|0x20|(base==2 ? 1u<<29 : 0);
+                want=base==2 && !index ? 0 : palette(8*base+index);
+                break;
+            case 3:
+                mode=2; color=2;
+                want=green|blue;
+                break;
+            case 5:
+                image=(7u<<26)|0x4010; mode=2; color=2;
+                want=direct(s,t)&(green|blue);
+                break;
+            default:
+                color=want=red|green;
+                break;
+        }
+        bool dot=i<32;
+        unsigned width=dot ? 1 : 1+i%3;
+        v.write(io+0x580,0xbd000000|((x+width-1)<<16)|x);
+        v.write(io+0x4a4,0x1f20c0|(mode<<4));
+        v.write(io+0x4a8,image);
+        v.write(io+0x4ac,base);
+        v.write(io+0x488,(t<<20)|(s<<4));
+        v.write(io+0x480,color);
+        v.write(io+0x500,0);
+        for (auto xy : {0x1000f000u,0x20002000u,0xf0000000u}) {
+            v.write(io+0x48c,dot ? 0x10000000 : xy);
+            v.write(io+0x48c,!dot && xy==0x20002000 ? 4096 : 0);
+        }
+        v.write(io+0x504,0);
+        for (unsigned col=0; col<width; ++col) expected[x++]=want;
+    }
+    texture_swap(v,0x00c00040);
+    v.frame(w_buffer ? "adjacent W materials" : "adjacent Z materials",
+            [&](unsigned col,unsigned y) { return y==2 ? expected[col] : 0u; },3);
+    v.expect(io+0x60,1);
 }
 
 static void texture_deadline(Video& v,unsigned extra,bool misses) {
@@ -1333,34 +1453,75 @@ static void texture_deadline(Video& v,unsigned extra,bool misses) {
     // Seven red spans, one compressed green span, then switch bank B
     // from descriptors to a direct texel. The blue sample at 2104
     // must finish after issue stops. One extra green column blocks it.
-    // 7*(256+2) + (38+2) + 1 + 1 = 1848 enables after clear.
+    // 7*(256+1) + (46+1) + 1 + 1 = 1848 enables after clear.
     // On row 2 frame() also pauses CE. Sort 51 misses after the first
-    // red span (maximum Y=190) and 38 after green (maximum Y=191).
-    // The last green DRAW must skip entry 96 to reach blue on time.
+    // red span (maximum Y=190) and 46 after green (maximum Y=191).
+    // The last green DRAW must skip entry 104 to reach blue on time.
     unsigned row = misses ? 2 : 0;
     for (unsigned i=0; i<9; ++i) {
-        unsigned width = i<7 ? 256 : i==7 ? 38+extra : 1;
+        unsigned width = i<7 ? 256 : i==7 ? 46+extra : 1;
         unsigned bottom = !misses || i==8 ? 0 : i==0 ? 2 : 1;
         triangle(((191-row)<<24)|((width-1)<<16)|(bottom<<8),
                  i==7 ? 5u<<26 : (7u<<26)|(i==8 ? 0x4001 : 1),(8-i)*256);
-        if (misses && i==0)
-            for (unsigned j=0; j<51; ++j) triangle(0x03070200,0,0);
-        if (misses && i==7)
-            for (unsigned j=0; j<38; ++j) triangle(0x02070100,0,0);
+        if (misses && (i==0 || i==7)) {
+            v.write(io+0x4a8,0);
+            for (unsigned j=0; j<(i ? 46u : 51u); ++j) right_edge_miss(v,row,bottom);
+        }
     }
-    texture_swap(v,misses ? 0x01260062 : 0x001b0009);
-    // Sorting 98 polygons needs 2842 enables after the VBlank swap.
-    if (misses) while (v.clock<194*2130) v.step();
+    texture_swap(v,misses ? 0x013e006a : 0x001b0009);
     v.frame(misses ? "texture skip deadline" : "texture switch deadline",[=](unsigned x,unsigned y) {
         if (y<row) return 0x7fffu;
-        return !extra && !x ? blue : x<38+extra ? green : red;
+        return !extra && !x ? blue : x<46+extra ? green : red;
     },row+1);
     v.expect(io+0x60,extra ? 0x1001 : 1);
 }
 
-enum class WScene { Spans, Dots, Wedges, Layers };
+// Horizontal segments share row-zero dots' sort key. A repeated vertex
+// gives exactly width DRAWs without shifting any dot to a different row.
+static void deadline_line(Video& v,int width,int w,int z) {
+    for (int x : {0,width,width}) {
+        v.write(io+0x48c,(uint32_t(w)<<16)|uint16_t((x-128)*w/128));
+        v.write(io+0x48c,z);
+    }
+}
+
+static void expired_row(Video& v) {
+    texture_setup(v);
+    v.write(io+0x60,0);
+    v.write(io+0x580,0xbfff0000);
+    v.write(io+0x500,0);
+    // Both endpoints at Y=0, so even inclusive bounds leave row 1 empty.
+    // Seven red spans cost 7*257 enables. Only 48 DRAWs of the nearer
+    // eighth span fit after its SETUP. The remaining 1528 should expire.
+    v.write(io+0x480,red);
+    for (unsigned i=0; i<7; ++i) deadline_line(v,256,4096,0x800);
+    v.write(io+0x480,green);
+    for (unsigned i=7; i<1536; ++i) deadline_line(v,256,4096,0);
+    // The first triangle after the expired row aliases cache slot zero.
+    v.write(io+0x580,0xbd17bd10); // 8x1 viewport at (16,2)
+    v.write(io+0x480,0x7fff);
+    for (auto xy : {0x1000f000u,0xf000f000u,0x10001000u}) {
+        v.write(io+0x48c,xy);
+        v.write(io+0x48c,0);
+    }
+    unsigned before=v.gx_reads;
+    texture_swap(v,0x12030601); // 1537 triangles, 4611 vertices
+    v.expect(io+0x60,0);
+    v.frame("expired GX row",[](unsigned x,unsigned y) {
+        if (!y) return x<48 ? green : red;
+        return y==2 && x>=16 && x<20 ? 0x7fffu : blue;
+    },3);
+    v.expect(io+0x60,0x1000);
+    // Two beats per triangle. Allow the prefetch, 32 queued entries
+    // and an in-flight load, with margin for the restart and sentinel.
+    unsigned reads=v.gx_reads-before;
+    check(reads>=2*9 && reads<=2*64,"expired GX row read budget");
+}
+
+enum class WScene { Spans, Dots, Wedges, Layers, Plain, Decal };
 static void w_deadline(Video& v,WScene scene,unsigned extra) {
     bool dots=scene==WScene::Dots, wedges=scene==WScene::Wedges, layers=scene==WScene::Layers;
+    bool plain=scene==WScene::Plain || scene==WScene::Decal;
     texture_setup(v);
     v.write(io+0x60,0);
     v.write(io+0x540,2); // W buffering applies to the following list.
@@ -1371,7 +1532,11 @@ static void w_deadline(Video& v,WScene scene,unsigned extra) {
     v.write(io+0x440,0);
     for (int i=0; i<16; ++i)
         v.write(io+0x458,i==10 ? -4096 : i%5==0 || i==11 ? 4096 : 0);
-    v.write(io+0x4a4,dots ? 0x1f20c0 : 0x1f00c0);
+    // Exercise direct format with texturing disabled. Only the two
+    // plain scenes use format zero.
+    v.write(io+0x4a8,plain ? 0 : 7u<<26);
+    unsigned attr = dots || plain ? 0x1f20c0 : 0x1f00c0;
+    v.write(io+0x4a4,scene==WScene::Decal ? attr|0x10 : attr);
     v.write(io+0x500,0);
     v.write(io+0x480,red);
     auto vertex = [&](int x,int y,int w) {
@@ -1384,9 +1549,43 @@ static void w_deadline(Video& v,WScene scene,unsigned extra) {
         vertex(right,right,right);
         vertex(0,-left,left);
     };
-    if (dots) {
-        // All dots sort in submission order on row 0. Only one X=256
-        // miss can hide behind the first DRAW. 123*15 + 1 + 2 = 1848.
+    if (plain) {
+        v.write(io+0x354,24); // rear W=3
+        // A dot issues every other enable. Cyan is closer than red,
+        // but must see the intervening green write. White ties green
+        // exactly. All four W values share the same high 15 bits.
+        auto dot = [&](unsigned rgb,int w) {
+            v.write(io+0x480,rgb);
+            for (int i=0; i<3; ++i) vertex(0,w,w);
+        };
+        for (int i=0; i<24; ++i) {
+            unsigned corner = 0xbf80+i;
+            v.write(io+0x580,(corner<<16)|corner);
+            dot(red,4354+i);
+            dot(green,4352+i);
+            dot(green|blue,4353+i);
+            dot(0x7fff,4352+i);
+        }
+        // Red W=1..2 passes and cyan W=4..6 fails. At X=17 using
+        // the next SETUP's exponent makes red miss or cyan win. Hide
+        // 18 geometric misses behind the first 18 DRAWs, including
+        // the last one immediately before the first cyan SETUP.
+        v.write(io+0x480,red);
+        span(0xbf110100,4096,8192);
+        for (int i=0; i<18; ++i) right_edge_miss(v,0,1);
+        for (int i=1; i<86; ++i) {
+            v.write(io+0x480,i%2 ? green|blue : red);
+            if (i%2) span(0xbf110000,16384,24576);
+            else span(0xbf110000,4096,8192);
+        }
+        // 96*2 + 86*(1+18) + 1 + 21 = 1848. Green X=38 is the
+        // last possible DRAW at 2104. X=39 must set late and stay blue.
+        v.write(io+0x480,green);
+        span(0xbf000012|((38+extra)<<16),4096,4096);
+    } else if (dots) {
+        // Only one X=256 miss can hide behind the first DRAW. Thirteen
+        // same-depth lines tie red before the last dot draws green.
+        // 123*2 + 13*(1+122) + 1 + 2 = 1848.
         v.write(io+0x580,0xbfff0000);
         auto dot = [&](int x,int w) {
             for (unsigned i=0; i<3; ++i) vertex((x-128)*w/128,w,w);
@@ -1394,14 +1593,14 @@ static void w_deadline(Video& v,WScene scene,unsigned extra) {
         dot(0,8192);
         for (unsigned i=0; i<2+extra; ++i) dot(256,8192);
         for (int x=1; x<123; ++x) dot(x,8192);
+        for (int i=0; i<13; ++i) deadline_line(v,122,8192,4096);
         v.write(io+0x480,green);
         dot(0,4096);
     } else if (wedges) {
         // (256,0), (256,192), (0,192) covers only X=255 on row 0.
         // Seven 32-column skips, three 8-column skips and eight
-        // single steps take 18 DRAWs. Each wedge needs one SETUP
-        // and one DRAIN. 87*(18+2) + 1 + 107 = 1848. All Y bounds
-        // tie, so green sorts last and column 106 issues at 2104.
+        // single steps take 18 DRAWs. 87*(18+1) + 1 + 194 = 1848.
+        // All Y bounds tie, so green sorts last and X=193 issues at 2104.
         v.write(io+0x580,0xbfff0000);
         for (unsigned i=0; i<87; ++i) {
             vertex(8192,8192,8192);
@@ -1409,7 +1608,7 @@ static void w_deadline(Video& v,WScene scene,unsigned extra) {
             vertex(-8192,-8192,8192);
         }
         v.write(io+0x480,green);
-        v.write(io+0x580,0xbf000000|((106+extra)<<16));
+        v.write(io+0x580,0xbf000000|((193+extra)<<16));
         vertex(-4096,4096,4096);
         vertex(4096,4096,4096);
         vertex(0,-4096,4096);
@@ -1421,30 +1620,31 @@ static void w_deadline(Video& v,WScene scene,unsigned extra) {
         span(0xbf110000,4096,8192);
         v.write(io+0x480,green|blue);
         for (unsigned i=1; i<92; ++i) span(0xbf110000,16384,24576);
-        // 92*(18+2) + 1 + 7 = 1848. X=24 is the final allowed DRAW.
+        // 92*(18+1) + 1 + 99 = 1848. X=116 is the final allowed DRAW.
         v.write(io+0x480,green);
-        span(0xbf000012|((24+extra)<<16),4096,4096);
+        span(0xbf000012|((116+extra)<<16),4096,4096);
     } else {
         // First span and 74 geometric misses have maximum Y=191.
         // The remaining spans sort after them at Y=192. All misses
-        // hide behind DRAW. 15*(120+2) + 1 + 17 = 1848 enables.
+        // hide behind DRAW. 15*(120+1) + 1 + 32 = 1848 enables.
         span(0xbf770100,8192,12288);
-        for (unsigned i=0; i<74; ++i) span(0x02070100,4096,4096);
+        for (unsigned i=0; i<74; ++i) right_edge_miss(v,0,1);
         for (unsigned i=1; i<15; ++i) span(0xbf770000,8192,12288);
         v.write(io+0x480,green);
-        span(0xbf000000|((16+extra)<<16),4096,4096);
+        span(0xbf000000|((31+extra)<<16),4096,4096);
     }
-    unsigned count=dots ? 126+extra : wedges ? 88 : layers ? 93 : 90;
+    unsigned count=plain ? 201 : dots ? 139+extra : wedges ? 88 : layers ? 93 : 90;
     texture_swap(v,(3*count<<16)|count);
-    while (v.clock<196*2130) v.step(); // finish sorting before pre-render
-    v.clock=261*2130;
-    // Freeze first DRAW+2, SETUP+15, and the long span's last DRAW+2.
-    // Also cross the final transfer and drain with CE held low.
+    v.blank();
+    // Pause on the first handoff and across the final sample.
     // On the first wedge 258, 265, 268 and 275 pause at X=0,224,248,255.
-    // At 277 the first cyan SETUP coincides with red's last DRAW+2.
+    // At 276 the first cyan SETUP follows red's last DRAW at 275.
     // Pause on both sides, then at that sample's retirement (292).
-    for (unsigned cycle : {258u,260u,265u,268u,272u,275u,277u,278u,292u,
-                           379u,2101u,2103u,2104u,2106u}) {
+    // Plain W pauses through the first dot handoff, red to cyan at
+    // 467/468, cyan to red at 486/487 and cyan to flat at 2082/2083.
+    for (unsigned cycle : {258u,259u,260u,265u,268u,272u,275u,276u,277u,278u,292u,
+                           377u,378u,379u,467u,468u,469u,486u,487u,2082u,2083u,
+                           2101u,2103u,2104u,2106u,2121u}) {
         while (v.clock%2130<cycle) v.step();
         for (unsigned pause=0; pause<4; ++pause) v.step(false);
     }
@@ -1452,17 +1652,18 @@ static void w_deadline(Video& v,WScene scene,unsigned extra) {
     for (unsigned x=0; x<256; ++x) {
         for (unsigned i=0; i<6; ++i) v.step();
         check(v.dut.pixel_valid && v.dut.pixel_x==x && v.dut.pixel_y==0,"W deadline pixel order");
-        unsigned want = dots ? (!extra && !x ? green : x<123 ? red : blue)
-                             : wedges ? (x<107 ? green : x==255 ? red : blue)
-                             : layers ? (x<18 ? red : x<25 ? green : blue)
-                             : (x<17 ? green : x<120 ? red : blue);
-        check(v.dut.top_rgb==want,dots ? "W dot deadline" :
+        unsigned want = plain ? (x<18 ? red : (x<39 || (x>=128 && x<152)) ? green : blue)
+                             : dots ? (!extra && !x ? green : x<123 ? red : blue)
+                             : wedges ? (x<194 ? green : x==255 ? red : blue)
+                             : layers ? (x<18 ? red : x<117 ? green : blue)
+                             : (x<32 ? green : x<120 ? red : blue);
+        check(v.dut.top_rgb==want,plain ? "plain W deadline" : dots ? "W dot deadline" :
               wedges ? "W wedge deadline" : layers ? "W layer deadline" : "W span deadline");
     }
     v.expect(io+0x60,extra ? 0x1000 : 0);
 }
 
-static void texture_last_dot(Video& v) {
+static void texture_last_dot(Video& v,unsigned extra) {
     texture_setup(v);
     v.write(banks,0x80);
     v.write(lcdc,0x8000|red);
@@ -1480,23 +1681,34 @@ static void texture_last_dot(Video& v) {
         }
         v.write(io+0x504,0);
     };
-    // Plain, toon and direct dots give SETUP 257+448*2+4*20+57*15
-    // = 2088 for entry 509. Entry 511 sorts last by translucency.
-    dots(448,0,0,0);
+    v.write(io+0x354,0x5000);
+    // Fill the low three quarters with groups the scanner excludes
+    // on row zero. Their white marker must still appear on row one.
+    for (unsigned y=1; y<=3; ++y) dots(512,2,y,0);
+    // The lines sort alongside the dots but fail the rear depth test.
+    // 257 + 502*2 + 7*(119+1) = SETUP 2101 for entry 2045. One more
+    // line column pushes the final green dot beyond DRAW 2104.
+    dots(441,0,0,0);
+    v.write(io+0x580,0xbfff0000);
+    v.write(io+0x500,0);
+    for (int i=0; i<7; ++i) deadline_line(v,119+(i==0 ? extra : 0),4096,0x800);
+    v.write(io+0x504,0);
     dots(4,0,0,0,0x1f0020);
     dots(57,0,0,7u<<26);
-    dots(1,1,0,7u<<26); // 509 draws red and skips 510 on the same edge
-    dots(1,2,1,0); // 510 must still appear one row later
-    dots(1,3,0,(7u<<26)|1,0x1e0000); // 511 draws green at 2104
+    dots(1,1,0,7u<<26); // 2045 draws red and skips 2046 on the same edge
+    v.write(io+0x500,0);
+    right_edge_miss(v,0,191);
+    v.write(io+0x504,0);
+    dots(1,3,0,(7u<<26)|1,0x1e0000); // 2047 sorts last by translucency
     for (unsigned i=0; i<6000; ++i) v.step();
-    v.expect(io+0x604,0x06000200);
+    v.expect(io+0x604,0x18000800);
     v.write(io+0x540,0);
     while (v.clock%2130) v.step();
     v.clock=191*2130;
-    while (v.clock<261*2130+2089) v.step();
-    for (unsigned i=0; i<2; ++i) {
+    while (v.clock<261*2130+2102) v.step();
+    for (unsigned i=0; i<3; ++i) {
         for (unsigned pause=0; pause<4; ++pause) v.step(false);
-        v.step(); // 509's sole DRAW, then its first DRAIN
+        v.step(); // 2045's DRAW, 2047's SETUP and DRAW in the on-time case
     }
     while (v.clock) v.step();
     unsigned count=0;
@@ -1506,12 +1718,12 @@ static void texture_last_dot(Video& v) {
         unsigned x=count%256, y=count/256;
         check(v.dut.pixel_x==x && v.dut.pixel_y==y,"textured final-list pixel order");
         unsigned want = y ? (x==2 ? 0x7fffu : blue) :
-                        x==0 ? 0x7fffu : x==1 ? red : x==3 ? green : blue;
+                        x==0 ? 0x7fffu : x==1 ? red : x==3 && !extra ? green : blue;
         check(v.dut.top_rgb==want,"textured final-list dots");
         ++count;
     }
     check(count==512,"textured final-list scan length");
-    v.expect(io+0x60,1);
+    v.expect(io+0x60,extra ? 0x1001 : 1);
 }
 
 static void narrow_spans(Video& v,unsigned width) {
@@ -2836,7 +3048,7 @@ static void effects(Video& v) {
     while (v.clock%2130) v.step();
     v.clock=191*2130;
     while (v.clock<192*2130) v.step();
-    v.clock=261*2130;
+    v.blank();
     while (v.clock%2130 < 258+15+17) v.step();
     v.write(io+0x380,green);
     for (int i=0; i<11; ++i) v.step(false);
@@ -2877,7 +3089,7 @@ static void effects(Video& v) {
     // Change the low density for x=15 on its center read, pause through
     // the right-neighbor fetch, then restore it on the consuming edge.
     // The neighbor x=16 has a different depth and must use the restore.
-    v.clock=261*2130;
+    v.blank();
     while (v.clock) v.step();
     while (v.clock<6*14) v.step();
     v.write(io+0x360,0,2);
@@ -3155,22 +3367,22 @@ static void effects(Video& v) {
         }
     }
 
-    // Fill every list entry in descending LCD row order. Allow a real
-    // VBlank to sort all 512 polygons, then verify every index by color.
+    // Fill all 2048 entries in four descending sweeps. Every row uses
+    // four distinct indices per cache slot. Verify all 11 bits by color.
     scene();
     v.write(io+0x4a4,0x1f00c0);
-    for (unsigned i=0; i<512; i++) {
-        unsigned x=(i%4)*8, y=64+i/4;
+    for (unsigned i=0; i<2048; i++) {
+        unsigned x=(i/512)*32+(i%4)*8, y=64+(i%512)/4;
         v.write(io+0x580,(y<<24)|((x+7)<<16)|(y<<8)|x);
         v.write(io+0x500,0);
-        v.write(io+0x480,0x400|i);
+        v.write(io+0x480,0x800|i);
         vertex(0,0,0x4000); vertex(0,24,0x4000); vertex(32,0,0x4000);
         v.write(io+0x504,0);
     }
     for (unsigned i=0; i<6000; i++) v.step();
     v.expect(io+0x600,0x06000000);
-    v.expect(io+0x604,0x06000200);
-    // Rejection of the 513th visible triangle must not overwrite
+    v.expect(io+0x604,0x18000800);
+    // Rejection of the 2049th visible triangle must not overwrite
     // the front of the list or set the scanline deadline flag.
     v.expect(io+0x60,0);
     v.write(io+0x500,0);
@@ -3178,7 +3390,7 @@ static void effects(Video& v) {
     vertex(0,0,0x2000); vertex(0,24,0x2000); vertex(32,0,0x2000);
     v.write(io+0x504,0);
     for (unsigned i=0; i<500; ++i) v.step();
-    v.expect(io+0x604,0x06000200);
+    v.expect(io+0x604,0x18000800);
     v.expect(io+0x60,0x2000);
     v.write(io+0x60,0x2000,2);
     v.expect(io+0x60,0);
@@ -3187,9 +3399,10 @@ static void effects(Video& v) {
     v.clock=191*2130;
     while (v.clock<261*2130) v.step();
     v.frame("full triangle list",[](unsigned x,unsigned y) {
-        if (x>=32 || y>=128 || x%8>=4) return blue;
-        return 0x400u | (4*(127-y)+x/8);
+        if (x>=128 || y>=128 || x%8>=4) return blue;
+        return 0x800u | (512*(x/32)+4*(127-y)+(x%32)/8);
     },130);
+    v.expect(io+0x60,0);
 }
 
 static void geometry_timing(Video& v) {
@@ -3583,12 +3796,15 @@ int main() try {
     for (unsigned width : {4u,8u,16u})
         for (bool mirror : {false,true}) edge_overlap(v,width,mirror);
     raster_budget(v);
+    expired_row(v);
     textured_tiles(v);
     texture_hold(v);
+    for (bool w : {false,true}) adjacent_materials(v,w);
     for (bool misses : {false,true})
         for (unsigned extra : {0u,1u}) texture_deadline(v,extra,misses);
-    texture_last_dot(v);
-    for (auto scene : {WScene::Spans,WScene::Dots,WScene::Wedges,WScene::Layers})
+    for (unsigned extra : {0u,1u}) texture_last_dot(v,extra);
+    for (auto scene : {WScene::Spans,WScene::Dots,WScene::Wedges,WScene::Layers,
+                       WScene::Plain,WScene::Decal})
         for (unsigned extra : {0u,1u}) w_deadline(v,scene,extra);
     stack_status(v);
     geometry(v);

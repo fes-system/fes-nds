@@ -5,6 +5,7 @@
 #include "storage.h"
 #include "input.h"
 #include "panels.h"
+#include "gx_store.h"
 #include <algorithm>
 #include <array>
 #include <bitset>
@@ -43,6 +44,7 @@ static uint64_t wall_clock() {
 
 struct Machine {
     Vnds_machine dut;
+    GXStore gx;
     Image image;
     const Bytes original_save;
     Bytes flash, save;
@@ -95,6 +97,7 @@ struct Machine {
         dut.reset = 1;
         dut.clk = 0;
         dut.eval();
+        gx.drive(dut);
         dut.clk = 1;
         dut.eval();
         dut.reset = 0;
@@ -112,11 +115,25 @@ struct Machine {
         for (auto& cpu : accesses) cpu.clear();
         // A host frame always advances the same time, so --at and SDL can
         // open the lid even when the LCD stops halfway through a scanline.
-        for (unsigned i = 0; i < 2*raster_cycles; ++i) {
-            if (controls && !(i & 4095)) controls->poll();
+        unsigned held = 0;
+        for (unsigned i = 0; i < 2*raster_cycles;) {
+            // GX can keep moving while the whole guest waits for a row.
+            // Only guest enables advance the script, bus phase and audio.
+            dut.ce = !dut.gx_hold;
+            if (dut.ce && controls && !(i & 4095)) controls->poll();
             dut.clk = 0;
             dut.mem_ready = !stalls || ((ticks*37u % 19) > 4);
             dut.eval();
+            // Advance the wait pattern even if ticks is frozen by gx_hold.
+            gx.drive(dut, !dut.gx_valid || !stalls || (ticks+held)%11 >= 3);
+            if (!dut.ce) {
+                if (++held > 16*raster_cycles) throw std::runtime_error("GX hold did not clear");
+                dut.clk = 1;
+                dut.eval();
+                if (dut.pixel_valid || dut.sample_valid)
+                    throw std::runtime_error("unexpected output during GX hold");
+                continue;
+            }
             const bool asleep = dut.sleeping;
             if ((dut.thumb & 1) && uint32_t(dut.pc) >= 0x7ffc && uint32_t(dut.pc) < 0x8004)
                 ++stream_ticks;
@@ -125,11 +142,11 @@ struct Machine {
             if (enabled) {
                 // Sample before the enabled edge. A frame spans the VBlank
                 // list swap, and idle master clocks can repeat an event.
-                const unsigned gx = dut.rootp->
+                const unsigned gx_trace = dut.rootp->
                     nds_machine__DOT__bus__DOT__peripherals__DOT__video__DOT__geometry__DOT__gx_trace;
-                gx_front_max = std::max(gx_front_max, gx & 1023u);
-                gx_rejected += (gx >> 10) & 1;
-                gx_late += gx >> 11;
+                gx_front_max = std::max(gx_front_max, gx_trace & 4095u);
+                gx_rejected += (gx_trace >> 12) & 1;
+                gx_late += gx_trace >> 13;
                 if (dut.mem_valid) {
                     check(!(dut.mem_addr & 3), "unaligned RAM request");
                     dut.mem_rdata = word(image.ram, dut.mem_addr);
@@ -180,6 +197,7 @@ struct Machine {
             }
             dut.clk = 1;
             dut.eval();
+            ++i;
             ++ticks;
             thumb_seen |= dut.thumb;
             if (dut.fault && !first_fault) {

@@ -3,6 +3,11 @@
 // Each bus enable is separated by at least one free edge for the bank reply.
 // Keep the request stable through ce && ready. GX writes also stall when full.
 module nds_video (
+    output logic gx_hold, gx_valid, gx_write,
+    output logic [12:0] gx_addr,
+    output logic [255:0] gx_wdata,
+    input  logic gx_ready,
+    input  logic [255:0] gx_rdata,
     input  logic         clk, reset, ce,
     input  logic [11:0]  line_cycle,
     input  logic [8:0]   line,
@@ -21,7 +26,7 @@ module nds_video (
     logic [1:0][8:0] gx_scroll;
     logic [19:0] gx_pixel;
     logic [31:0] gx_data;
-    logic gx_ready, compressed;
+    logic gx_command_ready, compressed;
     wire gx_sel = !arm7 && (addr == 32'h0400_0060 ||
         (addr >= 32'h0400_0320 && addr <= 32'h0400_06a0));
     logic [8:0][7:0] banks;
@@ -61,7 +66,7 @@ module nds_video (
     assign hit = valid && !reset && shared_addr[1:0] == 0 &&
                  (vram || pal || oam || cap_sel || fifo_sel || power_sel || config_a || config_e ||
                   config_h || gx_sel || |engine_hit);
-    assign ready = (!mem_read || wait_read) && gx_ready;
+    assign ready = (!mem_read || wait_read) && gx_command_ready;
     // ARM7 can read VRAMSTAT and the two VRAM banks C and D. The other
     // banks and the ARM9 register mux cannot drive an ARM7 response.
     assign rdata7 = addr7[31:24] == 8'h06 ? vram7_q : {30'd0,vramstat};
@@ -164,8 +169,9 @@ module nds_video (
     // BG0 needs the next dot at phase 1. Capture uses the unscrolled
     // current dot at phase 5.
     nds_video_gx geometry (
+        .gx_hold, .gx_valid, .gx_write, .gx_addr, .gx_wdata, .gx_ready, .gx_rdata,
         .clk, .reset, .ce, .power(gx_power), .valid(valid && gx_sel),
-        .write, .addr(addr[11:2]), .wdata, .wstrb, .ready(gx_ready),
+        .write, .addr(addr[11:2]), .wdata, .wstrb, .ready(gx_command_ready),
         .irq(gx_irq), .request(gx_request), .rdata(gx_data), .line, .line_cycle, .phase,
         .read_x(phase == 0 ? gx_scroll[0]+{1'b0,ahead} : {1'b0,dot}),
         .compressed, .tex_addr(fetch[11:9]), .tex_data({result[11],texture_q}), .pixel(gx_pixel)

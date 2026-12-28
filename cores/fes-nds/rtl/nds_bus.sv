@@ -2,6 +2,11 @@
 // One bus enable per system tick. Port 0 is ARM9, port 1 ARM7. DMA can
 // preempt a CPU between requests, but never takes over a stalled request.
 module nds_bus (
+    output logic gx_hold, gx_valid, gx_write,
+    output logic [12:0] gx_addr,
+    output logic [255:0] gx_wdata,
+    input  logic gx_ready,
+    input  logic [255:0] gx_rdata,
     output logic rom_valid,
     output logic [31:0] rom_addr,
     input  logic rom_ready,
@@ -129,6 +134,7 @@ module nds_bus (
     wire [1:0] swap_ram;
     wire [1:0] swap_read = lock_next & ~use_dma;
     nds_io peripherals (
+        .gx_hold, .gx_valid, .gx_write, .gx_addr, .gx_wdata, .gx_ready, .gx_rdata,
         .rtc_pin_low, .swap_read, .display_req, .display_first, .line_start, .vram9_data, .vram9_reply,
         .firmware_present, .firmware_data, .firmware_addr,
         .clk, .reset, .ce(bus_ce), .sleep_tick, .valid(io_sel), .addr(a), .wdata(d), .wstrb(lanes),

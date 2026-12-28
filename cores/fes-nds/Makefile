@@ -30,7 +30,8 @@ SESSION := $(RTL) $(ARM) $(DISPLAY) $(HOST_PORT) ../../boards/de25nano/nds/nds_s
 LINT_CONFIG := $(shell $(VERILATOR) -Wno-PROCASSINIT --version >/dev/null 2>&1 && echo sim/verilator-5054.vlt)
 VFLAGS := -Wall $(LINT_CONFIG)
 COMMON := --cc --exe --build -j $(JOBS)
-BLOCKS := aux audio video video_matrix video_palette video_fx_order card wifi bus backing tcm
+BLOCKS := aux audio video video_matrix video_palette video_fx_order video_scan video_cache \
+	video_transfer card wifi bus backing tcm
 IO := rtl/nds_io.sv rtl/nds_ipc.sv rtl/nds_lcd.sv $(wildcard rtl/nds_aux*.sv rtl/nds_video*.sv)
 SIM := build/machine/Vnds_machine
 SDL_FLAGS := $(shell sdl2-config --cflags 2>/dev/null)
@@ -119,10 +120,14 @@ $(eval $(call block,audio))
 $(eval $(call block,wifi))
 $(eval $(call block,backing))
 $(eval $(call block,tcm))
+build/video/Vnds_video: sim/gx_store.h
 $(eval $(call block,video))
 $(eval $(call block,video_matrix))
 $(eval $(call block,video_palette))
 $(eval $(call block,video_fx_order))
+$(eval $(call block,video_scan))
+$(eval $(call block,video_cache))
+$(eval $(call block,video_transfer))
 build/bus/Vnds_bus: $(filter-out rtl/nds_machine.sv rtl/nds_loader.sv rtl/nds_system.sv rtl/nds_backing.sv,$(RTL))
 $(eval $(call block,bus))
 $(eval $(call block,card,-GRTC_HZ=65536 -CFLAGS -DTEST_RTC_HZ=65536))
@@ -172,7 +177,7 @@ build/mic.nds: build/lid9.bin build/mic7.bin diagnostic/image.py
 build/%.nds: build/%9.bin build/%7.bin diagnostic/image.py
 	python3 diagnostic/image.py $(filter %.bin,$^) $@
 
-$(SIM): $(RTL) $(ARM) $(LOADER_HEADER) sim/machine.cpp sim/panels.h sim/beacon.h sim/cube.h sim/image.h $(IMAGE_HEADERS) sim/storage.h sim/input.h sim/checkpoint.h sim/controls.h sim/clock.h Makefile $(LINT_CONFIG) | build/OWNER
+$(SIM): $(RTL) $(ARM) $(LOADER_HEADER) sim/machine.cpp sim/gx_store.h sim/panels.h sim/beacon.h sim/cube.h sim/image.h $(IMAGE_HEADERS) sim/storage.h sim/input.h sim/checkpoint.h sim/controls.h sim/clock.h Makefile $(LINT_CONFIG) | build/OWNER
 	$(VERILATOR) $(VFLAGS) $(SHARED_INCLUDE) --top-module nds_machine $(COMMON) --savable --Mdir $(@D) \
 		-CFLAGS "-std=c++17 -I$(RUNTIME)/src $(SDL_FLAGS)" -LDFLAGS "$(SDL_LIBS)" \
 		$(RTL) $(ARM) $(abspath sim/machine.cpp)
@@ -242,14 +247,18 @@ RAM_CHECK = select -assert-count $(2) $(1)/t:$$mem_v2 $(1)/a:ramstyle=$(3)*no_rw
 
 # Count memory definitions separately from their instances. Four raster
 # rows share one module and the 36 VRAM lanes share eight parameter sets.
+# Yosys folds the cache FIFO's registered read pointer into its RAM port.
 MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
 	$(call RAM_CHECK,nds_backing,1,M20K,145,512) \
 	$(call RAM_CHECK,nds_card_backup,1,MLAB,8,256) \
-	$(call RAM_CHECK,nds_video_gx,1,M20K,380,1024) \
+	select -assert-none nds_video_gx/t:$$mem_v2; \
+	select -assert-count 3 nds_video_cache/t:$$mem_v2; \
+	$(call RAM_CHECK,nds_video_cache,1,M20K,380,512) \
+	$(call RAM_CHECK,nds_video_cache,1,MLAB,21,512) \
+	$(call RAM_CHECK,nds_video_cache,1,MLAB,20,32) \
 	$(call RAM_CHECK,nds_video_matrix,1,MLAB,64,512) \
-	select -assert-count 5 nds_video_fx_order/t:$$mem_v2; \
-	$(call RAM_CHECK,nds_video_fx_order,4,MLAB,38,256) \
-	$(call RAM_CHECK,nds_video_fx_order,1,MLAB,10,512) \
+	select -assert-count 3 nds_video_fx_order/t:$$mem_v2; \
+	$(call RAM_CHECK,nds_video_fx_order,3,M20K,36,2048) \
 	$(call RAM_CHECK,nds_video_palette,1,MLAB,32,256) \
 	select -assert-count 36 *nds_video_bank*/t:*nds_video_bank_ram*; \
 	select -assert-count 8 *nds_video_bank_ram*/t:$$mem_v2; \
@@ -257,7 +266,9 @@ MEM_CHECKS := select -assert-count 1 nds_backing/t:$$mem_v2; \
 	select -assert-count 4 nds_video_raster/t:nds_video_raster_row; \
 	select -assert-count 1 nds_video_raster_row/t:$$mem_v2; \
 	$(call RAM_CHECK,nds_video_raster_row,1,MLAB,59,256) \
-	select -assert-none nds_video_texture/t:$$div nds_video_texture/t:$$mod nds_video_texture/t:$$mem_v2; \
+	select -assert-none nds_video_texture/t:$$div nds_video_texture/t:$$mod; \
+	select -assert-count 1 nds_video_texture/t:$$mem_v2; \
+	$(call RAM_CHECK,nds_video_texture,1,MLAB,46,16) \
 	select -assert-count 1 nds_video_palette/t:$$mem_v2; \
 	select -assert-count 2 *nds_video_engine*/t:nds_video_palette; \
 	select -assert-count 6 *nds_video_obj*/t:$$mem_v2; \

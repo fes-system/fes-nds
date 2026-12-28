@@ -28,7 +28,7 @@ class NdsIdentityTest(unittest.TestCase):
         bound = machine_findings.sources({"source_inputs": inputs}, table)
         self.assertEqual(bound["boards/de25nano/nds/nds_emif.sv"],
                          nds_bank.PINNED["fes_fpga_ddr/nds_emif.sv"])
-        # The guest enable combines tick and firmware readiness in nds_system.
+        # The guest enable checks the tick, firmware and GX waits in nds_system.
         changed = inputs | {"cores/fes-nds/rtl/nds_system.sv": "0" * 64}
         with self.assertRaisesRegex(machine_findings.BuildError, "nds_system"):
             machine_findings.sources({"source_inputs": changed}, table)
@@ -62,6 +62,7 @@ class NdsIdentityTest(unittest.TestCase):
 
         phase = "loader|guest|machine|phase"
         for node in ("port|stopping~BLOCK_INPUT_MUX_PASSTHROUGH_X95_Y14_N0_I61_dff",
+                     "port|host_writedata[0]~BLOCK_INPUT_MUX_PASSTHROUGH_X70_Y14_N0_I73_dff",
                      "port|stopping~C4_X99_Y11_N0_I21_dff",
                      "port|stopping~C8_X94_Y23_N0_I0_dff",
                      "fraction[17]~DUPLICATE_BLOCK_INPUT_MUX_PASSTHROUGH_X98_Y36_N0_I28_dff",
@@ -127,6 +128,9 @@ class NdsIdentityTest(unittest.TestCase):
                 result, = review(node)
                 self.assertEqual(result["violations"], 1)
         for node in ("port|pause~" + site, "port|stopping~" + site + "~DUPLICATE",
+                     "port|host_writedata[1]~BLOCK_INPUT_MUX_PASSTHROUGH_X70_Y14_N0_I73_dff",
+                     "port|host_writedata[0]~BLOCK_INPUT_MUX_PASSTHROUGH_X70_Y14_N0_I72_dff",
+                     "port|host_writedata[0]",
                      "loader|guest|machine|i19~" + site, "loader|guest|machine|i19",
                      "loader|guest|machine|i19~" + site + "~DUPLICATE",
                      "loader|guest|i19~" + site, "fraction[25]~DUPLICATE_" + site + "_q",

@@ -9,8 +9,7 @@ module nds_video_raster (
     input  logic [11:0] line_cycle,
     input  logic [2:0] phase,
     input  logic [8:0] read_x,
-    input  logic [9:0] list_length,
-    output logic [8:0] list_index,
+    input  logic row_empty, polygon_last,
     output logic list_read,
     input  logic [379:0] polygon,
     input  logic rectangle,
@@ -34,7 +33,7 @@ module nds_video_raster (
     output logic mark, smooth_edge
 );
     localparam logic [2:0] IDLE=0, FETCH=1, SETUP=2, DRAW=3, DRAIN=4,
-                           SCAN=5, WAIT_LIST=6;
+                           SCAN=5;
     logic [2:0] state;
     logic [4:0] drain;
     wire [8:0] target = line >= 261 ? line - 9'd261 : line + 9'd2;
@@ -190,39 +189,23 @@ module nds_video_raster (
     logic [8:0] end_x;
     logic [9:0] draw_tag;
     // Format zero in modulation or decal returns the interpolated
-    // color. Linear Z has a fixed delay independent of sampler setup.
-    wire plain = !w_buffer && !polygon[369] && polygon[353:351] == 0;
-    wire overlap = !face_shadow && (w_buffer || (texturing && polygon[353:351] != 0));
+    // color. Neither depth mode needs the texture material here.
+    wire plain = !polygon[369] && polygon[353:351] == 0;
     // Match the polygon sorter: A3I5 and A5I3 are translucent
     // polygons even where a texel is solid, except in decal mode.
     wire alpha_texture = (polygon[353:351] == 1 || polygon[353:351] == 6) &&
                          polygon[369:368] != 1;
     wire filled = !(single_dot || segment || wireframe || face_shadow || alpha_texture);
-    logic [8:0] position;
-    // While clearing, walk only the leading geometric misses. Hold the
-    // first possible hit so alpha, texture and stencil state are still
-    // sampled at SETUP, never during the rear-plane reads.
-    // Plain Z, textured Z and W spans latch their inputs at SETUP.
-    // Keep the following index ready throughout DRAW and DRAIN. The
-    // triangle at position+1 is already on the list RAM output, even
-    // after a skip on the last DRAW. SETUP can read position+2 directly.
-    wire prefetch = plain || overlap;
-    logic prefetch_q;
+    // SCAN skips leading misses within a clipped fan while clearing.
+    // The cache holds the next triangle through DRAW. Only a shadow
+    // needs to drain before fetching the next member. Keep its final
+    // flag with the active span even when the cache output advances.
+    logic draw_last;
+    wire last = state == DRAW || state == DRAIN ? draw_last : polygon_last;
     wire advance = (state == SCAN && !in_row) ||
-                   (state == SETUP && (!intersects || prefetch));
-    wire prefetched = state == DRAW && prefetch_q;
-    // During a prefetched DRAW the list output is already position+1. If
-    // that triangle misses this row, fetch its successor while drawing.
-    // Leave shadow group transitions, live alpha tests and the last
-    // entry to SETUP. The widened comparison also guards index wrap.
-    wire skip = prefetched && !in_row && !face_shadow &&
-                {1'b0,position} + 10'd2 < list_length;
-    wire lookahead = advance || prefetched || (state == DRAIN && prefetch_q);
-    assign list_read = state == FETCH || advance || skip;
-    assign list_index = state == IDLE || state == WAIT_LIST ? 9'd0 :
-                        skip ? position + 9'd3 :
-                        lookahead ? position + 9'd2 : position + 9'd1;
-    wire last = {1'b0,position}+10'd1 == list_length;
+                   (state == SETUP && (!intersects || !face_shadow));
+    wire skip = state == DRAW && !draw_tag[7] && !draw_last && !in_row && !face_shadow;
+    assign list_read = state == FETCH || ((advance || skip) && !polygon_last);
     // On a steep right edge, radius = 2*dy and a tie is outside.
     // on_edge means delta <= 2*dy. Keep this DRAW, but the next
     // center and every one beyond it must fail that edge.
@@ -237,31 +220,25 @@ module nds_video_raster (
     always_ff @(posedge clk) begin
         if (reset) begin
             state <= IDLE;
-            position <= 0;
         end else if (ce) begin
             if (line_cycle == 0 && target < 192) begin
-                position <= 0;
-                state <= list_length != 0 ? FETCH : WAIT_LIST;
+                state <= row_empty ? IDLE : FETCH;
             end else if (line_cycle >= 2104)
                 state <= IDLE;
             else case (state)
-                // A list still being sorted can start on the original
-                // schedule. Otherwise FETCH at 1 and scan at 2..256.
-                WAIT_LIST: if (line_cycle == 255) state <= list_length != 0 ? FETCH : IDLE;
                 FETCH: state <= line_cycle == 1 ? SCAN : SETUP;
                 SCAN: begin
-                    if (!in_row) position <= position + 1'b1;
                     if (!in_row && last) state <= IDLE;
                     else if (line_cycle == 256) state <= SETUP;
                 end
                 SETUP: begin
                     if (intersects) begin
                         state <= DRAW;
+                        draw_last <= polygon_last;
                         // The list output can change on this edge.
                         // Retain every field still needed during DRAW.
                         draw_tag <= {filled,plain,face_shadow,polygon[370],polygon[376:371]};
-                        prefetch_q <= prefetch;
-                        drain <= overlap ? 13 : 16;
+                        drain <= 16;
                         end_x <= x_max;
                         rect_q <= rectangle;
                         horizontal <= target == y_min || target + 9'd1 == y_max;
@@ -278,37 +255,27 @@ module nds_video_raster (
                         equal_z <= polygon[175];
                         write_z <= polygon[174];
                     end else begin
-                        position <= position + 1'b1;
                         state <= last ? IDLE : SETUP;
                     end
                 end
                 DRAW: begin
                     x <= next_x[8:0];
                     first_column <= 0;
-                    // For W or a Z texture, count DRAWs toward the
-                    // SETUP+15 material transfer. One DRAIN remains,
-                    // so the earliest next SETUP is the last DRAW+2,
-                    // when the sampler consumes the old S/T registers.
-                    // Other sampler paths keep 17 DRAINs and a FETCH.
-                    if (!drain[4] && drain != 0) drain <= drain - 1'b1;
-                    if (span_end && draw_tag[8]) begin
+                    if (span_end && !draw_tag[7]) begin
                         // SETUP separates the closest same-X DRAWs by
                         // two enables. The first commits on the free edge
                         // after DRAW+17, before the next read at DRAW+18.
-                        position <= skip ? position + 9'd2 : position + 9'd1;
                         state <= last ? IDLE : SETUP;
                     end else begin
-                        // Count a miss even on the final textured DRAW.
-                        // DRAIN advances once more to the next face.
-                        if (skip) position <= position + 9'd1;
+                        // Shadow spans never prefetch. Finish their stencil
+                        // writes before the next group's SETUP.
                         if (span_end) state <= DRAIN;
                     end
                 end
                 DRAIN: begin
                     drain <= drain - 1'b1;
                     if (drain == 0) begin
-                        position <= position + 1'b1;
-                        state <= last ? IDLE : prefetch_q ? SETUP : FETCH;
+                        state <= last ? IDLE : FETCH;
                     end
                 end
                 default: ;
@@ -366,13 +333,21 @@ module nds_video_raster (
     endfunction
     // A flat W or a dot carries its exact depth in the first two
     // projected Z fields. The second field also selects interpolation.
-    logic perspective_depth;
-    logic [23:0] flat_w;
+    // On the last DRAW, latch its depth operands through the following
+    // SETUP. The sampler reads them at DRAW+2, just like linear Z.
+    logic varying_w, perspective_depth;
+    logic [23:0] face_w, flat_w;
     always_ff @(posedge clk) begin
-        if (reset) perspective_depth <= 0;
-        else if (ce && state == SETUP) begin
-            perspective_depth <= w_buffer && vertex[1][24];
-            flat_w <= {vertex[0][29:15],vertex[1][23:15]};
+        if (reset) begin
+            varying_w <= 0;
+            perspective_depth <= 0;
+        end else if (ce) begin
+            if (state == SETUP) begin
+                varying_w <= w_buffer && vertex[1][24];
+                face_w <= {vertex[0][29:15],vertex[1][23:15]};
+            end
+            perspective_depth <= varying_w;
+            flat_w <= face_w;
         end
     end
     logic [2:0][18:2] sample_addr;

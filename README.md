@@ -184,8 +184,9 @@ the start of the new invocation. Headless runs retain the last input
 until the next change. The SDL window samples its own inputs. The guest
 clock, RAM, processor state, synthetic microphone sequence, stalls and
 backup chip contents survive the restart. A sleeping guest also retains
-its last complete display and the partial scan in progress. This changes
-the private checkpoint format to `FES-NDS-2`. Cartridge saves are unchanged.
+its last complete display and the partial scan in progress. Checkpoint
+format `FES-NDS-3` includes both external GX lists, so a transfer can
+resume between beats. Cartridge saves are unchanged.
 
 **Load only checkpoints you made yourself.** They include private guest
 data and use Verilator's internal representation. The runner compares the
