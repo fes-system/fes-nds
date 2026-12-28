@@ -485,11 +485,13 @@ changes need their own fit and timing checks.
 | Backup chip page buffer | 256 × 8 | 1 | MLAB |
 | Palette | 256 × 32 | 2 | MLAB |
 
-The cache has no lookups during a response or the second write of a
-refill. Idle cycles between consecutive ARM9 fetches retain the last
-sampled rows. A firmware miss, AXI transaction or reset invalidates that
-sample before the next lookup. Masked writes still wait for the AXI
-response before updating the resident bytes.
+The cache writes the low row on the AXI read response. The next clock
+writes the high row and reads back the low row through the synchronous
+read port. The bridge holds both halves during a paused reply and through
+idle cycles between ARM9 fetches. The next guest can read either half on
+the first bus tick if the set and tag match. A firmware miss, another
+AXI transaction or reset invalidates the sample. Masked writes still
+wait for the AXI response before updating the resident bytes.
 
 The stack alternates reads and writes. List writers use the bank
 opposite the reader. A palette collision selects the saved old word,

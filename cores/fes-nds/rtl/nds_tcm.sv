@@ -71,7 +71,9 @@ module nds_tcm (
         end else if (ce) begin
             pending <= hit && !ready;
             fetched <= fetch && ready && !write;
-            prefetched <= prefetch;
+            // MUL_WB and external data waits leave the RAM outputs intact.
+            // Any fetch (even a remap miss) or local access ends their reuse.
+            if (prefetch || hit || (valid && fetch)) prefetched <= prefetch;
         end
         if (issue) begin
             body_q <= body[index];

@@ -270,8 +270,10 @@ static void firmware_wait(Bench& b) {
     check(b.d.firmware_ready && b.d.mem_ready && b.d.mem_valid,"blocked reply or firmware deadlock");
     b.finish();
     unsigned reads=b.reads;
-    b.ram(0x400014); b.finish();
-    check(b.reads==reads,"firmware refill interrupted pending upper half");
+    b.ram(0x400014); b.tick();
+    check(b.d.mem_valid && !b.d.axi_arvalid,"firmware miss retained sampled pair");
+    b.tick();
+    check(!b.d.mem_valid && b.reads==reads,"firmware refill interrupted pending upper half");
     b.flash(0x200);
     b.tick(); b.tick();
     b.flash(0x300); // ignore a stale line even with no bus enable
@@ -285,16 +287,25 @@ static void halves(Bench& b) {
         b.reset();
         unsigned reads=b.reads;
         b.ram(first);
-        b.tick(); b.tick(); b.tick();
+        b.tick(); b.tick();
+        if (first==20) b.tick(true,0); // stalled AR
+        b.tick();
         check(b.ar,"missing line read");
-        b.tick(); b.tick(); // R then guest reply
+        if (first==20) {
+            b.tick(true,0); // stalled R
+            check(b.d.mem_valid && !b.d.mem_ready,"reply before refill data");
+            b.tick(false); // R
+            b.tick(false); // deposit while paused
+            b.tick(false);
+            check(b.d.mem_ready && b.d.mem_valid,"paused refill dropped reply");
+        } else b.tick(); // R
+        b.tick(); // guest reply
         check(!b.d.mem_valid,"line fill delayed reply");
-        b.ram(first^16);
-        b.tick(); b.tick(); // immediate lookup then hit
-        check(!b.d.mem_valid,"adjacent half unavailable after fill");
-        for (unsigned addr : {first,first^16,first^16,first}) {
-            b.ram(addr); b.tick();
-            check(!b.d.mem_valid,"back-to-back hot word stalled");
+        // No intervening lookup clock, even across byte 16. Read all
+        // eight words starting in the half opposite the refill request.
+        for (unsigned i=0; i<8; ++i) {
+            b.ram((first^16)^(i*4)); b.tick();
+            check(!b.d.mem_valid,"post-refill RAM word missed first bus slot");
         }
         check(b.reads==reads+1,"second AXI read for adjacent half");
 
@@ -328,6 +339,45 @@ static void halves(Bench& b) {
     }
 }
 
+static void refill_ports(Bench& b) {
+    b.reset();
+    unsigned reads=b.reads;
+    b.d.rom_bytes=0x13;
+    b.card(12); b.finish();
+    b.card(16); b.tick();
+    check(!b.d.rom_valid && b.reads==reads+1,"trimmed card word stalled after refill");
+    b.d.rom_bytes=rom;
+    b.backup(23); b.finish();
+    b.backup(3); b.tick();
+    check(!b.d.save_valid && b.reads==reads+2,"save byte stalled after refill");
+
+    // Give save priority, then let its request arrive during a RAM
+    // miss. The deposit must read RAM's low row, not the live save set.
+    // Mixing that save tag with RAM's high data would return a false hit.
+    b.card(rom); b.tick();
+    b.ram(0x4010); b.tick(); b.tick(); b.tick();
+    check(b.ar && b.read_addr==0x4000,"missing RAM refill before grant change");
+    b.backup(23);
+    b.tick(); b.tick();
+    check(!b.d.mem_valid && b.d.save_valid,"late save stole refill response");
+    b.tick();
+    check(b.d.save_valid && !b.d.axi_arvalid,"late save used wrong sampled set");
+    b.tick();
+    check(!b.d.save_valid && b.reads==reads+3,"late save lost resident row");
+
+    // A write to the newly filled high half must still wait for B.
+    b.ram(0x4020); b.finish();
+    b.ram(0x4030,6,0x76543210); b.tick();
+    b.tick(true,W); b.tick(true,AW); b.tick(true,0);
+    check(b.aw && b.w && b.d.mem_valid && !b.d.mem_ready,"retained pair bypassed B");
+    b.tick(); b.tick();
+    check(!b.d.mem_valid,"write reply delayed");
+    b.ram(0x4030); b.tick();
+    check(b.d.mem_valid && !b.d.axi_arvalid,"write retained pre-merge data");
+    b.tick();
+    check(!b.d.mem_valid && b.reads==reads+4,"masked write lost refilled line");
+}
+
 // On the board an ARM9 execute tick can be immediately followed by
 // the next bus tick. No address is available to sample in between.
 static void gaps(Bench& b) {
@@ -340,7 +390,7 @@ static void gaps(Bench& b) {
     };
     b.reset();
     unsigned reads=b.reads;
-    for (unsigned a : {32u,0u}) {
+    for (unsigned a : {0u,32u}) {
         idle(3);
         b.ram(a); b.tick();
         check(b.d.mem_valid,"cold line acknowledged on first clock");
@@ -517,6 +567,7 @@ int main() try {
     errors(b);
     mixed(b);
     halves(b);
+    refill_ports(b);
     arbitration(b);
     gaps(b);
     std::cout << "PASS LPDDR4 bridge, 128 hot words in 128 bus slots, 32 hot fetches after gaps, "

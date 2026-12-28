@@ -116,9 +116,12 @@ After an ITCM fetch, ARM9 normally executes for one enabled tick with
 no memory request. The private port uses that tick to read the next word.
 For a Thumb instruction in the low half it reads the same word again.
 The following fetch can complete in one tick if it still maps to the
-sampled ITCM word. A redirect to a different word takes the usual two
-ticks. Reset or an intervening data access discards the prediction.
-No speculative access reaches the shared bus.
+sampled ITCM word. Multiply writeback and external data waits leave the
+private RAM outputs intact, so the prediction survives those cycles.
+The next fetch checks the current mapping and word address. A redirect
+to a different word takes the usual two ticks. Reset, another fetch or
+an intervening private data access discards the prediction. No
+speculative access reaches the shared bus.
 
 The low 30 bits occupy one 12,288-word memory. A second memory packs the
 upper two bits of each of the three 16 KiB regions into 4,096 six-bit rows.
