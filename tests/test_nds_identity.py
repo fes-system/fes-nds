@@ -32,6 +32,11 @@ class NdsIdentityTest(unittest.TestCase):
         changed = inputs | {"cores/fes-nds/rtl/nds_system.sv": "0" * 64}
         with self.assertRaisesRegex(machine_findings.BuildError, "nds_system"):
             machine_findings.sources({"source_inputs": changed}, table)
+        # Bind the grant history and both AXI write handshakes.
+        for path in ("boards/de25nano/nds/nds_session.sv", "cores/fes-nds/rtl/nds_loader.sv"):
+            changed = inputs | {path: "0" * 64}
+            with self.subTest(path=path), self.assertRaisesRegex(machine_findings.BuildError, path):
+                machine_findings.sources({"source_inputs": changed}, table)
         # Both backing reset terms depend on the receiving controller.
         changed = inputs | {"cores/fes-nds/rtl/nds_backing.sv": "0" * 64}
         with self.assertRaisesRegex(machine_findings.BuildError, "nds_backing"):

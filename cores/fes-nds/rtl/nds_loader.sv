@@ -147,7 +147,11 @@ module nds_loader (
     logic [29:0] saved_addr;
     logic [31:0] saved_data;
     logic [3:0] saved_be, saved_lanes;
-    logic write, aw_pending, w_pending, abandoned, bad_read;
+    logic write, abandoned, bad_read;
+    // Keep the address and data handshakes as separate, directly
+    // reset Bank B loads. A retimed clear can hide the pending flag.
+    (* altera_attribute = "-name ALLOW_REGISTER_RETIMING OFF" *)
+    logic aw_pending, w_pending;
     // Keep the original host mask for request identity during AXI stalls.
     wire [3:0] write_lanes = saved_be & saved_lanes;
     wire same = host_address == {2'b01,saved_addr} && host_read != host_write &&

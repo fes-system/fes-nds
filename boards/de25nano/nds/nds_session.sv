@@ -101,6 +101,9 @@ module nds_session (
     // therefore still succeed just after RUN. Allow those three cycles
     // plus three for withdrawal to cross back before starting the writers.
     logic [5:0] started;
+    // Keep grant history at this register. Retiming it into separate
+    // block inputs splits the feedback and the guest hold condition.
+    (* altera_attribute = "-name ALLOW_REGISTER_RETIMING OFF" *)
     logic armed;
     always_ff @(posedge clk) begin
         // A CLEAR and a new GRANT can both fit inside that interval.
