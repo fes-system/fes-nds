@@ -719,11 +719,13 @@ overlap the span, including the last draw before the sampler drains.
 Shadow polygons and the final list entry still require setup.
 Setup captures texture parameters, palette base, enable and shading
 mode together. They reach the texture address stage 15 enables later,
-just before the first read. A span of N DRAWs waits `max(1,13-N)`
-enables before FETCH. This spaces setups at least 15 enables apart
-and keeps S/T and the scale through the free edge following the last
-DRAW + 2. Shadows and the remaining sampler paths keep their full
-17-enable wait.
+just before the first read. A span of N DRAWs waits `max(1,14-N)`
+enables before the next setup. The prefetched triangle stays on the
+list RAM output during this wait, saving one enable for spans of at
+least 13 DRAWs. The earliest next setup coincides with the last S/T
+use at DRAW + 2. Delaying the new exponent one enable keeps the old
+scale through the free edges that follow. Shadows and the remaining
+sampler paths keep their full 17-enable wait and fetch.
 
 In W mode the divider recovers depth from the interpolated reciprocal.
 For a dot or a face with uniform depth it passes linear depth through
@@ -760,21 +762,23 @@ finish on time, including the last five visible samples formerly lost
 on row 56. A separate scene switches slot 1 from compressed texture
 descriptors to direct color for a final sample on cycle 2104. Extending
 the preceding span by one column blocks that sample and sets the late flag.
-Both cases run with and without 81 off-row triangles between the spans.
+Both cases run with and without 89 off-row triangles between the spans.
 A full list also tests a textured dot at index 509, a miss at 510 and
 a contrasting dot at 511. The bench stalls the only draw of the first
 dot and its first drain cycle, then checks the two rows.
 
-Three W-buffered scenes fill all 1,848 enables after clear. One puts
+Four W-buffered scenes fill all 1,848 enables after clear. One puts
 74 off-row misses between 120-column spans. Another interleaves
 off-screen dots with 123 visible dots. The third draws 87 wedges
 followed by a green span. Each wedge reaches only X = 255 on the
 first row. Seven 32-column skips, three eight-column skips and eight
-single steps cut each wedge from 39 draw cycles to 18. All three
-scenes check every pixel of the first row, pause the sampler and
-distinguish the exact deadline from a one-enable overrun. Separate
-scenes check both orders of a flat and a sloping face against a
-common rear depth.
+single steps cut each wedge from 39 draw cycles to 18. The fourth
+draws 92 overlapping 18-column spans before seven green pixels.
+Changing the W exponent tests the last depth samples of the first and
+last layers. All four scenes check every pixel of the first row, pause
+the sampler and distinguish the exact deadline from a one-enable overrun.
+Separate scenes check both orders of a flat and a sloping face against
+a common rear depth.
 
 [Overload](diagnostic/overload9.S) exercises both limits from ARM9.
 Its 516 full-width wedges lose four triangles at submission. The 512

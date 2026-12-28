@@ -203,9 +203,9 @@ module nds_video_raster (
     // first possible hit so alpha, texture and stencil state are still
     // sampled at SETUP, never during the rear-plane reads.
     // Plain Z, textured Z and W spans latch their inputs at SETUP.
-    // Prefetching does not shorten the sampler's DRAIN or FETCH.
-    // Keep the following index ready throughout DRAW, including the
-    // one-sample case. No edge test drives the list RAM read enable.
+    // Keep the following index ready throughout DRAW and DRAIN. The
+    // triangle at position+1 is already on the list RAM output, even
+    // after a skip on the last DRAW. SETUP can read position+2 directly.
     wire prefetch = plain || overlap;
     logic prefetch_q;
     wire advance = (state == SCAN && !in_row) ||
@@ -217,10 +217,11 @@ module nds_video_raster (
     // entry to SETUP. The widened comparison also guards index wrap.
     wire skip = prefetched && !in_row && !face_shadow &&
                 {1'b0,position} + 10'd2 < list_length;
+    wire lookahead = advance || prefetched || (state == DRAIN && prefetch_q);
     assign list_read = state == FETCH || advance || skip;
     assign list_index = state == IDLE || state == WAIT_LIST ? 9'd0 :
                         skip ? position + 9'd3 :
-                        advance || prefetched ? position + 9'd2 : position + 9'd1;
+                        lookahead ? position + 9'd2 : position + 9'd1;
     wire last = {1'b0,position}+10'd1 == list_length;
     // On a steep right edge, radius = 2*dy and a tie is outside.
     // on_edge means delta <= 2*dy. Keep this DRAW, but the next
@@ -260,7 +261,7 @@ module nds_video_raster (
                         // Retain every field still needed during DRAW.
                         draw_tag <= {filled,plain,face_shadow,polygon[370],polygon[376:371]};
                         prefetch_q <= prefetch;
-                        drain <= overlap ? 12 : 16;
+                        drain <= overlap ? 13 : 16;
                         end_x <= x_max;
                         rect_q <= rectangle;
                         horizontal <= target == y_min || target + 9'd1 == y_max;
@@ -285,10 +286,10 @@ module nds_video_raster (
                     x <= next_x[8:0];
                     first_column <= 0;
                     // For W or a Z texture, count DRAWs toward the
-                    // SETUP+15 material transfer. At least one DRAIN
-                    // and a FETCH remain, so the last S/T use at
-                    // DRAW+2 precedes the next SETUP. Other sampler
-                    // paths retain all 17 DRAIN cycles.
+                    // SETUP+15 material transfer. One DRAIN remains,
+                    // so the earliest next SETUP is the last DRAW+2,
+                    // when the sampler consumes the old S/T registers.
+                    // Other sampler paths keep 17 DRAINs and a FETCH.
                     if (!drain[4] && drain != 0) drain <= drain - 1'b1;
                     if (span_end && draw_tag[8]) begin
                         // SETUP separates the closest same-X DRAWs by
@@ -298,7 +299,7 @@ module nds_video_raster (
                         state <= last ? IDLE : SETUP;
                     end else begin
                         // Count a miss even on the final textured DRAW.
-                        // DRAIN advances once more before the next FETCH.
+                        // DRAIN advances once more to the next face.
                         if (skip) position <= position + 9'd1;
                         if (span_end) state <= DRAIN;
                     end
@@ -307,7 +308,7 @@ module nds_video_raster (
                     drain <= drain - 1'b1;
                     if (drain == 0) begin
                         position <= position + 1'b1;
-                        state <= last ? IDLE : FETCH;
+                        state <= last ? IDLE : prefetch_q ? SETUP : FETCH;
                     end
                 end
                 default: ;

@@ -1333,34 +1333,34 @@ static void texture_deadline(Video& v,unsigned extra,bool misses) {
     // Seven red spans, one compressed green span, then switch bank B
     // from descriptors to a direct texel. The blue sample at 2104
     // must finish after issue stops. One extra green column blocks it.
-    // 7*(256+3) + (30+3) + 1 + 1 = 1848 enables after clear.
+    // 7*(256+2) + (38+2) + 1 + 1 = 1848 enables after clear.
     // On row 2 frame() also pauses CE. Sort 51 misses after the first
-    // red span (maximum Y=190) and 30 after green (maximum Y=191).
-    // The last green DRAW must skip entry 88 to reach blue on time.
+    // red span (maximum Y=190) and 38 after green (maximum Y=191).
+    // The last green DRAW must skip entry 96 to reach blue on time.
     unsigned row = misses ? 2 : 0;
     for (unsigned i=0; i<9; ++i) {
-        unsigned width = i<7 ? 256 : i==7 ? 30+extra : 1;
+        unsigned width = i<7 ? 256 : i==7 ? 38+extra : 1;
         unsigned bottom = !misses || i==8 ? 0 : i==0 ? 2 : 1;
         triangle(((191-row)<<24)|((width-1)<<16)|(bottom<<8),
                  i==7 ? 5u<<26 : (7u<<26)|(i==8 ? 0x4001 : 1),(8-i)*256);
         if (misses && i==0)
             for (unsigned j=0; j<51; ++j) triangle(0x03070200,0,0);
         if (misses && i==7)
-            for (unsigned j=0; j<30; ++j) triangle(0x02070100,0,0);
+            for (unsigned j=0; j<38; ++j) triangle(0x02070100,0,0);
     }
-    texture_swap(v,misses ? 0x010e005a : 0x001b0009);
-    // Sorting 90 polygons needs 2430 enables after the VBlank swap.
+    texture_swap(v,misses ? 0x01260062 : 0x001b0009);
+    // Sorting 98 polygons needs 2842 enables after the VBlank swap.
     if (misses) while (v.clock<194*2130) v.step();
     v.frame(misses ? "texture skip deadline" : "texture switch deadline",[=](unsigned x,unsigned y) {
         if (y<row) return 0x7fffu;
-        return !extra && !x ? blue : x<30+extra ? green : red;
+        return !extra && !x ? blue : x<38+extra ? green : red;
     },row+1);
     v.expect(io+0x60,extra ? 0x1001 : 1);
 }
 
-enum class WScene { Spans, Dots, Wedges };
+enum class WScene { Spans, Dots, Wedges, Layers };
 static void w_deadline(Video& v,WScene scene,unsigned extra) {
-    bool dots=scene==WScene::Dots, wedges=scene==WScene::Wedges;
+    bool dots=scene==WScene::Dots, wedges=scene==WScene::Wedges, layers=scene==WScene::Layers;
     texture_setup(v);
     v.write(io+0x60,0);
     v.write(io+0x540,2); // W buffering applies to the following list.
@@ -1378,6 +1378,12 @@ static void w_deadline(Video& v,WScene scene,unsigned extra) {
         v.write(io+0x48c,(uint32_t(y)<<16)|uint16_t(x));
         v.write(io+0x48c,w-4096);
     };
+    auto span = [&](unsigned viewport,int left,int right) {
+        v.write(io+0x580,viewport);
+        vertex(-left,left,left);
+        vertex(right,right,right);
+        vertex(0,-left,left);
+    };
     if (dots) {
         // All dots sort in submission order on row 0. Only one X=256
         // miss can hide behind the first DRAW. 123*15 + 1 + 2 = 1848.
@@ -1393,9 +1399,9 @@ static void w_deadline(Video& v,WScene scene,unsigned extra) {
     } else if (wedges) {
         // (256,0), (256,192), (0,192) covers only X=255 on row 0.
         // Seven 32-column skips, three 8-column skips and eight
-        // single steps take 18 DRAWs. With SETUP, DRAIN and FETCH:
-        // 87*(18+3) + 1 + 20 = 1848. All Y bounds tie, so green
-        // sorts last and its column 19 issues on cycle 2104.
+        // single steps take 18 DRAWs. Each wedge needs one SETUP
+        // and one DRAIN. 87*(18+2) + 1 + 107 = 1848. All Y bounds
+        // tie, so green sorts last and column 106 issues at 2104.
         v.write(io+0x580,0xbfff0000);
         for (unsigned i=0; i<87; ++i) {
             vertex(8192,8192,8192);
@@ -1403,34 +1409,42 @@ static void w_deadline(Video& v,WScene scene,unsigned extra) {
             vertex(-8192,-8192,8192);
         }
         v.write(io+0x480,green);
-        v.write(io+0x580,0xbf000000|((19+extra)<<16));
+        v.write(io+0x580,0xbf000000|((106+extra)<<16));
         vertex(-4096,4096,4096);
         vertex(4096,4096,4096);
         vertex(0,-4096,4096);
+    } else if (layers) {
+        // All 92 spans cover X=0..17. Red W=1..2 passes the rear at 3.
+        // Cyan W=4..6 must always fail. At X=17 borrowing the following
+        // exponent would quadruple red depth or quarter the last cyan.
+        v.write(io+0x354,24);
+        span(0xbf110000,4096,8192);
+        v.write(io+0x480,green|blue);
+        for (unsigned i=1; i<92; ++i) span(0xbf110000,16384,24576);
+        // 92*(18+2) + 1 + 7 = 1848. X=24 is the final allowed DRAW.
+        v.write(io+0x480,green);
+        span(0xbf000012|((24+extra)<<16),4096,4096);
     } else {
         // First span and 74 geometric misses have maximum Y=191.
         // The remaining spans sort after them at Y=192. All misses
-        // hide behind DRAW. 15*(120+3) + 1 + 2 = 1848 enables.
-        auto span = [&](unsigned viewport,int left,int right) {
-            v.write(io+0x580,viewport);
-            vertex(-left,left,left);
-            vertex(right,right,right);
-            vertex(0,-left,left);
-        };
+        // hide behind DRAW. 15*(120+2) + 1 + 17 = 1848 enables.
         span(0xbf770100,8192,12288);
         for (unsigned i=0; i<74; ++i) span(0x02070100,4096,4096);
         for (unsigned i=1; i<15; ++i) span(0xbf770000,8192,12288);
         v.write(io+0x480,green);
-        span(0xbf000000|((1+extra)<<16),4096,4096);
+        span(0xbf000000|((16+extra)<<16),4096,4096);
     }
-    unsigned count=dots ? 126+extra : wedges ? 88 : 90;
+    unsigned count=dots ? 126+extra : wedges ? 88 : layers ? 93 : 90;
     texture_swap(v,(3*count<<16)|count);
     while (v.clock<196*2130) v.step(); // finish sorting before pre-render
     v.clock=261*2130;
     // Freeze first DRAW+2, SETUP+15, and the long span's last DRAW+2.
     // Also cross the final transfer and drain with CE held low.
     // On the first wedge 258, 265, 268 and 275 pause at X=0,224,248,255.
-    for (unsigned cycle : {258u,260u,265u,268u,272u,275u,379u,2101u,2103u,2104u,2106u}) {
+    // At 277 the first cyan SETUP coincides with red's last DRAW+2.
+    // Pause on both sides, then at that sample's retirement (292).
+    for (unsigned cycle : {258u,260u,265u,268u,272u,275u,277u,278u,292u,
+                           379u,2101u,2103u,2104u,2106u}) {
         while (v.clock%2130<cycle) v.step();
         for (unsigned pause=0; pause<4; ++pause) v.step(false);
     }
@@ -1439,10 +1453,11 @@ static void w_deadline(Video& v,WScene scene,unsigned extra) {
         for (unsigned i=0; i<6; ++i) v.step();
         check(v.dut.pixel_valid && v.dut.pixel_x==x && v.dut.pixel_y==0,"W deadline pixel order");
         unsigned want = dots ? (!extra && !x ? green : x<123 ? red : blue)
-                             : wedges ? (x<20 ? green : x==255 ? red : blue)
-                             : (x<2 ? green : x<120 ? red : blue);
+                             : wedges ? (x<107 ? green : x==255 ? red : blue)
+                             : layers ? (x<18 ? red : x<25 ? green : blue)
+                             : (x<17 ? green : x<120 ? red : blue);
         check(v.dut.top_rgb==want,dots ? "W dot deadline" :
-              wedges ? "W wedge deadline" : "W span deadline");
+              wedges ? "W wedge deadline" : layers ? "W layer deadline" : "W span deadline");
     }
     v.expect(io+0x60,extra ? 0x1000 : 0);
 }
@@ -3376,7 +3391,7 @@ int main() try {
     for (bool misses : {false,true})
         for (unsigned extra : {0u,1u}) texture_deadline(v,extra,misses);
     texture_last_dot(v);
-    for (auto scene : {WScene::Spans,WScene::Dots,WScene::Wedges})
+    for (auto scene : {WScene::Spans,WScene::Dots,WScene::Wedges,WScene::Layers})
         for (unsigned extra : {0u,1u}) w_deadline(v,scene,extra);
     geometry(v);
     lighting(v);

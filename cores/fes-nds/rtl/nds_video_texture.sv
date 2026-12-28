@@ -47,13 +47,18 @@ module nds_video_texture (
 
     // GX has already aligned the reciprocals. Keep S and T biased by 2048
     // texels so both coordinate lanes can use simple unsigned division.
+    logic [4:0] exponent_q;
     logic [23:0] scale;
     logic [2:0][15:0] inv_w, corrected;
     logic [1:0][2:0][15:0] st;
     always_ff @(posedge clk) begin
+        // A new SETUP can coincide with the previous face's last
+        // DRAW+2. Keep the old scale through every free edge after
+        // that enable, while the divider computes its first bit.
+        if (ce) scale <= 24'd1 << exponent_q;
         if (ce && setup) begin
             pending_material <= {image,palette,enable && image[28:26] != 0,mode == 1,mode == 2};
-            scale <= 24'd1 << exponent;
+            exponent_q <= exponent;
             for (int n=0; n<3; n++) begin
                 // A dot takes S,T directly from vertex zero. Normalize
                 // its factor to one even if the other W values are tiny.
