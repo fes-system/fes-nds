@@ -7,7 +7,7 @@ module nds_tcm (
     input logic [3:0] wstrb,
     input logic dtcm_enable, itcm_enable, dtcm_load, itcm_load,
     input logic [31:0] cp15_dtcm, cp15_itcm,
-    output logic hit, ready,
+    output logic hit, ready, write_hit,
     output logic [31:0] rdata
 );
     function automatic logic inside_tcm(input logic [31:0] a, cfg);
@@ -17,8 +17,13 @@ module nds_tcm (
     endfunction
 
     wire write = |wstrb;
-    wire dtcm = !fetch && dtcm_enable && (!dtcm_load || write) && inside_tcm(addr, cp15_dtcm);
-    wire itcm = itcm_enable && (!itcm_load || write) && inside_tcm(addr, cp15_itcm);
+    wire data_range = !fetch && dtcm_enable && inside_tcm(addr, cp15_dtcm);
+    wire code_range = itcm_enable && inside_tcm(addr, cp15_itcm);
+    wire dtcm = data_range && (!dtcm_load || write);
+    wire itcm = code_range && (!itcm_load || write);
+    // Load mode bypasses reads only. During a swap read the arbiter
+    // also needs to know where the matching store will go.
+    assign write_hit = !reset && valid && (data_range || code_range);
     // Only one ARM9 access can win. Map the two physical memories into
     // disjoint ranges of one port, after CP15 mapping and mirroring.
     // ARM946E-S TRM 2.3.12. ITCM has priority on overlap. In ITCM

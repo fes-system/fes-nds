@@ -82,12 +82,12 @@ module nds_bus (
     assign bus_ce = ce && !sleeping;
     wire sleep_tick = ce && sleeping;
     wire arm9_ce = cpu_ce && !sleeping;
-    logic resume_request;
+    logic resume_request, local_write9;
     nds_tcm tcm (
         .clk, .reset, .ce(arm9_ce), .valid(valid[0]), .fetch(fetch9), .thumb_low(thumb_low9),
         .addr(addr[0]), .wdata(wdata[0]), .wstrb(wstrb[0]),
         .dtcm_enable, .itcm_enable, .dtcm_load, .itcm_load, .cp15_dtcm, .cp15_itcm,
-        .hit(local9), .ready(local_ready), .rdata(local_data)
+        .hit(local9), .write_hit(local_write9), .ready(local_ready), .rdata(local_data)
     );
     logic wifi_hit, wifi_irq, wifi_power, speaker_power;
     logic [31:0] wifi_data;
@@ -132,7 +132,10 @@ module nds_bus (
     logic [31:0] vram9_data;
     logic vram9_reply;
     wire [1:0] swap_ram;
-    wire [1:0] swap_read = lock_next & ~use_dma;
+    // An ARM9 swap can read through a load-mode TCM and complete its
+    // write privately before the next bus tick. Hold a stalled read as
+    // usual, but reserve a second beat only for an external write.
+    wire [1:0] swap_read = lock_next & ~use_dma & {1'b1, !local_write9};
     nds_io peripherals (
         .gx_hold, .gx_valid, .gx_write, .gx_addr, .gx_wdata, .gx_ready, .gx_rdata,
         .rtc_pin_low, .swap_read, .display_req, .display_first, .line_start, .vram9_data, .vram9_reply,
@@ -184,7 +187,7 @@ module nds_bus (
                 cpu_wait[i] <= 0;
                 post[i] <= 1;
             end else if (bus_ce) begin
-                cpu_wait[i] <= !use_dma[i] && req[i] && (!done[i] || lock_next[i]);
+                cpu_wait[i] <= !use_dma[i] && req[i] && (!done[i] || swap_read[i]);
                 if (io_sel[i] && boot_flag && lanes[i][0]) post[i] <= d[i][0];
             end
         end

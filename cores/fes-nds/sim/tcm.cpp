@@ -251,6 +251,7 @@ struct Test {
             uint32_t a = base + 4*mode;
             access(write,a,15);
             access(read,a);
+            check("swap write target",d.write_hit,write != Miss);
             access(fetch,a,0,true);
         }
         d.dtcm_enable = d.itcm_enable = 1;
