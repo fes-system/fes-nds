@@ -192,7 +192,6 @@ module nds_video_raster (
     // Format zero in modulation or decal returns the interpolated
     // color. Neither depth mode needs the texture material here.
     wire plain = !polygon[369] && polygon[353:351] == 0;
-    wire overlap = !face_shadow && (w_buffer || (texturing && polygon[353:351] != 0));
     // Match the polygon sorter: A3I5 and A5I3 are translucent
     // polygons even where a texel is solid, except in decal mode.
     wire alpha_texture = (polygon[353:351] == 1 || polygon[353:351] == 6) &&
@@ -202,22 +201,21 @@ module nds_video_raster (
     // While clearing, walk only the leading geometric misses. Hold the
     // first possible hit so alpha, texture and stencil state are still
     // sampled at SETUP, never during the rear-plane reads.
-    // Plain Z, textured Z and W spans latch their inputs at SETUP.
-    // Keep the following index ready throughout DRAW and DRAIN. The
+    // Only shadows need to finish updating the stencil before the
+    // next SETUP. Otherwise keep the next index ready in DRAW. The
     // triangle at position+1 is already on the list RAM output, even
     // after a skip on the last DRAW. SETUP can read position+2 directly.
-    wire prefetch = plain || overlap;
-    logic prefetch_q;
+    wire prefetch = !face_shadow;
     wire advance = (state == SCAN && !in_row) ||
                    (state == SETUP && (!intersects || prefetch));
-    wire prefetched = state == DRAW && prefetch_q;
+    wire prefetched = state == DRAW && !draw_tag[7];
     // During a prefetched DRAW the list output is already position+1. If
     // that triangle misses this row, fetch its successor while drawing.
     // Leave shadow group transitions, live alpha tests and the last
     // entry to SETUP. The widened comparison also guards index wrap.
     wire skip = prefetched && !in_row && !face_shadow &&
                 {1'b0,position} + 10'd2 < list_length;
-    wire lookahead = advance || prefetched || (state == DRAIN && prefetch_q);
+    wire lookahead = advance || prefetched;
     assign list_read = state == FETCH || advance || skip;
     assign list_index = state == IDLE || state == WAIT_LIST ? 9'd0 :
                         skip ? position + 9'd3 :
@@ -260,8 +258,7 @@ module nds_video_raster (
                         // The list output can change on this edge.
                         // Retain every field still needed during DRAW.
                         draw_tag <= {filled,plain,face_shadow,polygon[370],polygon[376:371]};
-                        prefetch_q <= prefetch;
-                        drain <= overlap ? 13 : 16;
+                        drain <= 16;
                         end_x <= x_max;
                         rect_q <= rectangle;
                         horizontal <= target == y_min || target + 9'd1 == y_max;
@@ -285,21 +282,15 @@ module nds_video_raster (
                 DRAW: begin
                     x <= next_x[8:0];
                     first_column <= 0;
-                    // For overlapping sampler spans, count DRAWs toward the
-                    // SETUP+15 material transfer. One DRAIN remains,
-                    // so the earliest next SETUP is the last DRAW+2,
-                    // when the sampler consumes the old S/T registers.
-                    // Other sampler paths keep 17 DRAINs and a FETCH.
-                    if (!drain[4] && drain != 0) drain <= drain - 1'b1;
-                    if (span_end && draw_tag[8]) begin
+                    if (span_end && !draw_tag[7]) begin
                         // SETUP separates the closest same-X DRAWs by
                         // two enables. The first commits on the free edge
                         // after DRAW+17, before the next read at DRAW+18.
                         position <= skip ? position + 9'd2 : position + 9'd1;
                         state <= last ? IDLE : SETUP;
                     end else begin
-                        // Count a miss even on the final textured DRAW.
-                        // DRAIN advances once more to the next face.
+                        // Shadow spans never prefetch. Finish their stencil
+                        // writes before the next group's SETUP.
                         if (skip) position <= position + 9'd1;
                         if (span_end) state <= DRAIN;
                     end
@@ -308,7 +299,7 @@ module nds_video_raster (
                     drain <= drain - 1'b1;
                     if (drain == 0) begin
                         position <= position + 1'b1;
-                        state <= last ? IDLE : prefetch_q ? SETUP : FETCH;
+                        state <= last ? IDLE : FETCH;
                     end
                 end
                 default: ;

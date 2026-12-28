@@ -734,42 +734,39 @@ Skipping misses brings visible faces forward. A register or VRAM write during th
 can therefore affect a different face even if the whole row finishes
 on time. The timing of mid-row writes has not been verified on a DS.
 
-In both depth modes, format-zero modulation and decal faces fetch the
-next triangle during setup. The current span retains its end column,
-edge flags, wireframe bit and fragment tags. Each draw enable can skip
-one prefetched triangle that misses the row, including on the last dot
+In both depth modes each non-shadow face fetches the next triangle
+during setup. The current span retains its end column, edge flags,
+wireframe bit and fragment tags. Each draw enable can skip one
+prefetched triangle that misses the row, including on the last dot
 of a span. Shadow polygons and the final list entry always go through
 setup. Two dots at the same X can issue two enables apart. The first
 commits on the free edge after DRAW + 17, before the second reads the
-row at DRAW + 18.
+row at DRAW + 18. Shadows keep their 17-enable wait and fetch so all
+stencil writes finish before the next group.
 
-On these same faces, a right edge with `dy >= abs(dx)`
-and positive `dy` can end a triangle span one sample earlier.
+For format-zero modulation and decal faces a right edge with
+`dy >= abs(dx)` and positive `dy` can end a triangle span one sample earlier.
 The edge test already compares the center's edge function with
 `2*dy`. When the value is at most that large, the next center has
 a nonpositive value. A center exactly on this right edge lies outside.
 The current sample still receives all coverage and depth tests.
 This edge test excludes dots, line segments and faces using the sampler.
 
-Other W-buffered faces and enabled Z-buffered textures outside shadow
-mode also prefetch the next triangle. One off-row miss per draw can
-overlap the span, including the last draw before the sampler drains.
-Shadow polygons and the final list entry still require setup.
-Setup captures texture parameters, palette base, enable and shading
-mode together. They reach the texture address stage 15 enables later,
-just before the first read. A span of N DRAWs waits `max(1,14-N)`
-enables before the next setup. The prefetched triangle stays on the
-list RAM output during this wait, saving one enable for spans of at
-least 13 DRAWs. The earliest next setup coincides with the last S/T
-use at DRAW + 2. Shadows and the remaining
-sampler paths keep their full 17-enable wait and fetch.
+Setup saves texture parameters, palette base, enable and shading
+mode together in a 16-entry circular buffer. Each setup reaches the
+texture address stage 15 enables later, just before its first bank
+read. The descriptor, palette and shading stages retain their own
+flags. A new setup can change any of these fields while the preceding
+fragment is still in flight. One register stage keeps its original
+texture coordinates through DRAW + 2. A pause holds both the cursor
+and the pending setup bits.
 
 In W mode the divider recovers depth from the interpolated reciprocal.
 For a dot or a face with uniform depth it passes linear depth through
 instead. Each pixel carries this choice alongside its divisor. Switching
 modes at the next setup, even for an alpha-rejected face, cannot change
 the last quotient bits of a pixel already in flight.
-On a plain face the next setup can arrive at DRAW + 1. The pipeline
+On any non-shadow face the next setup can arrive at DRAW + 1. The pipeline
 keeps the depth mode and flat value through DRAW + 2. It also delays
 the exponent so the divider sees the same scale on DRAW + 2 and
 the free edge that consumes its upper bits.
@@ -781,10 +778,8 @@ return to scanout at 2124.
 The [video bench](sim/video.cpp) places 20 full-width wedges ahead of a
 final triangle. It checks every pixel on the first 24 rows, distinguishes
 an exact deadline from a miss by one column and verifies that triangle 513
-cannot corrupt the stored list. With a direct texture selected and
-texturing disabled, 506 leading misses and five full-width spans
-leave room for 221 columns. The plain Z
-path handles 505 leading misses, six full spans and 55 columns. The bench
+cannot corrupt the stored list. Both format zero and disabled direct
+texturing handle 505 leading misses, six full spans and 55 columns. The bench
 also puts a visible span first, so no misses can overlap the clear.
 That first span can hide 256 of the 505 misses. It leaves space for
 56 columns after the six full spans, with column 57 reaching the late flag.
@@ -803,10 +798,14 @@ finish on time, including the last five visible samples formerly lost
 on row 56. A separate scene switches slot 1 from compressed texture
 descriptors to direct color for a final sample on cycle 2104. Extending
 the preceding span by one column blocks that sample and sets the late flag.
-Both cases run with and without 89 off-row triangles between the spans.
+Both cases run with and without 97 off-row triangles between the spans.
 A full list also tests a textured dot at index 509, a miss at 510 and
 a contrasting dot at 511. The bench stalls the only draw of the first
-dot and its first drain cycle, then checks the two rows.
+dot and both enables of the final dot, then checks the two rows.
+Adding a column earlier in the list loses the final sample.
+Another pair of scenes issues 32 dots and 32 narrow spans in Z and W
+mode. Seven materials alternate across ring wraps, including slot 1
+as descriptor or direct data, changing palette bases and toon shading.
 
 Two plain W scenes use modulation and decal. Each revisits 24 dots
 four times at the same X with small depth changes and exact ties.
@@ -821,7 +820,7 @@ off-screen dots with 123 visible dots. The third draws 87 wedges
 followed by a green span. Each wedge reaches only X = 255 on the
 first row. Seven 32-column skips, three eight-column skips and eight
 single steps cut each wedge from 39 draw cycles to 18. The fourth
-draws 92 overlapping 18-column spans before seven green pixels.
+draws 92 overlapping 18-column spans before 99 green pixels.
 Changing the W exponent tests the last depth samples of the first and
 last layers. All four scenes check every pixel of the first row, pause
 the sampler and distinguish the exact deadline from a one-enable overrun.
