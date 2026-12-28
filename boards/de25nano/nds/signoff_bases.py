@@ -16,7 +16,7 @@ SOURCES = {
     'cores/fes-nds/rtl/nds_backing.sv': 'bf36541ff32b434fa5010aa78a16fba85a451926c840cd4c19e3b44c702c85ee',
     'cores/fes-nds/rtl/nds_loader.sv': 'bc67228896ea62b4f37ee380f5ff677560f890f65038d0299c243f93ab753984',
     'cores/fes-nds/rtl/nds_machine.sv': 'aa4510b4402cbb5427d0bba2931331350cb290f1fa79598f50ce79c5db282e5d',
-    'boards/de25nano/nds/nds_session.sv': 'b2a6871887c8a0a93601f587c4778818a59c396b67d302f190e53420b8e7dd6d',
+    'boards/de25nano/nds/nds_session.sv': '1889266257eeda347f21e8ea20b92c0e3637491815d618dd0536c7878e4de261',
     'boards/de25nano/nds/nds_emif.sv': '0d2c8f8247717b0905730f8e57a86cfc7579883797e9ebf7c8d3b6ea60a1de95',
     'boards/de25nano/nds/fes_de25_nds.sv': '2825c6947108d5ff479ad144aa28225d7542bd72169f436b9d41bf7a367d7a1f',
     'boards/de25nano/nds/physical.py': 'aaae156435a7fc5dbdd44bca1ec7cfc61fc9394157363691243a72ba4935fd89',

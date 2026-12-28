@@ -139,6 +139,9 @@ distribution pin separately.
    grant while the guest is stopped. Wait for the synchronized grant and
    release the mailbox execution hold before issuing RUN. The guest waits for capture reset release. The clock accumulator
    schedules 67,027,964 master enables per 100 million user clocks.
+   It stores the phase minus 32,972,036. A nonnegative value enables
+   the next step. The board bench checks every enable against an
+   unsigned accumulator that wraps at 100 million.
    The external `pause` input and the host pause bit each freeze guest time
    while the two memory ports keep draining.
    A firmware buffer miss can delay guest execution.

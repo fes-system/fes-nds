@@ -56,9 +56,11 @@ module nds_session (
 );
     // 67,027,964 master enables per 100,000,000 user clocks. AXI and
     // capture always run at the user clock. A pause consumes no guest time.
-    // Keep the accumulator together at the input to the tick comparator.
+    // Store phase - 32,972,036. The sign bit alone selects the next
+    // enable, so the low bits feed only the adder. The reachable range
+    // [-32,972,036, 67,027,963] fits a signed 27-bit register.
     (* altera_attribute = "-name ALLOW_REGISTER_RETIMING OFF" *)
-    logic [26:0] fraction;
+    logic signed [26:0] fraction;
     logic [63:0] clocks;
     logic p0_reset, p0_drained, idle;
     logic [31:0] grant_base;
@@ -112,13 +114,13 @@ module nds_session (
     wire hold = reset || axi_reset || execution_hold || !running || !memory_ready ||
                 !grant_valid || !armed || !started[5] || memory_fault;
     wire active = !hold && !p0_reset && !pause && !user_pause;
-    wire tick = fraction >= 27'd32972036;
+    wire tick = !fraction[26];
     wire ce = active && tick;
     always_ff @(posedge clk) begin
         if (axi_reset) clocks <= 0;
         else clocks <= clocks + 1'd1;
-        if (hold) fraction <= 0;
-        else if (active) fraction <= tick ? fraction - 27'd32972036 : fraction + 27'd67027964;
+        if (hold) fraction <= -27'sd32972036;
+        else if (active) fraction <= fraction + (tick ? -27'sd32972036 : 27'sd67027964);
     end
 
     // Keep an arriving sample intact even if pause takes effect on
