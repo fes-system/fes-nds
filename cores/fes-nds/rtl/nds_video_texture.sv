@@ -48,6 +48,9 @@ module nds_video_texture (
     // GX has already aligned the reciprocals. Keep S and T biased by 2048
     // texels so both coordinate lanes can use simple unsigned division.
     logic [4:0] exponent_q;
+    // This one-hot shift is data. Keep exponent_q[4] in the LUTs so
+    // it cannot drive opposite clear polarities on the two bit ranges.
+    (* altera_attribute = "-name ALLOW_SYNCH_CTRL_USAGE OFF" *)
     logic [23:0] scale;
     logic [2:0][15:0] inv_w, corrected;
     logic [1:0][2:0][15:0] st;
