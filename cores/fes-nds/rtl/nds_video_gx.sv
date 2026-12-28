@@ -29,7 +29,7 @@ module nds_video_gx (
     logic [7:0] opcode;
     logic [4:0] arg;
     logic [31:0] param, matrix_read;
-    logic fifo_ready, last, expanding, test_pending;
+    logic fifo_ready, last, expanding, test_pending, stack_pending;
     logic box_active, box_start, box_result, face_hit;
     logic [2:0][15:0] box_corner;
     logic vertex, test_busy, stack_busy, error_flag, proj_level;
@@ -57,7 +57,8 @@ module nds_video_gx (
     assign ready = !command || fifo_ready;
     nds_video_fifo command_fifo (
         .clk, .reset, .ce, .write(write && command), .port(addr[9:2]),
-        .wdata, .ready(fifo_ready), .expanding, .test_pending, .count, .consume, .opcode, .param, .arg, .last
+        .wdata, .ready(fifo_ready), .expanding, .test_pending, .stack_pending,
+        .count, .consume, .opcode, .param, .arg, .last
     );
     wire box_command = consume && opcode == 'h70;
     nds_video_box box_test (
@@ -115,12 +116,21 @@ module nds_video_gx (
         .center_z, .center_rgb, .center_group, .coverage, .under, .scanout, .mark, .smooth_edge
     );
 
+    // NITRO Programming Manual 6.2.16. GXSTAT bit 14 spans issue to
+    // completion of PUSH/POP. STORE/RESTORE share the transfer hardware
+    // but do not change the stack level.
+    logic push_pop;
+    wire level_busy = stack_pending || (push_pop && stack_busy);
+    always_ff @(posedge clk) begin
+        if (reset) push_pop <= 0;
+        else if (ce && consume) push_pop <= opcode == 'h11 || opcode == 'h12;
+    end
     always_comb begin
         rdata = matrix_read;
         case (reg_addr)
             'h060: rdata = {16'd0, ctrl};
             'h600: rdata = {irq_mode,2'd0,busy,empty,count < 128,count,
-                            error_flag,stack_busy,proj_level,stack_level,6'd0,box_result,
+                            error_flag,level_busy,proj_level,stack_level,6'd0,box_result,
                             (test_pending || test_busy || box_active)};
             'h604: rdata = {3'd0,vertices,4'd0,polygons};
             default: ;

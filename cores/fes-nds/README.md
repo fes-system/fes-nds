@@ -515,6 +515,14 @@ stack errors, readback while busy and paused clocks. Reset retains stored
 words. An interrupted save can leave a partly updated modelview slot.
 Only restore a slot whose latest save completed.
 
+GXSTAT bit 14 stays high from issue until the last pending PUSH or POP
+completes, including time in the FIFO. STORE and RESTORE can keep the
+matrix unit busy without moving the stack pointer. For packed commands
+we treat PUSH as issued once all earlier parameters have arrived. This
+boundary is a model assumption. See the [NITRO manual, section 6.2.16](https://www.scribd.com/document/52151943/NDS-NITRO-Programming-Manual-V1-44)
+for the status flag and the [polling tests](sim/video.cpp) for queue
+replacement, a full FIFO, clock stalls and reset.
+
 The machine leaves at least one free master clock between bus enables.
 On that edge the matrix unit registers the low 44 bits of each signed
 product. It adds all four before discarding the 12 fractional bits.

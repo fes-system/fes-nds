@@ -2109,6 +2109,105 @@ static void w_buffer(Video& v) {
     }
 }
 
+static void stack_status(Video& v) {
+    constexpr uint32_t fifo = io+0x400, gxstat = io+0x600;
+    constexpr uint32_t idle = 0x06000000, active = 0x0e000000, queued = 0x0a010000;
+    constexpr uint32_t busy = 1u<<14, level = 1u<<8, projection = 1u<<13;
+    auto polls = [&](unsigned n, uint32_t expected) {
+        while (n--) v.expect(gxstat,expected);
+    };
+    v.reset();
+    v.write(power,0x820f);
+    v.write(io+0x440,2); // modelview
+    v.write(io+0x454,0); // IDENTITY occupies the matrix unit
+    v.write(io+0x444,0); // PUSH must report busy even with the old depth
+    polls(18,queued|busy); // LOAD, 16 CLIP enables, then dispatch
+    polls(16,active|busy|level);
+    v.expect(gxstat,idle|level);
+
+    // STORE and RESTORE use the same datapath without moving the stack.
+    for (bool restore : {false,true}) {
+        v.write(io+(restore ? 0x450 : 0x44c),3);
+        v.expect(gxstat,queued|level);
+        polls(restore ? 32 : 16,active|level);
+        v.expect(gxstat,idle|level);
+    }
+
+    // Replace the last FIFO word with PUSH on the edge accepting POP.
+    // Check the handoff between operations, including paused clocks.
+    v.write(io+0x448,1);
+    v.write(io+0x444,0);
+    polls(31,queued|busy);
+    for (int i=0; i<5; ++i) v.step(false);
+    v.expect(gxstat,queued|busy);
+    for (int i=0; i<5; ++i) v.step(false);
+    v.expect(gxstat,queued|busy);
+    polls(16,active|busy|level);
+    v.write(fifo,0x12);
+    v.write(fifo,1);
+    v.expect(gxstat,queued|busy|level);
+    polls(32,active|busy);
+    v.expect(gxstat,idle);
+
+    // A complete packed PUSH has no parameter. Poll before expansion,
+    // and again after dispatch to the single projection stack slot.
+    v.write(io+0x440,0);
+    v.write(fifo,0x11);
+    v.expect(gxstat,active|busy);
+    v.expect(gxstat,queued|busy);
+    v.expect(gxstat,idle|projection);
+    v.write(io+0x448,1);
+    v.expect(gxstat,queued|busy|projection);
+    polls(17,active|busy);
+    v.expect(gxstat,idle);
+    v.write(fifo,0x00110015); // IDENTITY, NOP, PUSH
+    v.expect(gxstat,active|busy);
+    v.expect(gxstat,queued|busy);
+    v.expect(gxstat,active|busy);
+    polls(17,queued|busy);
+    v.expect(gxstat,idle|projection);
+
+    // A packed PUSH cannot execute until TRANSLATE has all three
+    // arguments. Hold the queue behind SWAP_BUFFERS to isolate issue.
+    v.reset();
+    v.write(power,0x820f);
+    v.write(io+0x540,0);
+    v.write(fifo,0x111c);
+    v.expect(gxstat,active);
+    v.write(fifo,0);
+    v.expect(gxstat,queued);
+    v.write(fifo,0);
+    v.expect(gxstat,0x0a020000);
+    v.write(fifo,0);
+    v.expect(gxstat,0x0a030000|busy); // before PUSH expansion
+    v.expect(gxstat,0x0a040000|busy);
+
+    // Fill every slot with alternating PUSH and POP behind SWAP_BUFFERS.
+    // Full must neither wrap the pending count nor accept a 257th word.
+    v.reset();
+    v.write(power,0x820f);
+    v.write(io+0x440,2);
+    v.write(io+0x540,0);
+    for (int i=0; i<128; ++i) {
+        v.write(io+0x444,0);
+        v.write(io+0x448,1);
+    }
+    v.clock = 192*2130-1;
+    v.expect(gxstat,0x09000000|busy);
+    v.write(io+0x480,red); // stalls on full until the first PUSH drains
+    v.expect(gxstat,0x09000000|busy|level);
+    for (int i=0; i<128*(17+33)-3; ++i) v.step();
+    v.expect(gxstat,queued); // COLOR alone must not hold the busy flag
+    v.expect(gxstat,idle);
+
+    v.write(io+0x444,0);
+    v.write(io+0x448,1);
+    v.expect(gxstat,queued|busy|level);
+    v.reset(); // cancel both an active and a queued transfer
+    v.write(power,0x820f);
+    v.expect(gxstat,idle);
+}
+
 static void geometry(Video& v) {
     constexpr uint32_t fifo = io+0x400, gxstat = io+0x600;
     v.reset();
@@ -3393,6 +3492,7 @@ int main() try {
     texture_last_dot(v);
     for (auto scene : {WScene::Spans,WScene::Dots,WScene::Wedges,WScene::Layers})
         for (unsigned extra : {0u,1u}) w_deadline(v,scene,extra);
+    stack_status(v);
     geometry(v);
     lighting(v);
     antialias(v);

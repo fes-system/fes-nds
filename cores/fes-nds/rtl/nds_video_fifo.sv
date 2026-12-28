@@ -7,7 +7,7 @@ module nds_video_fifo (
     input  logic write,
     input  logic [9:2] port,
     input  logic [31:0] wdata,
-    output logic ready, expanding, test_pending,
+    output logic ready, expanding, test_pending, stack_pending,
     output logic [8:0] count,
     input  logic consume,
     output logic [7:0] opcode,
@@ -41,6 +41,31 @@ module nds_video_fifo (
                            issue && (direct || packet != 0);
     wire [39:0] next_word = {direct && !auto_word ? port : packet[7:0], wdata};
     wire [7:0] read_addr = consume ? head+8'd1 : head;
+
+    // A packed PUSH is already complete while zero-argument commands
+    // ahead of it expand. Stop at a command still awaiting parameters.
+    logic packed_push;
+    always_comb begin
+        packed_push = 0;
+        for (int i=3; i>=0; i--)
+            packed_push = packet[8*i+:8] == 'h11 ||
+                          (words(packet[8*i+:8]) == 0 && packed_push);
+    end
+    // In-order consumption means only the newest PUSH/POP slot matters.
+    // Its address cannot be reused until consumed, even in a full FIFO.
+    // An insertion takes priority over removal on the same enabled edge.
+    logic [7:0] last_stack;
+    logic queued_stack;
+    assign stack_pending = packed_push || queued_stack;
+    always_ff @(posedge clk) begin
+        if (reset) queued_stack <= 0;
+        else if (ce) begin
+            if (push && (next_word[39:32] == 'h11 || next_word[39:32] == 'h12)) begin
+                queued_stack <= 1;
+                last_stack <= tail;
+            end else if (consume && head == last_stack) queued_stack <= 0;
+        end
+    end
 
     // A processor can poll GXSTAT immediately after issuing a test,
     // before its parameters have reached the head of the queue.
