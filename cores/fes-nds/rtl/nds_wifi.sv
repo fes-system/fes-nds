@@ -251,19 +251,34 @@ module nds_wifi (
             pre_beacon <= 32'h0000ffff;
             config_140 <= 32'h24430000;
         end else if (ce && wr) case (port)
-            12'h058: rx_address <= merged & 32'h0fff1ffe;
-            12'h05c: rx_remaining <= merged & 32'h00000fff;
-            12'h060: rx_hole <= merged & 32'h1ffe0000;
-            12'h064: rx_skip <= merged & 32'h00000fff;
-            12'h068: tx_address <= merged & 32'h00001ffe;
-            12'h06c: tx_remaining <= merged & 32'h00000fff;
-            12'h074: tx_hole <= merged & 32'h0fff1ffe;
-            12'h120: config_120 <= merged & 32'hffff81ff;
-            12'h124: config_124 <= merged & 32'h0000ffff;
-            12'h128: config_128 <= merged & 32'h0000ffff;
-            12'h130: config_130 <= merged & 32'h8fff0fff;
-            12'h134: pre_beacon <= merged & 32'h0000ffff;
-            12'h140: config_140 <= merged;
+            12'h058: begin
+                if (lo) rx_address[15:0] <= wdata[15:0] & 16'h1ffe;
+                if (hi) rx_address[31:16] <= wdata[31:16] & 16'h0fff;
+            end
+            12'h05c: if (lo) rx_remaining[15:0] <= wdata[15:0] & 16'h0fff;
+            12'h060: if (hi) rx_hole[31:16] <= wdata[31:16] & 16'h1ffe;
+            12'h064: if (lo) rx_skip[15:0] <= wdata[15:0] & 16'h0fff;
+            12'h068: if (lo) tx_address[15:0] <= wdata[15:0] & 16'h1ffe;
+            12'h06c: if (lo) tx_remaining[15:0] <= wdata[15:0] & 16'h0fff;
+            12'h074: begin
+                if (lo) tx_hole[15:0] <= wdata[15:0] & 16'h1ffe;
+                if (hi) tx_hole[31:16] <= wdata[31:16] & 16'h0fff;
+            end
+            12'h120: begin
+                if (lo) config_120[15:0] <= wdata[15:0] & 16'h81ff;
+                if (hi) config_120[31:16] <= wdata[31:16];
+            end
+            12'h124: if (lo) config_124[15:0] <= wdata[15:0];
+            12'h128: if (lo) config_128[15:0] <= wdata[15:0];
+            12'h130: begin
+                if (lo) config_130[15:0] <= wdata[15:0] & 16'h0fff;
+                if (hi) config_130[31:16] <= wdata[31:16] & 16'h8fff;
+            end
+            12'h134: if (lo) pre_beacon[15:0] <= wdata[15:0];
+            12'h140: begin
+                if (lo) config_140[15:0] <= wdata[15:0];
+                if (hi) config_140[31:16] <= wdata[31:16];
+            end
             default: ;
         endcase
     end
