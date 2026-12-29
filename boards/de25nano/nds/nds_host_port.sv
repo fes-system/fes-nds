@@ -90,7 +90,7 @@ module nds_host_port (
         if (reset || !running) diag_index <= 0;
         else if (state == IDLE && avs_read && !malformed) begin
             if (offset == 56) diag_index <= 0;
-            if (offset == 60 && pc[31:24] == 8'hdb) diag_index <= diag_index + 1'b1;
+            if (offset == 60 && pc[31:24] == 8'hdb) diag_index <= {1'b0,diag_index[9:0]+1'b1};
         end
     end
     wire local_error = avs_write && (!writable || avs_byteenable != 4'hf);

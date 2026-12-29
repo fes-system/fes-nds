@@ -281,7 +281,7 @@ module nds_bus (
     logic [31:0] stamp;
     logic [25:0] post_ticks;
     logic armed, triggered, frozen, wrapped, missed;
-    logic [8:0] head, mark;
+    logic [7:0] head, mark;
     logic [1:0][31:0] tap_a, tap_d, tap_pc;
     logic [1:0][3:0] tap_lanes;
     logic [1:0] tap_req, tap_unmapped;
@@ -377,23 +377,27 @@ module nds_bus (
             end
             if (fire) begin
                 triggered <= 1;
-                mark <= head+9'(push);
+                mark <= head+8'(push);
                 missed <= |take;
             end else if (triggered && !frozen) begin
                 post_ticks <= post_ticks+1'b1;
                 if (&take) missed <= 1;
-                if (post_ticks==26'd29999999 || (push && head==mark+9'd382)) frozen <= 1;
+                if (post_ticks==26'd29999999 || (push && head==mark+8'd190)) frozen <= 1;
             end
         end
     end
 
     // M20K is fully allocated. Write first, then read the frozen ring.
-    (* ramstyle = "MLAB, no_rw_check" *) logic [127:0] ring [0:511];
+    (* ramstyle = "MLAB, no_rw_check" *) logic [127:0] ring [0:255];
     always_ff @(posedge clk) begin
         if (push && !reset) ring[head] <= event_q;
-        block <= ring[diag_index[10:2]];
+        block <= ring[diag_index[9:2]];
     end
-    wire [31:0] header = {8'hdb,wrapped,missed,mark,head,4'd1};
-    assign diag_word = frozen && !push ? {block[32*diag_index[1:0] +: 32],header} : 64'd0;
+    wire [31:0] header = {8'hdb,wrapped,missed,1'b0,mark,1'b0,head,4'd2};
+    logic [31:0] readback;
+    always_ff @(posedge clk) begin
+        readback <= diag_index[10] ? 32'd0 : block[32*diag_index[1:0] +: 32];
+        diag_word <= frozen && !push && !reset ? {readback,header} : 64'd0;
+    end
 
 endmodule
