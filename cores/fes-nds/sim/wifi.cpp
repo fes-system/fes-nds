@@ -89,7 +89,12 @@ static void register_readback(Bench& b) {
     b.wr(4, 0x4000);
     check(!b.rd(6), "mode configuration reset");
     for (auto w : words)
-        check(b.step(io + w.offset) == w.initial, "Wi-Fi configuration reset");
+        check(b.step(io + w.offset) == (0xa5a5a5a5u & w.mask), "soft reset lost configuration");
+    b.d.power = 0;
+    b.step();
+    b.d.power = 1;
+    for (auto w : words)
+        check(b.step(io + w.offset) == w.initial, "Wi-Fi power reset");
 }
 
 static void defaults_and_ram(Bench& b) {

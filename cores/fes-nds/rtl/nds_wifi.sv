@@ -234,10 +234,9 @@ module nds_wifi (
         end
     end
 
-    // W_MODE_RST bit 14 restores a subset of the configuration latches.
+    // Buffer and configuration latches survive W_MODE_RST bit 14.
     always_ff @(posedge clk) begin
-        if (reset || (ce && (!power || (mode_write && wdata[14])))) begin
-            mode_config <= 0;
+        if (reset || (ce && !power)) begin
             rx_address <= 0;
             rx_remaining <= 0;
             rx_hole <= 0;
@@ -251,6 +250,28 @@ module nds_wifi (
             config_130 <= 32'h80640142;
             pre_beacon <= 32'h0000ffff;
             config_140 <= 32'h24430000;
+        end else if (ce && wr) case (port)
+            12'h058: rx_address <= merged & 32'h0fff1ffe;
+            12'h05c: rx_remaining <= merged & 32'h00000fff;
+            12'h060: rx_hole <= merged & 32'h1ffe0000;
+            12'h064: rx_skip <= merged & 32'h00000fff;
+            12'h068: tx_address <= merged & 32'h00001ffe;
+            12'h06c: tx_remaining <= merged & 32'h00000fff;
+            12'h074: tx_hole <= merged & 32'h0fff1ffe;
+            12'h120: config_120 <= merged & 32'hffff81ff;
+            12'h124: config_124 <= merged & 32'h0000ffff;
+            12'h128: config_128 <= merged & 32'h0000ffff;
+            12'h130: config_130 <= merged & 32'h8fff0fff;
+            12'h134: pre_beacon <= merged & 32'h0000ffff;
+            12'h140: config_140 <= merged;
+            default: ;
+        endcase
+    end
+
+    // W_MODE_RST bit 14 restores a subset of the configuration latches.
+    always_ff @(posedge clk) begin
+        if (reset || (ce && (!power || (mode_write && wdata[14])))) begin
+            mode_config <= 0;
             tx_control <= 0;
             mac <= 0;
             bssid <= 0;
@@ -272,24 +293,11 @@ module nds_wifi (
             12'h028: aid <= merged & 32'h07ff_000f;
             12'h02c: retry <= merged & 32'h0001_ffff;
             12'h050: rx_range <= merged;
-            12'h058: rx_address <= merged & 32'h0fff1ffe;
-            12'h05c: rx_remaining <= merged & 32'h00000fff;
-            12'h060: rx_hole <= merged & 32'h1ffe0000;
-            12'h064: rx_skip <= merged & 32'h00000fff;
-            12'h068: tx_address <= merged & 32'h00001ffe;
-            12'h06c: tx_remaining <= merged & 32'h00000fff;
-            12'h074: tx_hole <= merged & 32'h0fff1ffe;
             12'h0bc: preamble <= merged[0];
             12'h0d0: filter <= merged[15:0] & 16'h1fff;
             12'h0d4: config_d4 <= merged[1:0];
             12'h0e0: filter2 <= merged[3:0];
             12'h0ec: timer_config <= merged[15:0] & 16'h3f1f;
-            12'h120: config_120 <= merged & 32'hffff81ff;
-            12'h124: config_124 <= merged & 32'h0000ffff;
-            12'h128: config_128 <= merged & 32'h0000ffff;
-            12'h130: config_130 <= merged & 32'h8fff0fff;
-            12'h134: pre_beacon <= merged & 32'h0000ffff;
-            12'h140: config_140 <= merged;
             default: ;
         endcase
     end
