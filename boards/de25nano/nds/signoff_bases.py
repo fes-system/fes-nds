@@ -100,6 +100,14 @@ BASES = (
     _tension('nds-loader', _LOADER +
              r'(?:running|memory_fault|state\.IDLE|firmware_present|rom_bytes\[(?:[2-9]|[12]\d)\]|save_kind\[[0-2]\]|'
              r'i155[12]|Mux_5)(?:~[A-Za-z0-9_.]+)?'),
+    # On a88dc83 the fitted session startup release stage has this
+    # specific Quartus replica name. Both copies are stage 5 of the
+    # running/grant guard on the machine PLL. Reported release setup
+    # slack >= 7.59 ns, hold >= 0.846 ns in all four independent models.
+    # This low-severity placement observation is only for that named
+    # copy. Keep the topology, source, release and timing gates intact.
+    _tension('nds-session-final-replica', _SESSION +
+             re.escape('started[5]~_Duplicate')),
     _tension('nds-session', _SESSION +
              r'(?:started\[5\]|armed|fraction\[(?:[2-9]|1\d|2[0-6])\]|port\|(?:stopping|pause)|'
              r'window_control\|grant_seen|window\|p0_(?:local_reset|hold_sync\[1\]))' + _COPY),
