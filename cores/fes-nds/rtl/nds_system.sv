@@ -3,8 +3,6 @@
 // memory before releasing reset. The AXI interface keeps running while the
 // DS is paused, including while a firmware line is being fetched.
 module nds_system (
-    output logic [63:0] diag_word,
-    input logic [10:0] diag_index,
     input  logic clk, running, backing_reset, axi_reset, ce,
     input  logic [1:0][31:0] entry,
     input  logic [29:0] rom_bytes,
@@ -54,8 +52,13 @@ module nds_system (
     logic [14:0] gx_addr;
     logic [255:0] gx_wdata, gx_rdata;
     assign guest_ce = ce && firmware_ready && !gx_hold;
+    // Diagnostic build only. A free-running, tagged readout page is
+    // selected after capture. No Avalon request or guest input drives it.
+    logic [1:0][31:0] live_pc;
+    logic [63:0] diag_word;
+    assign pc = diag_word[31:24] == 8'hdb ? diag_word : live_pc;
     nds_machine machine (
-        .diag_index, .diag_word,
+        .diag_word,
         .gx_hold, .gx_valid, .gx_write, .gx_addr, .gx_wdata, .gx_ready, .gx_rdata,
         .clk, .reset(!running), .ce(guest_ce), .entry, .sleeping(unused_sleeping),
         .rom_valid, .rom_addr, .rom_ready, .rom_rdata, .rom_size_code,
@@ -64,7 +67,7 @@ module nds_system (
         .bus_ce, .mem_valid, .mem_ready, .mem_addr, .mem_wstrb, .mem_wdata, .mem_rdata,
         .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
         .sample_valid, .left, .right, .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,
-        .thumb, .fault, .unmapped, .pc, .fault_op, .transaction_valid, .transaction_write,
+        .thumb, .fault, .unmapped, .pc(live_pc), .fault_op, .transaction_valid, .transaction_write,
         .transaction_addr, .cp15_control, .cp15_dtcm, .cp15_itcm
     );
     nds_backing backing (

@@ -3,7 +3,6 @@
 // interface accepts a word at a rising edge with bus_ce && mem_valid && mem_ready.
 module nds_machine (
     output logic [63:0] diag_word,
-    input logic [10:0] diag_index,
     output logic gx_hold, gx_valid, gx_write,
     output logic [14:0] gx_addr,
     output logic [255:0] gx_wdata,
@@ -72,7 +71,7 @@ module nds_machine (
 
     wire unused = fetch[1];
     nds_bus bus (
-        .diag_pc(pc), .diag_index, .diag_word,
+        .diag_pc(pc), .diag_word,
         .gx_hold, .gx_valid, .gx_write, .gx_addr, .gx_wdata, .gx_ready, .gx_rdata,
         .rom_valid, .rom_addr, .rom_ready, .rom_rdata, .rom_size_code,
         .save_kind, .save_valid, .save_write, .save_incomplete, .save_addr, .save_wdata, .save_ready, .save_rdata, .rtc_bcd,

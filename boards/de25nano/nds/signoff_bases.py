@@ -11,22 +11,20 @@ from boards.de25nano.scanout.machine_findings import E, advisory
 
 TABLE = 'boards/de25nano/nds/signoff_bases.py'
 TOGGLE_ASSIGNMENT = ()
-# Diagnostic-only review against the family pin. All taps run on the same
-# 100 MHz system clock. Loader, backing-store arbitration, grant/STOP,
-# pause, guest phase, IRQ delivery and reset releases are unchanged.
-# nds_machine/nds_system/nds_loader only route monitor nets alongside
-# those controls. nds_session selects a frozen diagnostic reply in place
-# of the two live PC words. nds_host_port observes accepted PC reads and
-# advances a private cursor; Avalon ready/valid, store and error paths
-# have no dependency on it. The arm monitor never drives a guest request.
-# Recheck physical findings, clocks, resets and path timing at this fit.
+# PC monitor review against 6e2db61: the two PC words report a
+# free-running diagnostic stream only after capture. On the machine
+# side only the counter taps and passive bus observer were added; on
+# the system side the PC readback is the only mux change. No source or
+# destination in phase, reset, grant, DMA, loader, or STOP has changed.
+# The port and session are byte-identical to the reviewed production
+# sources. Require all placement, FIFO and path checks on this database.
 SOURCES = {
-    'boards/de25nano/nds/nds_host_port.sv': 'f253fa0c42722bbe67a6b9a1a4ee672103e3177f1df3fd9a73563bf42de2ad7f',
+    'boards/de25nano/nds/nds_host_port.sv': '7e10172ca35c0328d0dc83f50f5c0b8c86c9cc990d319ea645feeb9c5fd74dac',
     'cores/fes-nds/rtl/nds_backing.sv': '238cdb389f82c88842a0a28a40f9f685e3dff944ca82dd772130602c41c42f3a',
-    'cores/fes-nds/rtl/nds_loader.sv': '88ca2f16b5f5eeb0e55ca5ff76c4ea0d5ef206e8e398574be10cb0239fd98f75',
-    'cores/fes-nds/rtl/nds_machine.sv': '81b71c5f9bfd8cd55d0aa19578491bbcfa971318dd3dc1ac13cb22b2ee055f9f',
-    'cores/fes-nds/rtl/nds_system.sv': '91a28ff1840b8d3a07d57ac5138855f4d99f543ff182111b689cc024135fa530',
-    'boards/de25nano/nds/nds_session.sv': 'a5ebcb04b6f11d06f54c37314f6390214f3536bdab23258f4a1260b329440d9f',
+    'cores/fes-nds/rtl/nds_loader.sv': '2c1a1818c2dc9d4d08fda244197de8871637946cf039835486e261c7ccf0b2ee',
+    'cores/fes-nds/rtl/nds_machine.sv': '18b06bc5cae8743a619e8001ab605a9bcd59d04ea86f902e24d66fc10618160f',
+    'cores/fes-nds/rtl/nds_system.sv': 'f236fe8ee46a5766df985543ed30844efac9e120718cfb1326ee121cd5e038dc',
+    'boards/de25nano/nds/nds_session.sv': '996dc947fbf6be56ad0c3359dcc9d79e46b855a1b75451db6a7f9e624a9e47c4',
     'boards/de25nano/nds/nds_emif.sv': '0d2c8f8247717b0905730f8e57a86cfc7579883797e9ebf7c8d3b6ea60a1de95',
     'boards/de25nano/nds/fes_de25_nds.sv': '2825c6947108d5ff479ad144aa28225d7542bd72169f436b9d41bf7a367d7a1f',
     'boards/de25nano/nds/physical.py': 'aaae156435a7fc5dbdd44bca1ec7cfc61fc9394157363691243a72ba4935fd89',

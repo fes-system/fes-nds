@@ -3,7 +3,6 @@
 // come from the surrounding shell. The Bank B and HPS memory ports are
 // independent. Addresses on both external ports here are byte addresses.
 module nds_session (
-
     input  logic clk, reset, axi_reset, memory_ready, pause, execution_hold,
     input  logic [13:0] computer_keys,
     input  logic avs_read, avs_write, avs_burstcount,
@@ -87,11 +86,7 @@ module nds_session (
     logic signed [11:0] mic_sample;
     logic [11:0] keys, touch_x, touch_y;
     logic pen_down, lid_closed, user_pause;
-    wire [10:0] diag_index;
-    wire [63:0] diag_word, true_pc;
-    assign pc = diag_word[31:24] == 8'hdb ? diag_word : true_pc;
     nds_host_port port (
-        .diag_index,
         .clk, .reset(reset || axi_reset),
         .avs_read, .avs_write, .avs_burstcount, .avs_address, .avs_writedata,
         .avs_byteenable, .avs_waitrequest, .avs_readdatavalid, .avs_writeresponsevalid,
@@ -156,7 +151,6 @@ module nds_session (
     wire signed [11:0] mic_input = blowing ? $signed(noise[11:0]) : mic_sample;
 
     nds_loader loader (
-        .diag_index, .diag_word,
         .clk, .reset, .axi_reset, .ce, .memory_ready,
         // A late CLEAR after RUN still uses the grant-epoch interlock
         // above. Before RUN, reject an absent or unsynchronized grant.
@@ -167,7 +161,7 @@ module nds_session (
         .touch_x, .touch_y, .pen_down, .lid_closed(lid_closed || computer_keys[12]),
         .sample_valid, .left(native_left), .right(native_right),
         .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,
-        .fault, .unmapped, .pc(true_pc), .guest_ce, .drained, .memory_fault,
+        .fault, .unmapped, .pc, .guest_ce, .drained, .memory_fault,
         .axi_araddr, .axi_awaddr, .axi_arlen, .axi_awlen,
         .axi_arvalid, .axi_awvalid, .axi_wvalid, .axi_wlast,
         .axi_arready, .axi_awready, .axi_wready, .axi_wdata, .axi_wstrb,

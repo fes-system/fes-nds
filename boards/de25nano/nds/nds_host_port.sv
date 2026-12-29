@@ -3,7 +3,6 @@
 // machine and this port share one clock. Only the loader accesses Bank B.
 `include "generated/fes_de25_nds_loader.vh"
 module nds_host_port (
-    output logic [10:0] diag_index,
     input  logic clk, reset,
     input  logic [5:0] avs_address,
     input  logic avs_read, avs_write, avs_burstcount,
@@ -84,14 +83,6 @@ module nds_host_port (
             `FES_DE25_NDS_LOADER_ARM7_PC_OFFSET: local_data = pc[63:32];
             default: local_data = '1;
         endcase
-    end
-    // A read of the diagnostic status rewinds the frozen event stream.
-    always_ff @(posedge clk) begin
-        if (reset || !running) diag_index <= 0;
-        else if (state == IDLE && avs_read && !malformed) begin
-            if (offset == 56) diag_index <= 0;
-            if (offset == 60 && pc[31:24] == 8'hdb) diag_index <= {1'b0,diag_index[9:0]+1'b1};
-        end
     end
     wire local_error = avs_write && (!writable || avs_byteenable != 4'hf);
     always_ff @(posedge clk) begin

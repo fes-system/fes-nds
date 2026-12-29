@@ -2,7 +2,7 @@
 // One bus enable per system tick. Port 0 is ARM9, port 1 ARM7. DMA can
 // preempt a CPU between requests, but never takes over a stalled request.
 module nds_bus (
-    input logic [1:0][31:0] diag_pc, input logic [10:0] diag_index, output logic [63:0] diag_word,
+    input logic [1:0][31:0] diag_pc, output logic [63:0] diag_word,
     output logic gx_hold, gx_valid, gx_write,
     output logic [14:0] gx_addr,
     output logic [255:0] gx_wdata,
@@ -314,12 +314,12 @@ module nds_bus (
         wire ipc = adr==32'h04100000 || adr==32'h04000188 ||
                    adr==32'h04000180 || adr==32'h04000184;
         wire ctrl = adr==32'h04000304 || adr==32'h04000204 ||
-                    adr==32'h04000208 || adr==32'h04000210 ||
-                    adr==32'h04000214 || adr==32'h04000134 ||
-                    adr==32'h040001c0 || adr==32'h04000240;
+                    adr==32'h04000210 ||
+                    (adr==32'h04000214 && (tap_d[n]&32'h01070000)!=0) ||
+                    adr==32'h04000240;
         wire watched = tap_req[n] && (radio || ipc || ctrl);
         wire repeated = last_read[n] && old_port[n]==low && old_read[n]==tap_d[n];
-        // Ignore backup and firmware payload; record control and IPC MMIO only.
+        // Suppress SPI payload and identical polling. Keep IPC and radio state transitions.
         always_ff @(posedge clk) begin
             take[n] <= watched && (wr || !repeated || adr==32'h04100000);
             meta[n] <= {1'b0,n==1,radio_page,adr[20],tap_lanes[n],tap_unmapped[n],
@@ -339,10 +339,10 @@ module nds_bus (
     always_ff @(posedge clk) begin
         pc_q <= tap_pc;
         for (int n=0; n<2; n++)
-            data_q[n] <= tap_a[n]==32'h040001c0 ? {16'd0,tap_d[n][15:0]} : tap_d[n];
+            data_q[n] <= tap_d[n];
         when_q <= stamp_q;
         state_q <= flags;
-        changed <= flags!=old_flags;
+        changed <= ((flags^old_flags)&22'h3cf0ff)!=0;
         notice <= armed && tap_pc[1][31:24]==8'h06;
     end
     // Accumulate both CPUs through a short arbitration pipeline. Keep
@@ -387,17 +387,25 @@ module nds_bus (
         end
     end
 
+    // 20.48 us per word, indexed by the free-running system clock.
+    // Read the tag on both sides of each data read, rejecting split slots.
+    wire [10:0] diag_index = stamp[21:11];
+    logic [10:0] index_q, index_p;
+    always_ff @(posedge clk) begin
+        index_q <= diag_index;
+        index_p <= index_q;
+    end
     // M20K is fully allocated. Write first, then read the frozen ring.
     (* ramstyle = "MLAB, no_rw_check" *) logic [127:0] ring [0:255];
     always_ff @(posedge clk) begin
         if (push && !reset) ring[head] <= event_q;
         block <= ring[diag_index[9:2]];
     end
-    wire [31:0] header = {8'hdb,wrapped,missed,1'b0,mark,1'b0,head,4'd2};
+    wire [31:0] header = {8'hdb,wrapped,missed,1'b0,mark,1'b0,head,4'd3};
     logic [31:0] readback;
     always_ff @(posedge clk) begin
-        readback <= diag_index[10] ? 32'd0 : block[32*diag_index[1:0] +: 32];
-        diag_word <= frozen && !push && !reset ? {readback,header} : 64'd0;
+        readback <= index_q[10] ? header : block[32*index_q[1:0] +: 32];
+        diag_word <= frozen && !push && !reset ? {readback,8'hdb,index_p,13'h14a3} : 64'd0;
     end
 
 endmodule
