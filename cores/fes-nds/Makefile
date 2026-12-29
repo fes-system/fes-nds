@@ -163,6 +163,9 @@ build/cube.nds build/overload.nds build/parquet.nds build/gxdma.nds build/wdepth
 	python3 diagnostic/image.py $< build/arm7.bin $@
 
 # A trimmed 32 MiB card. The seven-byte marker starts at 0x004001f8.
+build/dsimem.nds: build/dsimem9.bin build/dsimem7.bin diagnostic/image.py
+	python3 diagnostic/image.py $< build/dsimem7.bin $@ --dsi-memory
+
 build/capacity.nds: build/capacity9.bin build/arm7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/arm7.bin $@
 	printf '\010' | dd of=$@ bs=1 seek=20 conv=notrunc status=none
@@ -182,7 +185,7 @@ $(SIM): $(RTL) $(ARM) $(LOADER_HEADER) sim/machine.cpp sim/gx_store.h sim/panels
 		-CFLAGS "-std=c++17 -I$(RUNTIME)/src $(SDL_FLAGS)" -LDFLAGS "$(SDL_LIBS)" \
 		$(RTL) $(ARM) $(abspath sim/machine.cpp)
 
-machine: build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/flash.nds build/clock.nds build/overload.nds build/parquet.nds build/gxdma.nds build/wdepth.nds build/kites.nds build/ribbons.nds build/regatta.nds build/capacity.nds build/lid.nds build/mic.nds build/loopback.nds build/services.nds build/sync.nds
+machine: build/dsimem.nds build/inspect $(SIM) build/panels.nds build/touch.nds build/probe.nds build/cube.nds build/save.nds build/flash.nds build/clock.nds build/overload.nds build/parquet.nds build/gxdma.nds build/wdepth.nds build/kites.nds build/ribbons.nds build/regatta.nds build/capacity.nds build/lid.nds build/mic.nds build/loopback.nds build/services.nds build/sync.nds
 
 # Boot through the actual computer transport and loader, with simulated
 # Bank B, HPS capture and scanout memories. The emif target models calibration.
@@ -229,6 +232,7 @@ diagnostic: check-bootstrap machine build/session/Vnds_session build/loader/Vnds
 	$(SIM) build/probe.nds --probe --stalls --trace
 	$(SIM) build/clock.nds --clock --stalls
 	python3 sim/overload.py $(SIM) build/overload.nds
+	python3 -c 'import sys; sys.path.insert(0,"sim"); from green import run; run("$(SIM)","build/dsimem.nds",frames=3)'
 	python3 sim/green.py $(SIM) build/gxdma.nds build/loopback.nds build/sync.nds
 	python3 sim/wdepth.py $(SIM) build/wdepth.nds
 	python3 sim/kites.py $(SIM) build/kites.nds

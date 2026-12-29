@@ -4,7 +4,7 @@
 module nds_backing (
     input  logic clk, reset, axi_reset, bus_ce,
     input  logic mem_valid,
-    input  logic [22:0] mem_addr,
+    input  logic [24:0] mem_addr,
     input  logic [3:0] mem_wstrb,
     input  logic [31:0] mem_wdata,
     output logic mem_ready,
@@ -97,7 +97,7 @@ module nds_backing (
         case (selected)
             ROM: request_addr = {1'b1,rom_addr[28:2],2'b00};
             SAVE: request_addr = {10'h008,save_addr};
-            default: request_addr = {7'd0,mem_addr[22:2],2'b00};
+            default: request_addr = {5'd0,mem_addr[24:2],2'b00};
         endcase
     end
     wire writing = selected == RAM ? |mem_wstrb : selected == SAVE && save_write;
@@ -138,7 +138,7 @@ module nds_backing (
     // needs just a line comparison, independent of the card address mux.
     // RAM has zeroes in physical bits 29:23. Bits 22:13 are row[137:128].
     wire [7:0] ram_set = row_index ^ {2'd0,row[137:132]} ^ {row[131:128],4'b0};
-    wire ram_hit = sampled && row_present && {7'd0, mem_addr[22:5]} == {row[144:128], ram_set} &&
+    wire ram_hit = sampled && row_present && {5'd0, mem_addr[24:5]} == {row[144:128], ram_set} &&
                    (paired || row_half == mem_addr[4]);
     assign mem_ready = firmware_ready && (done ? owner == RAM :
         cache_slot && mem_valid && selected == RAM && !(|mem_wstrb) && ram_hit);

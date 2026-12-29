@@ -81,6 +81,8 @@ struct Machine {
             capacity = save.size();
         }
         if (!capacity) capacity = 65536;
+        dut.dsi_memory = image.rom.at(0x12) == 3;
+        if (dut.dsi_memory) image.ram.resize(1u << 25);
         dut.rom_size_code = image.ram.at(0x3ff801);
         dut.save_kind = nds::save_kind(capacity);
         if (save.empty()) save.resize(capacity, 0xff);

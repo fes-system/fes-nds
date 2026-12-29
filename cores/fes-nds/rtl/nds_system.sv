@@ -3,6 +3,7 @@
 // memory before releasing reset. The AXI interface keeps running while the
 // DS is paused, including while a firmware line is being fetched.
 module nds_system (
+    input logic dsi_memory,
     input  logic clk, running, backing_reset, axi_reset, ce,
     input  logic [1:0][31:0] entry,
     input  logic [29:0] rom_bytes,
@@ -36,7 +37,7 @@ module nds_system (
     logic unused_sleeping;
     logic bus_ce, mem_valid, mem_ready, rom_valid, rom_ready;
     logic save_valid, save_ready, save_write, firmware_ready;
-    logic [22:0] mem_addr;
+    logic [24:0] mem_addr;
     logic [3:0] mem_wstrb;
     logic [31:0] mem_rdata, mem_wdata, rom_addr, rom_rdata;
     logic [19:0] save_addr;
@@ -53,6 +54,7 @@ module nds_system (
     logic [255:0] gx_wdata, gx_rdata;
     assign guest_ce = ce && firmware_ready && !gx_hold;
     nds_machine machine (
+        .dsi_memory,
         .gx_hold, .gx_valid, .gx_write, .gx_addr, .gx_wdata, .gx_ready, .gx_rdata,
         .clk, .reset(!running), .ce(guest_ce), .entry, .sleeping(unused_sleeping),
         .rom_valid, .rom_addr, .rom_ready, .rom_rdata, .rom_size_code,

@@ -41,6 +41,7 @@ module nds_loader (
 );
     localparam logic [2:0] IDLE=0, READ_ADDR=1, READ_DATA=2, WRITE=3, WRITE_RESP=4;
     logic [2:0] state;
+    logic dsi_memory;
     logic loading, firmware_present, guest_drained, guest_fault, save_incomplete;
     logic [2:0] save_kind;
     logic [7:0] rom_size_code;
@@ -81,6 +82,7 @@ module nds_loader (
     logic [255:0] g_wdata;
     logic [31:0] g_wstrb;
     nds_system guest (
+        .dsi_memory,
         .clk, .running, .backing_reset, .axi_reset, .ce, .entry(ENTRY),
         .rom_bytes, .rom_size_code, .save_kind, .firmware_present, .rtc_bcd,
         .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
@@ -265,6 +267,7 @@ module nds_loader (
         end
         // A short diagnostic upload can omit the ID. Never reuse a
         // previous card's size in a new staging transaction.
+        if (hold || begin_load || stop) dsi_memory <= 0;
         if (hold || begin_load || stop) rom_size_code <= 8'h07;
         if (reset || axi_reset || begin_load) begin
             memory_fault <= 0;
@@ -294,6 +297,8 @@ module nds_loader (
             case (saved_addr)
                 // The direct boot record identifies the physical ROM.
                 // Its capacity can exceed the exact, trimmed upload size.
+                // Unit code 3 opts into the diagnostic DSi register subset.
+                30'h20000010: if (write_lanes[2]) dsi_memory <= saved_data[23:16] == 3;
                 'h3ff800: if (saved_be[1]) rom_size_code <= saved_data[15:8];
                 'h3ff900: boot_bytes[3:0]   <= boot_bytes[3:0] | saved_be;
                 'h3ffa00: boot_bytes[7:4]   <= boot_bytes[7:4] | saved_be;

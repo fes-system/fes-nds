@@ -2,6 +2,7 @@
 // One bus enable per system tick. Port 0 is ARM9, port 1 ARM7. DMA can
 // preempt a CPU between requests, but never takes over a stalled request.
 module nds_bus (
+    input logic dsi_memory,
     output logic gx_hold, gx_valid, gx_write,
     output logic [14:0] gx_addr,
     output logic [255:0] gx_wdata,
@@ -34,7 +35,7 @@ module nds_bus (
     input logic dtcm_enable, itcm_enable, dtcm_load, itcm_load,
     input logic [31:0] cp15_dtcm, cp15_itcm,
     output logic mem_valid,
-    output logic [22:0] mem_addr,
+    output logic [24:0] mem_addr,
     output logic [3:0] mem_wstrb,
     output logic [31:0] mem_wdata,
     input logic mem_ready,
@@ -48,6 +49,11 @@ module nds_bus (
     output logic [7:0] pixel_x, pixel_y,
     output logic [14:0] top_rgb, bottom_rgb
 );
+    logic expanded;
+    logic [31:0] slots_a;
+    logic [1:0][31:0] range_a;
+    logic [1:0] dsi_hit;
+    logic [1:0][31:0] dsi_read;
     logic [1:0] dma_active, queued, use_dma, cpu_wait, req, done;
     logic [1:0] io_sel, io_hit, io_stall, dma_hit, unused_wake, post, wramcnt;
     logic [1:0][31:0] a, d, events, dma_addr, dma_data, dma_read, io_data;
@@ -55,7 +61,7 @@ module nds_bus (
     logic display_req, display_first, line_start;
     logic vblank, hblank, halt7, gx_request;
     logic [1:0] mem_req, candidate;
-    logic [1:0][22:0] offset;
+    logic [1:0][24:0] offset;
     logic locked, turn;
     logic [1:0] owner, grant;
     logic [1:0] card_hit, card_dma;
@@ -65,9 +71,9 @@ module nds_bus (
     logic [3:0] audio_strobe;
     logic [31:0] audio_payload;
     wire audio_ram = audio_mapped && !(audio_ro && |audio_strobe);
-    logic [22:0] audio_offset;
+    logic [24:0] audio_offset;
     logic [31:0] audio_data, audio_addr, audio_read;
-    logic [22:0] saved_addr;
+    logic [24:0] saved_addr;
 
     logic [1:0][31:0] response;
     logic local_ready;
@@ -125,7 +131,7 @@ module nds_bus (
         .mem_rdata(audio_mapped ? mem_rdata : 0), .sample_valid, .left(dac_left), .right(dac_right)
     );
     nds_memory #(.ARM7(1)) audio_memory (
-        .addr(audio_addr), .wramcnt,
+        .addr(audio_addr), .wramcnt, .expanded, .slots_a, .range_a(range_a[1]),
         .mapped(audio_mapped), .readonly(audio_ro), .offset(audio_offset)
     );
 
@@ -201,8 +207,33 @@ module nds_bus (
             .ack(use_dma[i] && done[i]), .bus_rdata(response[i])
         );
         assign events[i] = card_events[i] | {7'd0, (i == 1 && wifi_irq), 12'd0, dma_irq[i], 8'd0};
+        wire scfg = {a[i][31:2],2'b00} == 32'h04004008;
+        wire mbk1 = {a[i][31:2],2'b00} == 32'h04004040;
+        wire mbk6 = {a[i][31:2],2'b00} == 32'h04004054;
+        assign dsi_hit[i] = dsi_memory && (scfg || mbk1 || mbk6);
+        assign dsi_read[i] = mbk1 ? slots_a : mbk6 ? range_a[i] : {16'b0,expanded,15'b0};
+        wire ctrl_write = dsi_memory && bus_ce && io_sel[i] && done[i];
+        if (i==0) begin : global_map
+            always_ff @(posedge clk) begin
+                if (reset) begin
+                    expanded <= 0;
+                    slots_a <= 0;
+                end else if (ctrl_write) begin
+                    if (scfg && lanes[i][1]) expanded <= d[i][15:14] == 2;
+                    if (mbk1)
+                        for (int k=0;k<4;k++) if (lanes[i][k])
+                            slots_a[k*8+:8] <= d[i][k*8+:8] & 8'h8d;
+                end
+            end
+        end
+        always_ff @(posedge clk) begin
+            if (reset) range_a[i] <= 0;
+            else if (ctrl_write && mbk6)
+                for (int k=0;k<4;k++) if (lanes[i][k])
+                    range_a[i][k*8+:8] <= d[i][k*8+:8] & (8'(32'h1ff03ff0 >> (8*k)));
+        end
         nds_memory #(.ARM7(i==1)) memory (
-            .addr(a[i]), .wramcnt,
+            .addr(a[i]), .wramcnt, .expanded, .slots_a, .range_a(range_a[i]),
             .mapped, .readonly, .offset(offset[i])
         );
         // WRAMCNT may change on the other port during a memory wait.
@@ -212,7 +243,7 @@ module nds_bus (
         assign mem_req[i] = candidate[i] && external_access;
         assign io_sel[i] = req[i] && !ram;
         assign done[i] = req[i] && (mem_req[i] ? (grant == i && mem_ready) : !io_stall[i]);
-        wire [31:0] peripheral = io_hit[i] ? io_data[i] : dma_hit[i] ?
+        wire [31:0] peripheral = dsi_hit[i] ? dsi_read[i] : io_hit[i] ? io_data[i] : dma_hit[i] ?
                           dma_read[i] : card_hit[i] ? card_data[i] : i == 1 && audio_hit ?
                           audio_data : i == 1 && wifi_hit ? wifi_data : boot_flag ? {31'd0, post[i]} : 0;
         assign response[i] = ram ? mem_rdata : peripheral;
@@ -239,7 +270,7 @@ module nds_bus (
         assign transaction_addr[i] = a[i];
         assign transaction_valid[i] = done[i] && io_sel[i];
         assign transaction_write[i] = |lanes[i];
-        assign unmapped[i] = io_sel[i] && done[i] && !io_hit[i] && !dma_hit[i] &&
+        assign unmapped[i] = io_sel[i] && done[i] && !dsi_hit[i] && !io_hit[i] && !dma_hit[i] &&
                              !card_hit[i] && !(i == 1 && (audio_hit || wifi_hit)) && !boot_flag;
     end
 

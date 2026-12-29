@@ -18,5 +18,10 @@ def image(arm9, arm7):
 
 
 if __name__ == '__main__':
-    a9, a7, out = map(Path, sys.argv[1:])
-    out.write_bytes(image(a9.read_bytes(), a7.read_bytes()))
+    a9, a7, out = map(Path, sys.argv[1:4])
+    data = image(a9.read_bytes(), a7.read_bytes())
+    if sys.argv[4:] == ["--dsi-memory"]:
+        data[0x12] = 3
+    elif sys.argv[4:]:
+        raise SystemExit("unknown image option")
+    out.write_bytes(data)

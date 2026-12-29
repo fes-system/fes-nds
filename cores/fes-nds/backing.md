@@ -162,3 +162,24 @@ GX beats and checks the final response during drain. The [board session
 test](sim/session.cpp) checks both banks with Cube and Parquet and
 compares the display output. These functional checks do not measure real-time
 throughput or establish board timing.
+
+## DSi memory bring-up
+
+The original dual-CPU `dsimem.nds` diagnostic uses the DS direct-entry
+bootstrap with unit code 3. It starts with 4 MiB mirrored, then ARM9 selects
+16 MiB via SCFG_EXT9 bits 14–15. The first quarter stays at offset zero.
+The upper three quarters occupy Bank B offsets 0x01400000–0x01ffffff.
+The 0x0c and 0x0d guest windows mirror the expanded map. WRAM-A occupies
+0x00440000–0x0047ffff. MBK1 selects each physical bank's owner and slot,
+and MBK6 gives each CPU its own WRAM-A window.
+
+Both CPUs run original code. ARM9 checks the initial mirror, writes distinct
+values into all quarters and sends a word through WRAM-A. ARM7 checks every
+value through the 0x0c mirror, replaces them and sends a different word back.
+ARM9 checks both replies before turning both panels green. A failed
+comparison turns them red. A stalled processor cannot produce green.
+
+This development subset covers direct-entry diagnostics. Extended-header
+loading, initial WRAM settings, MBK9 protection, WRAM-B/C, faster clocks and
+cross-session initialization of extended memory remain open. The diagnostic
+writes every location before using it as evidence.
