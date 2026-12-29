@@ -62,6 +62,36 @@ struct Bench {
     }
 };
 
+static void register_readback(Bench& b) {
+    b.reset();
+    struct Word { unsigned offset, mask, initial; };
+    const Word words[] = {
+        {0x058, 0x0fff1ffe, 0}, {0x05c, 0x00000fff, 0},
+        {0x060, 0x1ffe0000, 0}, {0x064, 0x00000fff, 0},
+        {0x068, 0x00001ffe, 0}, {0x06c, 0x00000fff, 0},
+        {0x074, 0x0fff1ffe, 0}, {0x120, 0xffff81ff, 0x48400048},
+        {0x124, 0x0000ffff, 0}, {0x128, 0x0000ffff, 0},
+        {0x130, 0x8fff0fff, 0x80640142}, {0x134, 0x0000ffff, 0x0000ffff},
+        {0x140, 0xffffffff, 0x24430000},
+    };
+    b.wr(4, 1);
+    b.wr(6, 0xffff);
+    check(b.rd(6) == 0x7f && (b.rd(4) & 1), "mode configuration changed mode");
+    for (unsigned pattern : {0xffffu, 0x5a5au, 0xa5a5u}) {
+        for (auto w : words) {
+            b.wr(w.offset, pattern);
+            b.wr(w.offset + 2, pattern);
+        }
+        for (auto w : words)
+            check(b.step(io + w.offset) == ((pattern * 0x10001u) & w.mask),
+                  "Wi-Fi buffer/configuration register readback");
+    }
+    b.wr(4, 0x4000);
+    check(!b.rd(6), "mode configuration reset");
+    for (auto w : words)
+        check(b.step(io + w.offset) == w.initial, "Wi-Fi configuration reset");
+}
+
 static void defaults_and_ram(Bench& b) {
     b.reset();
     for (unsigned page : {0, 1, 6, 7, 8, 9, 14, 15})
@@ -194,6 +224,7 @@ static void clocks_and_interrupts(Bench& b) {
 int main() {
     try {
         Bench b;
+        register_readback(b);
         defaults_and_ram(b);
         power_and_serial(b);
         clocks_and_interrupts(b);
