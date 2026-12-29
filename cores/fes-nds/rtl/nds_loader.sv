@@ -3,6 +3,8 @@
 // are documented in loader.md. The host supplies a validated direct image.
 `include "generated/fes_de25_nds_loader.vh"
 module nds_loader (
+    output logic [63:0] diag_word,
+    input logic [10:0] diag_index,
     input  logic clk, reset, axi_reset, ce, memory_ready, execution_hold,
     input  logic host_read, host_write, host_stop,
     input  logic [31:0] host_address, host_writedata,
@@ -81,6 +83,7 @@ module nds_loader (
     logic [255:0] g_wdata;
     logic [31:0] g_wstrb;
     nds_system guest (
+        .diag_index, .diag_word,
         .clk, .running, .backing_reset, .axi_reset, .ce, .entry(ENTRY),
         .rom_bytes, .rom_size_code, .save_kind, .firmware_present, .rtc_bcd,
         .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,

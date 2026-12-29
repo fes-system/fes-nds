@@ -3,6 +3,7 @@
 // presents at most one aligned word access per bus enable, with byte lanes
 // for writes. Read data is sampled before the accepting edge (ce && hit && !stall).
 module nds_io (
+    output logic [1:0][9:0] diag_if,
     output logic gx_hold, gx_valid, gx_write,
     output logic [14:0] gx_addr,
     output logic [255:0] gx_wdata,
@@ -135,6 +136,7 @@ module nds_io (
     for (genvar i = 0; i < 2; i++) begin : port
         logic master;
         logic [31:0] enable, pending;
+        assign diag_if[i] = {master,irq[i],enable[24],pending[24],enable[18:16],pending[18:16]};
         wire [31:0] a = addr[i];
         wire [3:0] strobe = wstrb[i];
         wire reading = strobe == 0;

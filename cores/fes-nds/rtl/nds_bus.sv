@@ -2,6 +2,7 @@
 // One bus enable per system tick. Port 0 is ARM9, port 1 ARM7. DMA can
 // preempt a CPU between requests, but never takes over a stalled request.
 module nds_bus (
+    input logic [1:0][31:0] diag_pc, input logic [10:0] diag_index, output logic [63:0] diag_word,
     output logic gx_hold, gx_valid, gx_write,
     output logic [14:0] gx_addr,
     output logic [255:0] gx_wdata,
@@ -136,7 +137,9 @@ module nds_bus (
     // write privately before the next bus tick. Hold a stalled read as
     // usual, but reserve a second beat only for an external write.
     wire [1:0] swap_read = lock_next & ~use_dma & {1'b1, !local_write9};
+    logic [1:0][9:0] diag_if;
     nds_io peripherals (
+        .diag_if,
         .gx_hold, .gx_valid, .gx_write, .gx_addr, .gx_wdata, .gx_ready, .gx_rdata,
         .rtc_pin_low, .swap_read, .display_req, .display_first, .line_start, .vram9_data, .vram9_reply,
         .firmware_present, .firmware_data, .firmware_addr,
@@ -273,4 +276,124 @@ module nds_bus (
             if (mem_ready && grant != 2) turn <= !grant[0];
         end
     end
+    // Diagnostic only. No path from the monitor to the machine.
+    // 100 MHz counter. Trigger on first ARM7 VRAM entry after boot.
+    logic [31:0] stamp;
+    logic [25:0] post_ticks;
+    logic armed, triggered, frozen, wrapped, missed;
+    logic [8:0] head, mark;
+    logic [1:0][31:0] tap_a, tap_d, tap_pc;
+    logic [1:0][3:0] tap_lanes;
+    logic [1:0] tap_req, tap_unmapped;
+    logic [21:0] flags, old_flags;
+    logic [1:0][31:0] old_read;
+    logic [1:0][15:0] old_port;
+    logic [1:0] last_read;
+    logic [31:0] stamp_q;
+    logic [1:0] take;
+    logic [1:0][31:0] meta;
+
+    always_ff @(posedge clk) begin
+        tap_a <= a;
+        tap_pc <= diag_pc;
+        tap_req <= transaction_valid & {2{bus_ce}};
+        tap_unmapped <= unmapped;
+        tap_lanes <= lanes;
+        for (int j=0; j<2; j++)
+            tap_d[j] <= |lanes[j] ? d[j] : response[j];
+        flags <= {wifi_irq,wifi_power,diag_if};
+        old_flags <= flags;
+        stamp_q <= stamp;
+    end
+    for (genvar n=0; n<2; n++) begin : sample_port
+        wire [31:0] adr = tap_a[n];
+        wire [15:0] low = adr[15:0];
+        wire wr = |tap_lanes[n];
+        wire radio_page = n==1 && adr[31:16]==16'h0480;
+        wire radio = radio_page && !adr[14];
+        wire ipc = adr==32'h04100000 || adr==32'h04000188 ||
+                   adr==32'h04000180 || adr==32'h04000184;
+        wire ctrl = adr==32'h04000304 || adr==32'h04000204 ||
+                    adr==32'h04000208 || adr==32'h04000210 ||
+                    adr==32'h04000214 || adr==32'h04000134 ||
+                    adr==32'h040001c0 || adr==32'h04000240;
+        wire watched = tap_req[n] && (radio || ipc || ctrl);
+        wire repeated = last_read[n] && old_port[n]==low && old_read[n]==tap_d[n];
+        // Ignore backup and firmware payload; record control and IPC MMIO only.
+        always_ff @(posedge clk) begin
+            take[n] <= watched && (wr || !repeated || adr==32'h04100000);
+            meta[n] <= {1'b0,n==1,radio_page,adr[20],tap_lanes[n],tap_unmapped[n],
+                        flags[21:20],flags[10*n+9 -: 5],low};
+            if (reset) last_read[n] <= 0;
+            else if (watched) begin
+                last_read[n] <= !wr;
+                old_read[n] <= tap_d[n];
+                old_port[n] <= low;
+            end
+        end
+    end
+    logic [1:0][31:0] data_q, pc_q;
+    logic [21:0] state_q;
+    logic changed, notice;
+    logic [31:0] when_q;
+    always_ff @(posedge clk) begin
+        pc_q <= tap_pc;
+        for (int n=0; n<2; n++)
+            data_q[n] <= tap_a[n]==32'h040001c0 ? {16'd0,tap_d[n][15:0]} : tap_d[n];
+        when_q <= stamp_q;
+        state_q <= flags;
+        changed <= flags!=old_flags;
+        notice <= armed && tap_pc[1][31:24]==8'h06;
+    end
+    // Accumulate both CPUs through a short arbitration pipeline. Keep
+    // simultaneous-side and IRQ observations visible even if a slot is lost.
+    wire fire = !triggered && notice;
+    wire event_hit = fire || |take || changed;
+    logic [127:0] event_q, block;
+    logic push;
+    wire [31:0] event_info = {1'b1, fire, take, 6'd0, state_q};
+    always_ff @(posedge clk) begin
+        if (fire || !(|take))
+            event_q <= {event_info,pc_q[0],pc_q[1],when_q};
+        else if (take[1]) event_q <= {meta[1],data_q[1],pc_q[1],when_q};
+        else event_q <= {meta[0],data_q[0],pc_q[0],when_q};
+        push <= event_hit && !frozen && !reset;
+        if (reset) begin
+            stamp <= 0;
+            armed <= 0;
+            triggered <= 0;
+            post_ticks <= 0;
+            missed <= 0;
+            frozen <= 0;
+            wrapped <= 0;
+            head <= 0;
+            mark <= 0;
+        end else begin
+            stamp <= stamp+1'b1;
+            if (stamp[30]) armed <= 1;
+            if (push) begin
+                head <= head+1'b1;
+                if (&head) wrapped <= 1;
+            end
+            if (fire) begin
+                triggered <= 1;
+                mark <= head+9'(push);
+                missed <= |take;
+            end else if (triggered && !frozen) begin
+                post_ticks <= post_ticks+1'b1;
+                if (&take) missed <= 1;
+                if (post_ticks==26'd29999999 || (push && head==mark+9'd382)) frozen <= 1;
+            end
+        end
+    end
+
+    // M20K is fully allocated. Write first, then read the frozen ring.
+    (* ramstyle = "MLAB, no_rw_check" *) logic [127:0] ring [0:511];
+    always_ff @(posedge clk) begin
+        if (push && !reset) ring[head] <= event_q;
+        block <= ring[diag_index[10:2]];
+    end
+    wire [31:0] header = {8'hdb,wrapped,missed,mark,head,4'd1};
+    assign diag_word = frozen && !push ? {block[32*diag_index[1:0] +: 32],header} : 64'd0;
+
 endmodule
