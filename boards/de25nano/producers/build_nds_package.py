@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build a DE25 DS computer with a separate game-card loader and capture window."""
 
+from functools import partial
 from pathlib import Path
 import sys
 
@@ -14,6 +15,7 @@ from boards.de25nano.producers.build_machine_package import ABI, Machine, Source
 from boards.de25nano.producers.build_menu_package import execution_environment, execution_inputs  # noqa: F401
 
 RECIPE = "boards/de25nano/producers/build_nds_package.py"
+SEED = 2
 MACHINE = Machine(
     recipe=RECIPE, directory="nds", core_id="fes.nds", rom_id=None,
     name="Nintendo DS", version="0.1.0", gpu_router="OFF",
@@ -36,12 +38,15 @@ def _authenticate_tools(root, *, cache_root=None):
     return MACHINE.authenticate(root, cache_root=cache_root)
 
 
-create_build_record = MACHINE.create_build_record
+create_build_record = partial(MACHINE.create_build_record, seed=SEED)
 manifest = MACHINE.manifest
-build = MACHINE.build
+build = partial(MACHINE.build, seed=SEED)
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not any(arg == "--seed" or arg.startswith("--seed=") for arg in argv):
+        argv.extend(["--seed", str(SEED)])
     MACHINE.main(__doc__, argv)
 
 
