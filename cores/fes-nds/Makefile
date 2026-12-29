@@ -226,6 +226,7 @@ diagnostic: check-bootstrap machine build/session/Vnds_session build/loader/Vnds
 	$(SIM) build/parquet.nds --frames 4 --stalls --trace --capture build/parquet.ppm > build/parquet.log
 	python3 -B sim/parquet.py --native build/parquet.ppm --trace build/parquet.log
 	build/session/Vnds_session build/probe.nds build/save.nds build/cube.nds build/cube.ppm build/panels.nds build/touch.nds build/parquet.nds build/parquet.ppm
+	build/session/Vnds_session --dsi-memory build/dsimem.nds
 	build/inspect build
 	python3 sim/save.py $(SIM) build/save.nds
 	python3 -B sim/flash.py $(SIM) build/flash.nds

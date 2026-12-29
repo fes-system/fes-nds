@@ -136,8 +136,9 @@ module nds_backing (
     // A RAM hit can acknowledge a DMA transfer on this same bus edge.
     // Undo the set hash on the resident tag so the late RAM address
     // needs just a line comparison, independent of the card address mux.
-    // RAM has zeroes in physical bits 29:23. Bits 22:13 are row[137:128].
-    wire [7:0] ram_set = row_index ^ {2'd0,row[137:132]} ^ {row[131:128],4'b0};
+    // RAM has zeroes in physical bits 29:25. The inverse hash includes bit 23
+    // for the upper DSi quarters.
+    wire [7:0] ram_set = row_index ^ {1'b0,row[138:132]} ^ {row[131:128],4'b0};
     wire ram_hit = sampled && row_present && {5'd0, mem_addr[24:5]} == {row[144:128], ram_set} &&
                    (paired || row_half == mem_addr[4]);
     assign mem_ready = firmware_ready && (done ? owner == RAM :

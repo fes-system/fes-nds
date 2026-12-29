@@ -37,9 +37,11 @@ struct SessionPort {
 #endif
 
 struct Session : SessionPort {
-    enum class Guest { Probe, Save, Cube, Panels, Beacon, Parquet };
+    enum class Guest { Probe, Save, Cube, Panels, Beacon, Parquet, DsiMemory };
     const Guest guest;
     Bytes ram = Bytes(0x435000), rom;
+    static constexpr uint32_t extra_base = 0x01400000, wram_a_base = 0x00440000;
+    Bytes extra, wram_a;
     // Bank B is independent of the HPS capture window even though the
     // first FV56 slot has the same relative offset as the GX store.
     static constexpr uint32_t gx_base = 0x00a00000, gx_size = 0x100000;
@@ -71,6 +73,10 @@ struct Session : SessionPort {
 
     Session(const std::string& path, Guest program) : guest(program) {
         Image image(read_file(path, Image::max_size));
+        if (guest == Guest::DsiMemory) {
+            extra.assign(12u << 20, 0xce);
+            wram_a.assign(256u << 10, 0xd7);
+        }
         if (guest == Guest::Probe) store(image.ram, 0x430018, word(image.ram, 0x400004));
         check(!(image.rom.size() & 3), "diagnostic alignment");
         rom.resize(image.rom.size());
@@ -345,6 +351,8 @@ struct Session : SessionPort {
 
     uint32_t read(uint32_t a) {
         if (a < ram.size()) return word(ram, a);
+        if (a >= extra_base && a-extra_base < extra.size()) return word(extra, a-extra_base);
+        if (a >= wram_a_base && a-wram_a_base < wram_a.size()) return word(wram_a, a-wram_a_base);
         if (a >= 0x00800000 && a < 0x00810000) return word(save, a-0x00800000);
         if (a >= 0x00900000 && a < 0x00940000) return word(flash, a-0x00900000);
         if (gx_address(a)) return word(gx, a-gx_base);
@@ -368,6 +376,10 @@ struct Session : SessionPort {
             else if (!dut.running && a >= 0x00900000 && a < 0x00940000)
                 store(flash,a-0x00900000,lanes[i],mask);
             else if (!dut.running && a >= 0x430000 && a < 0x435000) store(ram,a,lanes[i],mask);
+            else if (a >= extra_base && a-extra_base < extra.size())
+                store(extra, a-extra_base, lanes[i], mask);
+            else if (a >= wram_a_base && a-wram_a_base < wram_a.size())
+                store(wram_a, a-wram_a_base, lanes[i], mask);
             else if (a < 0x418000) store(ram, a, lanes[i], mask);
             else {
                 check(a >= 0x00800000 && a < 0x00810000, "write outside RAM or save");
@@ -529,7 +541,7 @@ struct Session : SessionPort {
         }
         std::cout << (guest == Guest::Probe ? "Probe" : guest == Guest::Save ? "Save" :
                       guest == Guest::Cube ? "Cube" : guest == Guest::Beacon ? "Beacon" :
-                      guest == Guest::Parquet ? "Parquet" : "Panels")
+                      guest == Guest::Parquet ? "Parquet" : guest == Guest::DsiMemory ? "DSi memory" : "Panels")
                   << " AXI clocks=" << clocks
                   << " CPU enables=" << cycles << " pixels=" << pixels << " samples=" << samples
                   << " line reads=" << reads << " writes=" << writes << " card lines=" << card
@@ -598,6 +610,15 @@ struct Session : SessionPort {
             check(host(0x40010000,0,false) == 3 && host(0x4001001c,0,false) == 0,
                   "missing Cube guest commits or geometry loss");
         }
+        if (guest == Guest::DsiMemory) {
+            const unsigned base = frame_base(frames);
+            for (unsigned y=0; y<192; ++y) for (unsigned x=0; x<512; x+=2)
+                check(word(hps,base+1600*y+2*x)==0x07e007e0, "DSi guest result");
+            check(word(ram,0x14000)==17, "DSi first quarter");
+            for (unsigned i=0; i<3; ++i)
+                check(word(extra,0x14000+i*0x400000)==18+i, "DSi extended quarter");
+            check(word(wram_a,0)==0x7109cafe, "DSi physical WRAM-A reply");
+        }
         if (guest == Guest::Cube || guest == Guest::Parquet)
             check_pixels(reference, frame_base(frames));
     }
@@ -628,6 +649,11 @@ int main(int argc, char** argv) try {
     std::make_unique<Session>(argv[1], Session::Guest::Beacon)->run();
     std::cout << "PASS GP hold/release, board loader, AXI boot, grant recovery, FV56, scanout, PCM2 and I2S\n";
 #else
+    if (argc == 3 && std::string(argv[1]) == "--dsi-memory") {
+        std::make_unique<Session>(argv[2], Session::Guest::DsiMemory)->run();
+        std::cout << "PASS DSi loader, Bank B AXI, WRAM-A and dual-panel FV56\n";
+        return 0;
+    }
     check(argc == 9, "usage: Vnds_session probe.nds save.nds cube.nds cube.ppm panels.nds touch.nds "
                      "parquet.nds parquet.ppm");
     std::make_unique<Session>(argv[1], Session::Guest::Probe)->run();
