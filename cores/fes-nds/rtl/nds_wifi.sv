@@ -50,6 +50,21 @@ module nds_wifi (
     logic [2:0] power_tx;
     logic off, pending, state_bit, started;
     logic [10:0] random_value, random_latch;
+    // Local readback while offline. No packet engine advances these cursors.
+    logic [6:0] mode_config;
+    logic [31:0] rx_address;
+    logic [31:0] rx_remaining;
+    logic [31:0] rx_hole;
+    logic [31:0] rx_skip;
+    logic [31:0] tx_address;
+    logic [31:0] tx_remaining;
+    logic [31:0] tx_hole;
+    logic [31:0] config_120;
+    logic [31:0] config_124;
+    logic [31:0] config_128;
+    logic [31:0] config_130;
+    logic [31:0] pre_beacon;
+    logic [31:0] config_140;
     logic [31:0] tx_control, aid, retry, rx_range, rx_crop;
     logic [47:0] mac, bssid;
     logic [15:0] rx_control, filter, timer_config;
@@ -219,9 +234,59 @@ module nds_wifi (
         end
     end
 
+    // Buffer and configuration latches survive W_MODE_RST bit 14.
+    always_ff @(posedge clk) begin
+        if (reset || (ce && !power)) begin
+            rx_address <= 0;
+            rx_remaining <= 0;
+            rx_hole <= 0;
+            rx_skip <= 0;
+            tx_address <= 0;
+            tx_remaining <= 0;
+            tx_hole <= 0;
+            config_120 <= 32'h48400048;
+            config_124 <= 0;
+            config_128 <= 0;
+            config_130 <= 32'h80640142;
+            pre_beacon <= 32'h0000ffff;
+            config_140 <= 32'h24430000;
+        end else if (ce && wr) case (port)
+            12'h058: begin
+                if (lo) rx_address[15:0] <= wdata[15:0] & 16'h1ffe;
+                if (hi) rx_address[31:16] <= wdata[31:16] & 16'h0fff;
+            end
+            12'h05c: if (lo) rx_remaining[15:0] <= wdata[15:0] & 16'h0fff;
+            12'h060: if (hi) rx_hole[31:16] <= wdata[31:16] & 16'h1ffe;
+            12'h064: if (lo) rx_skip[15:0] <= wdata[15:0] & 16'h0fff;
+            12'h068: if (lo) tx_address[15:0] <= wdata[15:0] & 16'h1ffe;
+            12'h06c: if (lo) tx_remaining[15:0] <= wdata[15:0] & 16'h0fff;
+            12'h074: begin
+                if (lo) tx_hole[15:0] <= wdata[15:0] & 16'h1ffe;
+                if (hi) tx_hole[31:16] <= wdata[31:16] & 16'h0fff;
+            end
+            12'h120: begin
+                if (lo) config_120[15:0] <= wdata[15:0] & 16'h81ff;
+                if (hi) config_120[31:16] <= wdata[31:16];
+            end
+            12'h124: if (lo) config_124[15:0] <= wdata[15:0];
+            12'h128: if (lo) config_128[15:0] <= wdata[15:0];
+            12'h130: begin
+                if (lo) config_130[15:0] <= wdata[15:0] & 16'h0fff;
+                if (hi) config_130[31:16] <= wdata[31:16] & 16'h8fff;
+            end
+            12'h134: if (lo) pre_beacon[15:0] <= wdata[15:0];
+            12'h140: begin
+                if (lo) config_140[15:0] <= wdata[15:0];
+                if (hi) config_140[31:16] <= wdata[31:16];
+            end
+            default: ;
+        endcase
+    end
+
     // W_MODE_RST bit 14 restores a subset of the configuration latches.
     always_ff @(posedge clk) begin
         if (reset || (ce && (!power || (mode_write && wdata[14])))) begin
+            mode_config <= 0;
             tx_control <= 0;
             mac <= 0;
             bssid <= 0;
@@ -234,6 +299,7 @@ module nds_wifi (
             filter2 <= 8;
             timer_config <= 16'h3f03;
         end else if (ce && wr) case (port)
+            12'h004: mode_config <= merged[22:16];
             12'h008: tx_control <= merged;
             12'h018: mac[31:0] <= merged;
             12'h01c: mac[47:32] <= merged[15:0];
@@ -256,7 +322,7 @@ module nds_wifi (
         if (ram_access) rdata = {hi_q,lo_q};
         if (regs) case (port)
             12'h000: rdata = 32'h1440;
-            12'h004: rdata = {16'd0,mode};
+            12'h004: rdata = {9'd0,mode_config,mode};
             12'h008: rdata = tx_control;
             12'h010: rdata = {enables,flags};
             12'h018: rdata = mac[31:0];
@@ -274,6 +340,13 @@ module nds_wifi (
             12'h048: rdata = {30'd0,power_misc};
             12'h050: rdata = rx_range;
             12'h054: rdata = {4'd0,rx_write,16'd0};
+            12'h058: rdata = rx_address;
+            12'h05c: rdata = rx_remaining;
+            12'h060: rdata = rx_hole;
+            12'h064: rdata = rx_skip;
+            12'h068: rdata = tx_address;
+            12'h06c: rdata = tx_remaining;
+            12'h074: rdata = tx_hole;
             12'h0bc: rdata = {31'd0,preamble};
             12'h0d0: rdata = {16'd0,filter};
             12'h0d4: rdata = {30'd0,config_d4};
@@ -285,6 +358,12 @@ module nds_wifi (
             12'h0f4: rdata = us_compare[63:32];
             12'h0f8: rdata = us_count[31:0];
             12'h0fc: rdata = us_count[63:32];
+            12'h120: rdata = config_120;
+            12'h124: rdata = config_124;
+            12'h128: rdata = config_128;
+            12'h130: rdata = config_130;
+            12'h134: rdata = pre_beacon;
+            12'h140: rdata = config_140;
             12'h158: rdata = {24'd0,bb_read};
             12'h15c: rdata = {15'd0,|bb_busy,8'd0,bb_read};
             12'h160: rdata = {16'd0,bb_mode};
