@@ -5,7 +5,7 @@
 // a fixed-point reciprocal for the interpolation weights.
 module nds_video_raster (
     input  logic clk, reset, ce,
-    input  logic [8:0] line,
+    input  logic [8:0] line, raster_line,
     input  logic [11:0] line_cycle,
     input  logic [2:0] phase,
     input  logic [8:0] read_x,
@@ -574,15 +574,14 @@ module nds_video_raster (
             if (ce) left[n] <= metadata(taps[n]);
         end
     end
-    wire [8:0] sy = line_cycle < 2124 ? line : line == 262 ? 9'd0 : line + 9'd1;
-    wire [1:0] row = sy[1:0];
+    wire [1:0] row = raster_line[1:0];
     wire [58:0] center = samples[row];
     wire [30:0] border = metadata(rear_cell);
     wire [3:0][30:0] neighbor = {
         sx == 0   ? border : left[row],
         sx == 255 ? border : metadata(taps[row]),
-        sy == 0   ? border : metadata(samples[row-2'd1]),
-        sy == 191 ? border : metadata(samples[row+2'd1])};
+        raster_line == 0   ? border : metadata(samples[row-2'd1]),
+        raster_line == 191 ? border : metadata(samples[row+2'd1])};
     logic [3:0] farther, different, exterior;
     for (genvar n=0; n<4; n++) begin : g_neighbor
         assign farther[n] = neighbor[n][23:0] > {center[34:20],center[58:50]};
