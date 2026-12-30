@@ -5,12 +5,13 @@
 #include <set>
 
 int main(int argc, char** argv) try {
-    bool probe = argc == 4 && std::string(argv[2]) == "--sector-probe";
-    check(argc == 2 || probe, "provide private DSi system directory [--sector-probe ARM7.bin]");
+    bool probe = argc == 5 && std::string(argv[2]) == "--reset-pair";
+    check(argc == 2 || probe, "provide private DSi system directory [--reset-pair ARM9.rom ARM7.rom]");
     const std::string dir = argv[1];
     Bytes ram(1u << 25);
     for (auto item : {std::pair{"dsi_bios9.bin", 0x520000}, {"dsi_bios7.bin", 0x530000},
                       {"bios9.bin", 0x434000}, {"bios7.bin", 0x430000}}) {
+        if (probe) continue;
         size_t size = item.second >= 0x520000 ? 65536 : item.second == 0x434000 ? 4096 : 16384;
         auto bios = read_file(dir + "/" + item.first, size);
         check(bios.size() == size, "incorrect BIOS size");
@@ -31,10 +32,11 @@ int main(int argc, char** argv) try {
     Bytes sector(512);
     uint32_t cached = ~0u;
     if (probe) {
-        auto program = read_file(argv[3], 65536);
-        std::fill_n(ram.begin()+0x530000,65536,0);
-        std::copy(program.begin(),program.end(),ram.begin()+0x530000);
-        store(ram,0x520000,0xeafffffe); // Original ARM9 idle loop.
+        for (int cpu=0; cpu<2; ++cpu) {
+            auto program = read_file(argv[3+cpu],65536);
+            check(program.size() == 65536, "reset ROM must be 64 KiB");
+            std::copy(program.begin(),program.end(),ram.begin()+0x520000+cpu*65536);
+        }
     }
     unsigned reads = 0;
     Vnds_machine dut;
@@ -91,7 +93,7 @@ int main(int argc, char** argv) try {
         }
         dut.clk = 1;
         dut.eval();
-        if (dut.fault || (probe && word(ram,512) == 1)) break;
+        if (dut.fault || (probe && word(ram,524) == 0x39444f4e)) break;
     }
     std::cout << "end PC9=0x" << std::hex << uint32_t(dut.pc) << " PC7=0x" << uint32_t(dut.pc>>32)
               << " fault=" << unsigned(dut.fault) << '\n';
@@ -104,9 +106,13 @@ int main(int argc, char** argv) try {
     check(first[0] && first[1], "both reset fetches required");
     std::cout << std::dec << "accepted eMMC reads=" << reads << '\n';
     if (probe) {
+        uint32_t sum = 0;
+        for (size_t i=0; i<512; i+=2) sum += sector[i] | uint32_t(sector[i+1])<<8;
+        check(word(ram,516) == 0x39524459 && word(ram,520) == sum &&
+              word(ram,524) == 0x39444f4e, "ARM9 did not verify ARM7 sector");
         check(!dut.fault && reads == 256 && word(ram,512) == 1 && cached == 512 &&
               std::equal(sector.begin(),sector.end(),ram.begin()), "ARM7 sector probe failed");
-        std::cout << "PASS ARM7 CMD17 full sector matched private NAND with stalls\n";
+        std::cout << "PASS open reset ROMs: ARM7 CMD17 returned 512 bytes, ARM9 checksum matched with stalls\n";
     }
     return probe ? 0 : (dut.fault ? 2 : 3);
 } catch (const std::exception& e) {

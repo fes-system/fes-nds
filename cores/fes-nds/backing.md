@@ -206,10 +206,12 @@ excludes its optional 64-byte metadata footer from addressable storage.
 The firmware trace stops on a processor exception or its clock budget.
 Neither termination is a successful menu boot.
 
-For a separate transport test, build `build/emmc7.bin` and pass
-`--sector-probe build/emmc7.bin` after the directory. This selects an
-original ARM7 reset program and an ARM9 idle loop. The guest uses CMD17
-and the 16-bit FIFO to copy sector one into main RAM. The runner checks
-the transfer status, the accepted reads with backpressure, and all 512
-bytes. Card initialization, identification, multiblock transfers, IRQ
-delivery and board-side firmware media staging remain open.
+Build the original GPL-3.0-or-later ROMs with `make dsi-reset-roms`.
+Pass `--reset-pair build/reset9.rom build/emmc7.rom` after the system
+directory. Each file is 64 KiB and has its own vector table. ARM9 enables
+16 MiB and signals ARM7. ARM7 reads NAND sector one using CMD17 and
+copies it to RAM. ARM9 computes the sector checksum and signals completion.
+The runner independently verifies the sector bytes, checksum and handshakes
+while injecting backpressure. Card initialization, identification,
+multiblock transfers, IRQ delivery, board-side staging and authenticated
+next-stage launch remain open.

@@ -309,7 +309,14 @@ build/firmware-reset/Vnds_machine: $(RTL) $(ARM) $(LOADER_HEADER) sim/firmware_r
 	$(VERILATOR) $(VFLAGS) $(SHARED_INCLUDE) --top-module nds_machine "-GFIRMWARE_RESET=1'b1" $(COMMON) --Mdir $(@D) \
 		-CFLAGS "-std=c++17 -I$(RUNTIME)/src" $(RTL) $(ARM) $(abspath sim/firmware_reset.cpp)
 
-build/emmc7.bin: diagnostic/emmc7.S | build/OWNER
-	$(CROSS)as -o build/emmc7.o $<
-	$(CROSS)ld -Ttext=0 -o build/emmc7.elf build/emmc7.o
-	$(CROSS)objcopy -O binary -j .text build/emmc7.elf $@
+# Original diagnostic reset pair. ROM windows are exactly 64 KiB.
+.PHONY: dsi-reset-roms
+dsi-reset-roms: build/reset9.rom build/emmc7.rom
+
+build/reset9.rom: RESET_BASE = 0xffff0000
+build/emmc7.rom: RESET_BASE = 0
+build/reset9.rom build/emmc7.rom: build/%.rom: diagnostic/%.S | build/OWNER
+	$(CROSS)as -o build/$*.o $<
+	$(CROSS)ld -Ttext=$(RESET_BASE) -o build/$*.elf build/$*.o
+	$(CROSS)objcopy -O binary -j .text build/$*.elf $@
+	python3 -c 'from pathlib import Path; import sys; p=Path(sys.argv[1]); data=p.read_bytes(); assert 32 <= len(data) <= 65536; p.write_bytes(data.ljust(65536, bytes(1)))' "$@"

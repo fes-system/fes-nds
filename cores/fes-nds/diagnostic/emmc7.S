@@ -4,6 +4,17 @@
 .arm
 .global _start
 _start:
+    b reset
+    .rept 7
+    b halt
+    .endr
+reset:
+    ldr r0, =0x02000204
+    ldr r2, =0x39524459
+wait9:
+    ldr r1, [r0]
+    cmp r1, r2
+    bne wait9
     ldr r0, =0x04004800
     mov r1, #1
     strh r1, [r0, #2]
