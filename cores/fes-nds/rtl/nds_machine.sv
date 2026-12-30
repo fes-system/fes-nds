@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Direct entry after loading both executable regions. The external memory
 // interface accepts a word at a rising edge with bus_ce && mem_valid && mem_ready.
-module nds_machine (
+module nds_machine #(parameter bit FIRMWARE_RESET = 0) (
     input logic dsi_memory,
     output logic gx_hold, gx_valid, gx_write,
     output logic [14:0] gx_addr,
@@ -60,7 +60,7 @@ module nds_machine (
             // while its external port belongs to the DMA controller.
             .clk, .reset, .ce(i == 0 ? ce && !sleeping && (!hold_cpu[i] || !valid[i]) :
                                        bus_ce && !hold_cpu[i]),
-            .reset_pc(entry[i]), .irq(irq[i]), .fiq(1'b0),
+            .reset_pc(FIRMWARE_RESET ? (i == 0 ? 32'hffff0000 : 32'd0) : entry[i]), .irq(irq[i]), .fiq(1'b0),
             .valid(valid[i]), .fetch(fetch[i]), .lock_next(lock_next[i]), .addr(cpu_addr[i]),
             .wdata(wdata[i]), .wstrb(wstrb[i]),
             .ready((phase || (i == 0 && (local9 || reply9))) && ready[i]), .rdata(rdata[i]),
@@ -70,7 +70,7 @@ module nds_machine (
     end
 
     wire unused = fetch[1];
-    nds_bus bus (
+    nds_bus #(.FIRMWARE_RESET(FIRMWARE_RESET)) bus (
         .dsi_memory,
         .gx_hold, .gx_valid, .gx_write, .gx_addr, .gx_wdata, .gx_ready, .gx_rdata,
         .rom_valid, .rom_addr, .rom_ready, .rom_rdata, .rom_size_code,

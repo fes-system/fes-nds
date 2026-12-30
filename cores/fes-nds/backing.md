@@ -191,3 +191,25 @@ signalling success on both screens. The board bench independently poisons
 and checks every byte of the extended backing before starting the CPUs.
 
 This direct-entry path has no firmware reset or NAND boot sequence.
+
+### Firmware reset bring-up
+
+The machine simulation target `build/firmware-reset/Vnds_machine` enables
+the firmware-reset configuration. The two processors start at their reset
+vectors. ARM7 and ARM9 see separate 64 KiB boot ROMs. ARM7 can retire either
+upper half or select the legacy ROM through the set-once SCFG_ROM bits.
+The external read port serves byte-addressed eMMC in this configuration.
+
+Run the simulation with a private system directory containing the legacy
+and DSi BIOS files, DSi flash and NAND. The runner opens NAND read-only and
+excludes its optional 64-byte metadata footer from addressable storage.
+The firmware trace stops on a processor exception or its clock budget.
+Neither termination is a successful menu boot.
+
+For a separate transport test, build `build/emmc7.bin` and pass
+`--sector-probe build/emmc7.bin` after the directory. This selects an
+original ARM7 reset program and an ARM9 idle loop. The guest uses CMD17
+and the 16-bit FIFO to copy sector one into main RAM. The runner checks
+the transfer status, the accepted reads with backpressure, and all 512
+bytes. Card initialization, identification, multiblock transfers, IRQ
+delivery and board-side firmware media staging remain open.

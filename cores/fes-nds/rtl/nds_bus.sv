@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // One bus enable per system tick. Port 0 is ARM9, port 1 ARM7. DMA can
 // preempt a CPU between requests, but never takes over a stalled request.
-module nds_bus (
+module nds_bus #(parameter bit FIRMWARE_RESET = 0) (
     input logic dsi_memory,
     output logic gx_hold, gx_valid, gx_write,
     output logic [14:0] gx_addr,
@@ -50,6 +50,8 @@ module nds_bus (
     output logic [14:0] top_rgb, bottom_rgb
 );
     logic expanded;
+    logic [1:0] rom9;
+    logic [2:0] rom7;
     logic [4:0][31:0] slot_map;
     logic [23:0] slot_protect;
     logic [1:0][2:0][31:0] bank_range;
@@ -102,9 +104,23 @@ module nds_bus (
         .clk, .reset, .ce(bus_ce), .power(wifi_power), .valid(io_sel[1]), .addr(a[1]),
         .wdata(d[1]), .wstrb(lanes[1]), .hit(wifi_hit), .irq(wifi_irq), .rdata(wifi_data)
     );
+    wire emmc_hit = FIRMWARE_RESET && a[1][31:9] == 23'h020024;
+    wire emmc_stall, emmc_request, cart_request;
+    wire [31:0] emmc_data, emmc_address, cart_address;
+    nds_emmc_reader storage (
+        .clk, .reset, .ce(bus_ce), .valid(io_sel[1] && emmc_hit),
+        .regnum(a[1][8:2]), .lanes(lanes[1]), .wdata(d[1]), .rdata(emmc_data),
+        .media_ready(rom_ready), .media_data(rom_rdata), .media_valid(emmc_request),
+        .media_addr(emmc_address), .stall(emmc_stall)
+    );
+    // The bring-up configuration has eMMC in the external read window and
+    // an empty cartridge slot. The regular cartridge configuration is static.
+    assign rom_valid = FIRMWARE_RESET ? emmc_request : cart_request;
+    assign rom_addr = FIRMWARE_RESET ? emmc_address : cart_address;
     nds_card card (
         .wifi_power, .speaker_power,
-        .rom_valid, .rom_addr, .rom_ready, .rom_rdata, .rom_size_code,
+        .rom_valid(cart_request), .rom_addr(cart_address), .rom_ready(FIRMWARE_RESET || rom_ready),
+        .rom_rdata(FIRMWARE_RESET ? 32'hffffffff : rom_rdata), .rom_size_code,
         .save_kind, .save_valid, .save_write, .save_incomplete, .save_addr, .save_wdata, .save_ready, .save_rdata, .rtc_bcd,
         .clk, .reset, .ce(bus_ce), .sleep_tick, .valid(io_sel), .addr(a), .wdata(d), .wstrb(lanes),
         .rtc_pin_low, .hit(card_hit), .dma_req(card_dma), .rdata(card_data), .events(card_events)
@@ -132,7 +148,7 @@ module nds_bus (
         .mem_rdata(audio_mapped ? mem_rdata : 0), .sample_valid, .left(dac_left), .right(dac_right)
     );
     nds_memory #(.ARM7(1)) audio_memory (
-        .addr(audio_addr), .wramcnt, .expanded, .slot_map, .bank_range(bank_range[1]),
+        .boot_rom(2'b10), .addr(audio_addr), .wramcnt, .expanded, .slot_map, .bank_range(bank_range[1]),
         .mapped(audio_mapped), .readonly(audio_ro), .offset(audio_offset)
     );
 
@@ -212,9 +228,22 @@ module nds_bus (
         wire [29:0] reg_word = a[i][31:2];
         wire mbk = reg_word >= 30'h1001010 && reg_word <= 30'h1001018;
         wire [3:0] reg_index = a[i][5:2];
-        assign dsi_hit[i] = dsi_memory && (scfg || mbk);
+        wire rom_control = FIRMWARE_RESET && reg_word == 30'h1001000;
+        assign dsi_hit[i] = dsi_memory && (scfg || mbk || rom_control);
+        if (i == 1) begin : bios_visibility
+            always_ff @(posedge clk) begin
+                if (reset) begin
+                    rom9 <= 0;
+                    rom7 <= 0;
+                end else if (bus_ce && io_sel[i] && done[i] && rom_control) begin
+                    if (lanes[i][0]) rom9 <= rom9 | d[i][1:0];
+                    if (lanes[i][1]) rom7 <= rom7 | d[i][10:8];
+                end
+            end
+        end
         always_comb begin
             dsi_read[i] = {16'b0,expanded,15'b0};
+            if (rom_control) dsi_read[i] = {21'd0,(i == 1 ? rom7 : 3'd0),6'd0,rom9};
             if (mbk) begin
                 case (reg_index)
                     0,1,2,3,4: dsi_read[i] = slot_map[reg_index[2:0]];
@@ -257,7 +286,7 @@ module nds_bus (
             end
         end
         nds_memory #(.ARM7(i==1)) memory (
-            .addr(a[i]), .wramcnt, .expanded, .slot_map, .bank_range(bank_range[i]),
+            .boot_rom(FIRMWARE_RESET ? (i == 0 ? rom9 : rom7[1:0]) : 2'b10), .addr(a[i]), .wramcnt, .expanded, .slot_map, .bank_range(bank_range[i]),
             .mapped, .readonly, .offset(offset[i])
         );
         // WRAMCNT may change on the other port during a memory wait.
@@ -266,8 +295,8 @@ module nds_bus (
         assign candidate[i] = presented && ram && !(readonly && |lanes[i]);
         assign mem_req[i] = candidate[i] && external_access;
         assign io_sel[i] = req[i] && !ram;
-        assign done[i] = req[i] && (mem_req[i] ? (grant == i && mem_ready) : !io_stall[i]);
-        wire [31:0] peripheral = dsi_hit[i] ? dsi_read[i] : io_hit[i] ? io_data[i] : dma_hit[i] ?
+        assign done[i] = req[i] && (mem_req[i] ? (grant == i && mem_ready) : !(io_stall[i] || (i == 1 && emmc_stall)));
+        wire [31:0] peripheral = i == 1 && emmc_hit ? emmc_data : dsi_hit[i] ? dsi_read[i] : io_hit[i] ? io_data[i] : dma_hit[i] ?
                           dma_read[i] : card_hit[i] ? card_data[i] : i == 1 && audio_hit ?
                           audio_data : i == 1 && wifi_hit ? wifi_data : boot_flag ? {31'd0, post[i]} : 0;
         assign response[i] = ram ? mem_rdata : peripheral;
@@ -295,7 +324,7 @@ module nds_bus (
         assign transaction_valid[i] = done[i] && io_sel[i];
         assign transaction_write[i] = |lanes[i];
         assign unmapped[i] = io_sel[i] && done[i] && !dsi_hit[i] && !io_hit[i] && !dma_hit[i] &&
-                             !card_hit[i] && !(i == 1 && (audio_hit || wifi_hit)) && !boot_flag;
+                             !card_hit[i] && !(i == 1 && (emmc_hit || audio_hit || wifi_hit)) && !boot_flag;
     end
 
     // Audio has priority. Use the other slots round-robin for CPU/DMA

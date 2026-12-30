@@ -5,6 +5,7 @@ module nds_memory #(parameter bit ARM7 = 0) (
     input logic [31:0] addr,
     input logic [1:0] wramcnt,
     input logic expanded,
+    input logic [1:0] boot_rom,
     input logic [4:0][31:0] slot_map,
     input logic [2:0][31:0] bank_range,
     output logic mapped, readonly,
@@ -65,6 +66,10 @@ module nds_memory #(parameter bit ARM7 = 0) (
                     end
                 end
             end
+        end else if (!boot_rom[1] && addr[31:16] == (ARM7 ? 16'h0000 : 16'hffff)) begin
+            mapped = !(boot_rom[0] && addr[15]);
+            readonly = 1;
+            offset = {8'h29,ARM7,addr[15:0]};
         end else if (ARM7 && addr < 32'h4000) begin
             offset = 25'h430000 | {11'b0,addr[13:0]};
             readonly = 1;

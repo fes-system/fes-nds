@@ -304,3 +304,12 @@ synth: build/fes_hps_ddr_guard.v
 .PHONY: session-sources
 session-sources: build/fes_hps_ddr_guard.v
 	@printf '%s\n' $(SESSION) $(SESSION_HEADERS)
+
+build/firmware-reset/Vnds_machine: $(RTL) $(ARM) $(LOADER_HEADER) sim/firmware_reset.cpp sim/image.h $(IMAGE_HEADERS) Makefile | build/OWNER
+	$(VERILATOR) $(VFLAGS) $(SHARED_INCLUDE) --top-module nds_machine "-GFIRMWARE_RESET=1'b1" $(COMMON) --Mdir $(@D) \
+		-CFLAGS "-std=c++17 -I$(RUNTIME)/src" $(RTL) $(ARM) $(abspath sim/firmware_reset.cpp)
+
+build/emmc7.bin: diagnostic/emmc7.S | build/OWNER
+	$(CROSS)as -o build/emmc7.o $<
+	$(CROSS)ld -Ttext=0 -o build/emmc7.elf build/emmc7.o
+	$(CROSS)objcopy -O binary -j .text build/emmc7.elf $@
