@@ -30,7 +30,8 @@ module nds_machine (
     output logic [3:0] mem_wstrb,
     output logic [31:0] mem_wdata,
     input logic mem_ready,
-    input logic [31:0] mem_rdata,
+    input logic [31:0] mem_rdata, arm9_ram_data,
+    output logic [2:0] arm9_word,
     input logic signed [11:0] mic_sample,
     input logic [11:0] keys, touch_x, touch_y,
     input logic pen_down, lid_closed,
@@ -69,6 +70,7 @@ module nds_machine (
         );
     end
 
+    assign arm9_word = cpu_addr[0][4:2];
     wire unused = fetch[1];
     nds_bus bus (
         .dsi_memory,
@@ -83,7 +85,7 @@ module nds_machine (
         .ready, .irq, .unmapped, .hold_cpu, .rdata, .dtcm_enable(cp15_control[0][16]),
         .dtcm_load(cp15_control[0][17]), .itcm_load(cp15_control[0][19]),
         .itcm_enable(cp15_control[0][18]), .cp15_dtcm(cp15_dtcm[0]), .cp15_itcm(cp15_itcm[0]),
-        .mem_valid, .mem_addr, .mem_wstrb, .mem_wdata, .mem_ready, .mem_rdata,
+        .mem_valid, .mem_addr, .mem_wstrb, .mem_wdata, .mem_ready, .mem_rdata, .arm9_ram_data,
         .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
         .sample_valid, .left, .right,
         .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb

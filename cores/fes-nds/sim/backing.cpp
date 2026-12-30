@@ -80,6 +80,7 @@ struct Bench {
     }
 
     void tick(bool enable=true, unsigned allow=all, bool wrong_last=false) {
+        d.arm9_word = (d.mem_addr >> 2) & 7;
         d.clk=0;
         if (d.axi_reset) {
             ar=aw=w=gx_burst=lower=false;
@@ -188,7 +189,10 @@ struct Bench {
             if (d.mem_wstrb) {
                 reference.store(a,d.mem_wdata,d.mem_wstrb);
                 check(external.word(a)==reference.word(a),"premature RAM write ack or wrong byte mask");
-            } else check(d.mem_rdata==reference.word(a),"RAM word");
+            } else {
+                check(d.mem_rdata==reference.word(a),"RAM word");
+                check(d.arm9_ram_data==reference.word(a),"ARM9 RAM word");
+            }
             ++nr;
         }
         if (d.bus_ce && c) {

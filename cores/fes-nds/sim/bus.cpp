@@ -41,7 +41,7 @@ struct Bus {
         d.reset = 1;
         d.itcm_load = d.dtcm_load = d.lock_next = 0;
         d.ce = d.valid = d.fetch9 = d.thumb_low9 = d.cpu_ce = d.wstrb = d.mem_ready = 0;
-        d.addr = d.wdata = d.mem_rdata = 0;
+        d.addr = d.wdata = d.mem_rdata = d.arm9_ram_data = 0;
         d.itcm_enable = d.dtcm_enable = d.cp15_dtcm = d.cp15_itcm = 0;
         d.rom_size_code = 0x1f;
         d.save_kind = 0;
@@ -102,6 +102,7 @@ struct Bus {
         if (d.mem_valid) {
             check((d.mem_addr & 3) == 0, "unaligned external request");
             d.mem_rdata = ram(d.mem_addr);
+            d.arm9_ram_data = ram((d.mem_addr & ~31u) | (a.addr & 28u));
             d.eval();
             held = {d.mem_addr, d.mem_wdata, d.mem_wstrb};
             if (ready && active && d.mem_wstrb) {

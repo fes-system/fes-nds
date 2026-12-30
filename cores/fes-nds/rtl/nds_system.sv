@@ -39,7 +39,8 @@ module nds_system (
     logic save_valid, save_ready, save_write, firmware_ready;
     logic [24:0] mem_addr;
     logic [3:0] mem_wstrb;
-    logic [31:0] mem_rdata, mem_wdata, rom_addr, rom_rdata;
+    logic [2:0] arm9_word;
+    logic [31:0] arm9_ram_data, mem_rdata, mem_wdata, rom_addr, rom_rdata;
     logic [19:0] save_addr;
     logic [17:0] firmware_addr;
     logic [7:0] save_rdata, save_wdata, firmware_data;
@@ -60,7 +61,7 @@ module nds_system (
         .rom_valid, .rom_addr, .rom_ready, .rom_rdata, .rom_size_code,
         .save_valid, .save_write, .save_incomplete, .save_kind, .save_addr, .save_wdata, .save_ready, .save_rdata,
         .firmware_present, .firmware_addr, .firmware_data, .rtc_bcd,
-        .bus_ce, .mem_valid, .mem_ready, .mem_addr, .mem_wstrb, .mem_wdata, .mem_rdata,
+        .bus_ce, .mem_valid, .mem_ready, .mem_addr, .mem_wstrb, .mem_wdata, .mem_rdata, .arm9_word, .arm9_ram_data,
         .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
         .sample_valid, .left, .right, .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb,
         .thumb, .fault, .unmapped, .pc, .fault_op, .transaction_valid, .transaction_write,
@@ -69,7 +70,7 @@ module nds_system (
     nds_backing backing (
         .gx_valid, .gx_write, .gx_addr, .gx_wdata, .gx_ready, .gx_rdata,
         .clk, .reset(backing_reset), .axi_reset, .bus_ce,
-        .mem_valid, .mem_addr, .mem_wstrb, .mem_wdata, .mem_ready, .mem_rdata,
+        .mem_valid, .mem_addr, .mem_wstrb, .mem_wdata, .mem_ready, .mem_rdata, .arm9_word, .arm9_ram_data,
         .rom_valid, .rom_addr, .rom_bytes, .rom_ready, .rom_rdata,
         .save_valid, .save_write, .save_addr, .save_wdata, .save_ready, .save_rdata,
         .firmware_present, .firmware_addr, .firmware_ready, .firmware_data,

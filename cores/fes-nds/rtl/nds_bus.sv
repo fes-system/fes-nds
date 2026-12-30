@@ -39,7 +39,7 @@ module nds_bus (
     output logic [3:0] mem_wstrb,
     output logic [31:0] mem_wdata,
     input logic mem_ready,
-    input logic [31:0] mem_rdata,
+    input logic [31:0] mem_rdata, arm9_ram_data,
     input logic signed [11:0] mic_sample,
     input logic [11:0] keys, touch_x, touch_y,
     input logic pen_down, lid_closed,
@@ -314,7 +314,7 @@ module nds_bus (
             end
             assign ready[i] = reply9 || (local9 ? local_ready : done[i] && !use_dma[i] && !read_io);
             assign rdata[i] = reply9 ? payload : local9 ? local_data :
-                              vram9_reply ? vram9_data : mem_rdata;
+                              vram9_reply ? vram9_data : arm9_ram_data;
         end else begin : arm7
             assign ready[i] = done[i] && !use_dma[i];
             assign rdata[i] = response[i];
