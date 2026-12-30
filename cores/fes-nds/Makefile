@@ -163,6 +163,9 @@ build/cube.nds build/overload.nds build/parquet.nds build/gxdma.nds build/wdepth
 	python3 diagnostic/image.py $< build/arm7.bin $@
 
 # A trimmed 32 MiB card. The seven-byte marker starts at 0x004001f8.
+build/handoff.nds: build/handoff9.bin build/handoff7.bin diagnostic/image.py
+	python3 diagnostic/image.py $< build/handoff7.bin $@ --dsi-handoff
+
 build/dsimem.nds: build/dsimem9.bin build/dsimem7.bin diagnostic/image.py
 	python3 diagnostic/image.py $< build/dsimem7.bin $@ --dsi-memory
 
@@ -220,13 +223,14 @@ build/loader/Vnds_loader: $(RTL) $(ARM) $(LOADER_HEADER) sim/loader.cpp sim/imag
 	$(VERILATOR) $(VFLAGS) $(SHARED_INCLUDE) --top-module nds_loader $(COMMON) --Mdir $(@D) \
 		-CFLAGS "-std=c++17 -I$(RUNTIME)/src" $(RTL) $(ARM) $(abspath sim/loader.cpp)
 
-diagnostic: check-bootstrap machine build/session/Vnds_session build/loader/Vnds_loader
+diagnostic: check-bootstrap machine build/handoff.nds build/session/Vnds_session build/loader/Vnds_loader
 	build/loader/Vnds_loader build/probe.nds
 	$(SIM) build/cube.nds --cube --capture build/cube.ppm
 	$(SIM) build/parquet.nds --frames 4 --stalls --trace --capture build/parquet.ppm > build/parquet.log
 	python3 -B sim/parquet.py --native build/parquet.ppm --trace build/parquet.log
 	build/session/Vnds_session build/probe.nds build/save.nds build/cube.nds build/cube.ppm build/panels.nds build/touch.nds build/parquet.nds build/parquet.ppm
 	build/session/Vnds_session --dsi-memory build/dsimem.nds
+	build/session/Vnds_session --dsi-handoff build/handoff.nds
 	build/inspect build
 	python3 sim/save.py $(SIM) build/save.nds
 	python3 -B sim/flash.py $(SIM) build/flash.nds

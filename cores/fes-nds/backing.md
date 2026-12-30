@@ -190,4 +190,12 @@ its own windows and locks the slot registers. ARM9 verifies protection before
 signalling success on both screens. The board bench independently poisons
 and checks every byte of the extended backing before starting the CPUs.
 
-This direct-entry path has no firmware reset or NAND boot sequence.
+The cartridge handoff test uses unit code 2. ARM9 starts in the base
+cartridge program and reads its extra section in the fourth main RAM quarter.
+ARM7 checks its own extra section through a header-selected WRAM-A mapping.
+The test requires the DSi boot flag and both green displays. Its two data
+words and flag match a direct launch in melonDS revision 068ef39.
+
+The stopped loader admits extended RAM accesses once the card header has
+selected DSi memory. The host writes the extra sections after the initial
+clear. This direct-entry path has no firmware reset or NAND boot sequence.
