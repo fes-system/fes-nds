@@ -2,6 +2,7 @@
 // Independent sparse memory images on the AXI and guest sides. All traffic
 // and checks use public ports, including cache residency and reset checks.
 #include "Vnds_backing.h"
+#include "Vnds_backing___024root.h"
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -80,6 +81,9 @@ struct Bench {
     }
 
     void tick(bool enable=true, unsigned allow=all, bool wrong_last=false) {
+        unsigned index = (d.mem_addr >> 2) & 7;
+        unsigned other = index ^ 1;
+        d.cpu_word = (other << 3) | index;
         d.clk=0;
         if (d.axi_reset) {
             ar=aw=w=gx_burst=lower=false;
@@ -188,7 +192,14 @@ struct Bench {
             if (d.mem_wstrb) {
                 reference.store(a,d.mem_wdata,d.mem_wstrb);
                 check(external.word(a)==reference.word(a),"premature RAM write ack or wrong byte mask");
-            } else check(d.mem_rdata==reference.word(a),"RAM word");
+            } else {
+                check(d.mem_rdata==reference.word(a) && uint32_t(d.cpu_ram_data)==reference.word(a),
+                      "shared and ARM9 RAM word");
+                // An AXI miss replies to the granted request on both outputs.
+                // A cache hit selects the adjacent word on the ARM7 output.
+                check(uint32_t(d.cpu_ram_data >> 32)==(d.rootp->nds_backing__DOT__done ?
+                      reference.word(a) : reference.word(a ^ 4u)), "independent ARM7 RAM word");
+            }
             ++nr;
         }
         if (d.bus_ce && c) {

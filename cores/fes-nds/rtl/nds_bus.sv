@@ -40,6 +40,7 @@ module nds_bus (
     output logic [31:0] mem_wdata,
     input logic mem_ready,
     input logic [31:0] mem_rdata,
+    input logic [1:0][31:0] cpu_ram_data,
     input logic signed [11:0] mic_sample,
     input logic [11:0] keys, touch_x, touch_y,
     input logic pen_down, lid_closed,
@@ -314,10 +315,10 @@ module nds_bus (
             end
             assign ready[i] = reply9 || (local9 ? local_ready : done[i] && !use_dma[i] && !read_io);
             assign rdata[i] = reply9 ? payload : local9 ? local_data :
-                              vram9_reply ? vram9_data : mem_rdata;
+                              vram9_reply ? vram9_data : cpu_ram_data[i];
         end else begin : arm7
             assign ready[i] = done[i] && !use_dma[i];
-            assign rdata[i] = response[i];
+            assign rdata[i] = ram ? cpu_ram_data[i] : peripheral;
         end
         assign transaction_addr[i] = a[i];
         assign transaction_valid[i] = done[i] && io_sel[i];

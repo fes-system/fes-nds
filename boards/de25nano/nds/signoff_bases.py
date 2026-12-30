@@ -7,16 +7,17 @@ belongs here, even if it names one of the same registers.
 """
 import re
 
+from boards.de25nano.scanout import nds_bank
 from boards.de25nano.scanout.machine_findings import E, advisory
 
 TABLE = 'boards/de25nano/nds/signoff_bases.py'
 TOGGLE_ASSIGNMENT = ()
 SOURCES = {
     'boards/de25nano/nds/nds_host_port.sv': '7e10172ca35c0328d0dc83f50f5c0b8c86c9cc990d319ea645feeb9c5fd74dac',
-    'cores/fes-nds/rtl/nds_backing.sv': '30993cd463d7a0d8e5ae393f7c72e648a1675cbbe0d512a677ea8a053cb11722',
+    'cores/fes-nds/rtl/nds_backing.sv': 'b12d4d81cc18e696e229ea98f6d9182a84ef357183ca61489c3489b24e8badda',
     'cores/fes-nds/rtl/nds_loader.sv': 'a63eccec2bfa299d1fc41727155de0a3fd474cbd7856a1330d495a5e39562b52',
-    'cores/fes-nds/rtl/nds_machine.sv': '24111a04c1b1a5a125a6ff1c7d27ba3c4fd4e4ec84efba004c3b3884f9fe8649',
-    'cores/fes-nds/rtl/nds_system.sv': 'ea7812535a81549ea0dbdc329e5bbcf0a52f8a0a945a563e17f9cd6a5c20a29d',
+    'cores/fes-nds/rtl/nds_machine.sv': '2461ec11d392538ae882906dc98374190be9b8ed87bec89a48ee00b6f719b667',
+    'cores/fes-nds/rtl/nds_system.sv': '85840f081a7544e411d82992bb43601e0f3e451ac73c90a9530e730d1eddf629',
     'boards/de25nano/nds/nds_session.sv': '996dc947fbf6be56ad0c3359dcc9d79e46b855a1b75451db6a7f9e624a9e47c4',
     'boards/de25nano/nds/nds_emif.sv': '0d2c8f8247717b0905730f8e57a86cfc7579883797e9ebf7c8d3b6ea60a1de95',
     'boards/de25nano/nds/fes_de25_nds.sv': '2825c6947108d5ff479ad144aa28225d7542bd72169f436b9d41bf7a367d7a1f',
@@ -96,7 +97,10 @@ BASES = (
     _tension('nds-port-reset', re.escape('fpga_ddr|bank|port_reset|sync_regs[1]~') + _BLOCK_INPUT),
     # Synchronous card unit-code latch. Its fitted copies select the DSi
     # address and register decoders. This placement finding has no SDC exception.
-    _tension('nds-loader-dsi-memory', _LOADER + r'dsi_memory(?:~DUPLICATE_Duplicate(?:_[1-5])?|~_Duplicate(?:_[1-5])?)?'),
+    _tension('nds-loader-dsi-memory', _LOADER + r'dsi_memory(?:~DUPLICATE)?'),
+    # The Bank B receipt identifies each fitted replica in the report
+    # and checks its CMP clock and data source before package admission.
+    _tension('nds-loader-dsi-mode-replica', nds_bank.MODE_COPY.pattern),
     _tension('nds-loader', _LOADER +
              r'(?:running|memory_fault|state\.IDLE|firmware_present|rom_bytes\[(?:[2-9]|[12]\d)\]|save_kind\[[0-2]\]|'
              r'i155[12]|Mux_5)(?:~[A-Za-z0-9_.]+)?'),

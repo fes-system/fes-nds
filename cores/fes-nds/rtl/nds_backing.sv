@@ -9,6 +9,8 @@ module nds_backing (
     input  logic [31:0] mem_wdata,
     output logic mem_ready,
     output logic [31:0] mem_rdata,
+    input logic [1:0][2:0] cpu_word,
+    output logic [1:0][31:0] cpu_ram_data,
     input  logic rom_valid,
     input  logic [31:0] rom_addr,
     input  logic [29:0] rom_bytes,
@@ -153,6 +155,13 @@ module nds_backing (
     wire [2:0] ram_word = {row_half ^ mem_addr[4],mem_addr[3:2]};
     wire [2:0] card_word = {!current,request_addr[3:2]};
     wire [31:0] card_data = line_data[{card_word,5'd0}+:32];
+    // RAM translation preserves the line's word index on both CPUs. A CPU
+    // selects its own word alongside arbitration and consumes the result
+    // only when its shared transfer completes. Misses use the AXI reply.
+    for (genvar i=0; i<2; i++) begin : cpu_read
+        wire [2:0] word_index = {row_half ^ cpu_word[i][2],cpu_word[i][1:0]};
+        assign cpu_ram_data[i] = done ? reply : line_data[{word_index,5'd0}+:32];
+    end
     assign mem_rdata = done ? reply : line_data[{ram_word,5'd0}+:32];
     assign rom_rdata = (done ? reply : open_bus ? 32'hffffffff : card_data) | (final_word ? rom_fill : 0);
     assign save_rdata = done ? reply[7:0] : card_data[{request_addr[1:0],3'd0}+:8];

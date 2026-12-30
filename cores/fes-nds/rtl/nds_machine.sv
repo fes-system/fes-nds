@@ -31,6 +31,8 @@ module nds_machine (
     output logic [31:0] mem_wdata,
     input logic mem_ready,
     input logic [31:0] mem_rdata,
+    output logic [1:0][2:0] cpu_word,
+    input logic [1:0][31:0] cpu_ram_data,
     input logic signed [11:0] mic_sample,
     input logic [11:0] keys, touch_x, touch_y,
     input logic pen_down, lid_closed,
@@ -55,6 +57,7 @@ module nds_machine (
     logic [1:0][31:0] cpu_addr, wdata, rdata;
     logic [1:0][3:0] wstrb;
     for (genvar i = 0; i < 2; i++) begin : cpu
+        assign cpu_word[i] = cpu_addr[i][4:2];
         fes_arm #(.ARMV5(i==0)) processor (
             // ARM9 can retire internal cycles and access private TCM
             // while its external port belongs to the DMA controller.
@@ -83,7 +86,7 @@ module nds_machine (
         .ready, .irq, .unmapped, .hold_cpu, .rdata, .dtcm_enable(cp15_control[0][16]),
         .dtcm_load(cp15_control[0][17]), .itcm_load(cp15_control[0][19]),
         .itcm_enable(cp15_control[0][18]), .cp15_dtcm(cp15_dtcm[0]), .cp15_itcm(cp15_itcm[0]),
-        .mem_valid, .mem_addr, .mem_wstrb, .mem_wdata, .mem_ready, .mem_rdata,
+        .mem_valid, .mem_addr, .mem_wstrb, .mem_wdata, .mem_ready, .mem_rdata, .cpu_ram_data,
         .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
         .sample_valid, .left, .right,
         .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb
