@@ -327,13 +327,13 @@ module nds_bus (
     // Audio has priority. Use the other slots round-robin for CPU/DMA
     // traffic and lock the grant through waits.
     wire sound_access = audio_req && audio_ram;
-    // Consider both candidates in parallel with ARM9 TCM decode.
-    // Select ARM7 last so a late private hit need not pass through
-    // the audio and held-address muxes on the way to the cache.
+    // Pick the address without waiting for the ARM9 private-memory decode.
+    // If its candidate resolves to TCM, give the unused turn to ARM7 on
+    // the following bus edge. An idle beat must never reach backing RAM.
     wire slot7 = !locked && !sound_access && candidate[1];
-    wire take7 = slot7 && (turn || !candidate[0] || private9);
+    wire take7 = slot7 && (turn || !candidate[0]);
     assign grant = locked ? owner : {sound_access,take7};
-    assign mem_valid = !reset && (locked || sound_access || |mem_req);
+    assign mem_valid = !reset && (locked || sound_access || take7 || mem_req[0]);
     assign mem_addr = take7 ? offset[1] : locked ? saved_addr :
                       sound_access ? audio_offset : offset[0];
     assign mem_wstrb = grant[0] ? lanes[1] : grant[1] ? audio_strobe : lanes[0];
@@ -345,6 +345,8 @@ module nds_bus (
             owner <= 0;
             locked <= 0;
             saved_addr <= 0;
+        end else if (bus_ce && slot7 && !mem_valid) begin
+            turn <= 1;
         end else if (bus_ce && mem_valid) begin
             owner <= grant;
             // A successful SWP read reserves its physical word for the
