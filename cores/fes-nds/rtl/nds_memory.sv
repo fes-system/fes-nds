@@ -5,11 +5,33 @@ module nds_memory #(parameter bit ARM7 = 0) (
     input logic [31:0] addr,
     input logic [1:0] wramcnt,
     input logic expanded,
-    input logic [31:0] slots_a, range_a,
+    input logic [4:0][31:0] slot_map,
+    input logic [2:0][31:0] bank_range,
     output logic mapped, readonly,
     output logic [24:0] offset
 );
-    wire unused = &{1'b0, range_a[31:29], range_a[19:14], range_a[3:0]};
+    wire [31:0] range_a = bank_range[0], slots_a = slot_map[0];
+    wire unused_a = &{1'b0,range_a[31:29],range_a[19:14],range_a[3:0]};
+    wire [1:0] bc_window, bc_hit;
+    wire [1:0][24:0] bc_offset;
+    for (genvar bank=0; bank<2; bank++) begin : bc
+        wire [31:0] window = bank_range[bank+1];
+        wire [63:0] slots = {slot_map[2+2*bank],slot_map[1+2*bank]};
+        wire unused_bc = &{1'b0,window[31:29],window[18:14],window[2:0],(slots & 64'h6060606060606060)};
+        wire [2:0] slot = addr[17:15] & (3'd7 >> (3'd3 - {1'b0,window[13:12]}));
+        assign bc_window[bank] = addr[23:15] >= window[11:3] && {1'b0,addr[23:15]} < window[28:19];
+        logic [7:0] hits;
+        for (genvar n=0; n<8; n++) begin : match_slot
+            assign hits[n] = slots[8*n+7] && slots[8*n+:2] == {1'b0,ARM7} && slots[8*n+2+:3] == slot;
+        end
+        assign bc_hit[bank] = |hits;
+        logic [2:0] physical;
+        always_comb begin
+            physical = 0;
+            for (int n=7; n>=0; n--) if (hits[n]) physical = 3'(n);
+        end
+        assign bc_offset[bank] = {7'(18+bank),physical,addr[14:0]};
+    end
     always_comb begin
         mapped = 1;
         readonly = 0;
@@ -25,6 +47,12 @@ module nds_memory #(parameter bit ARM7 = 0) (
             else begin
                 offset = 25'h410000 | {10'b0,addr[14:0]};
                 if (wramcnt == 1 || wramcnt == 2) offset[14] = wramcnt[0] ^ ARM7;
+            end
+            for (int bank=1; bank>=0; bank--) begin
+                if (bc_window[bank]) begin
+                    mapped = bc_hit[bank];
+                    offset = bc_offset[bank];
+                end
             end
             if ({1'b0,addr[23:16]} >= {1'b0,range_a[11:4]} &&
                 {1'b0,addr[23:16]} < range_a[28:20]) begin

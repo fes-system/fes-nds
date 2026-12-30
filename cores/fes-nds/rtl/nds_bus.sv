@@ -50,8 +50,9 @@ module nds_bus (
     output logic [14:0] top_rgb, bottom_rgb
 );
     logic expanded;
-    logic [31:0] slots_a;
-    logic [1:0][31:0] range_a;
+    logic [4:0][31:0] slot_map;
+    logic [23:0] slot_protect;
+    logic [1:0][2:0][31:0] bank_range;
     logic [1:0] dsi_hit;
     logic [1:0][31:0] dsi_read;
     logic [1:0] dma_active, queued, use_dma, cpu_wait, req, done;
@@ -131,7 +132,7 @@ module nds_bus (
         .mem_rdata(audio_mapped ? mem_rdata : 0), .sample_valid, .left(dac_left), .right(dac_right)
     );
     nds_memory #(.ARM7(1)) audio_memory (
-        .addr(audio_addr), .wramcnt, .expanded, .slots_a, .range_a(range_a[1]),
+        .addr(audio_addr), .wramcnt, .expanded, .slot_map, .bank_range(bank_range[1]),
         .mapped(audio_mapped), .readonly(audio_ro), .offset(audio_offset)
     );
 
@@ -208,32 +209,55 @@ module nds_bus (
         );
         assign events[i] = card_events[i] | {7'd0, (i == 1 && wifi_irq), 12'd0, dma_irq[i], 8'd0};
         wire scfg = {a[i][31:2],2'b00} == 32'h04004008;
-        wire mbk1 = {a[i][31:2],2'b00} == 32'h04004040;
-        wire mbk6 = {a[i][31:2],2'b00} == 32'h04004054;
-        assign dsi_hit[i] = dsi_memory && (scfg || mbk1 || mbk6);
-        assign dsi_read[i] = mbk1 ? slots_a : mbk6 ? range_a[i] : {16'b0,expanded,15'b0};
-        wire ctrl_write = dsi_memory && bus_ce && io_sel[i] && done[i];
-        if (i==0) begin : global_map
-            always_ff @(posedge clk) begin
-                if (reset) begin
-                    expanded <= 0;
-                    slots_a <= 0;
-                end else if (ctrl_write) begin
-                    if (scfg && lanes[i][1]) expanded <= d[i][15:14] == 2;
-                    if (mbk1)
-                        for (int k=0;k<4;k++) if (lanes[i][k])
-                            slots_a[k*8+:8] <= d[i][k*8+:8] & 8'h8d;
-                end
+        wire [29:0] reg_word = a[i][31:2];
+        wire mbk = reg_word >= 30'h1001010 && reg_word <= 30'h1001018;
+        wire [3:0] reg_index = a[i][5:2];
+        assign dsi_hit[i] = dsi_memory && (scfg || mbk);
+        always_comb begin
+            dsi_read[i] = {16'b0,expanded,15'b0};
+            if (mbk) begin
+                case (reg_index)
+                    0,1,2,3,4: dsi_read[i] = slot_map[reg_index[2:0]];
+                    5: dsi_read[i] = bank_range[i][0];
+                    6: dsi_read[i] = bank_range[i][1];
+                    7: dsi_read[i] = bank_range[i][2];
+                    default: dsi_read[i] = {8'd0,slot_protect};
+                endcase
             end
         end
-        always_ff @(posedge clk) begin
-            if (reset) range_a[i] <= 0;
-            else if (ctrl_write && mbk6)
-                for (int k=0;k<4;k++) if (lanes[i][k])
-                    range_a[i][k*8+:8] <= d[i][k*8+:8] & (8'(32'h1ff03ff0 >> (8*k)));
+        wire ctrl_write = dsi_memory && bus_ce && io_sel[i] && done[i];
+        if (i == 0) begin : global_map
+            always_ff @(posedge clk)
+                if (reset) expanded <= 0;
+                else if (ctrl_write && scfg && lanes[i][1]) expanded <= d[i][15:14] == 2;
+            for (genvar n=0; n<5; n++) begin : slot_word
+                for (genvar k=0; k<4; k++) begin : slot_byte
+                    localparam int LOCK_BIT = n == 0 ? k : 4 + 4*n + k;
+                    always_ff @(posedge clk)
+                        if (reset) slot_map[n][8*k+:8] <= 0;
+                        else if (ctrl_write && mbk && reg_index == n && lanes[i][k] && !slot_protect[LOCK_BIT])
+                            slot_map[n][8*k+:8] <= d[i][8*k+:8] & (n == 0 ? 8'h8d : 8'h9f);
+                end
+            end
+        end else begin : protect_map
+            for (genvar k=0; k<3; k++) begin : protect_byte
+                always_ff @(posedge clk)
+                    if (reset) slot_protect[8*k+:8] <= 0;
+                    else if (ctrl_write && mbk && reg_index == 8 && lanes[i][k])
+                        slot_protect[8*k+:8] <= d[i][8*k+:8] & (k == 0 ? 8'h0f : 8'hff);
+            end
+        end
+        for (genvar n=0; n<3; n++) begin : local_range
+            localparam logic [31:0] MASK = n == 0 ? 32'h1ff03ff0 : 32'h1ff83ff8;
+            for (genvar k=0; k<4; k++) begin : range_byte
+                always_ff @(posedge clk)
+                    if (reset) bank_range[i][n][8*k+:8] <= 0;
+                    else if (ctrl_write && mbk && reg_index == 5+n && lanes[i][k])
+                        bank_range[i][n][8*k+:8] <= d[i][8*k+:8] & MASK[8*k+:8];
+            end
         end
         nds_memory #(.ARM7(i==1)) memory (
-            .addr(a[i]), .wramcnt, .expanded, .slots_a, .range_a(range_a[i]),
+            .addr(a[i]), .wramcnt, .expanded, .slot_map, .bank_range(bank_range[i]),
             .mapped, .readonly, .offset(offset[i])
         );
         // WRAMCNT may change on the other port during a memory wait.

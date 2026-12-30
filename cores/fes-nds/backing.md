@@ -169,17 +169,25 @@ The original dual-CPU `dsimem.nds` diagnostic uses the DS direct-entry
 bootstrap with unit code 3. It starts with 4 MiB mirrored, then ARM9 selects
 16 MiB via SCFG_EXT9 bits 14–15. The first quarter stays at offset zero.
 The upper three quarters occupy Bank B offsets 0x01400000–0x01ffffff.
-The 0x0c and 0x0d guest windows mirror the expanded map. WRAM-A occupies
-0x00440000–0x0047ffff. MBK1 selects each physical bank's owner and slot,
-and MBK6 gives each CPU its own WRAM-A window.
+The 0x0c and 0x0d guest windows mirror the expanded map. The three 256 KiB new WRAM banks occupy consecutive backing ranges starting
+at 0x00440000, 0x00480000 and 0x004c0000. MBK1–5 select the owner and
+logical slot for each physical block. ARM9 writes the slot bytes. ARM7
+controls each byte's write protection through MBK9. MBK6–8 are local to
+each CPU. Smaller image sizes mirror within the configured address window.
+Overlapping windows use A, B, C priority. DSP allocations are invisible to
+the CPUs. The machine has no DSP execution path.
 
-Both CPUs run original code. ARM9 checks the initial mirror, writes distinct
-values into all quarters and sends a word through WRAM-A. ARM7 checks every
-value through the 0x0c mirror, replaces them and sends a different word back.
-ARM9 checks both replies before turning both panels green. A failed
-comparison turns them red. A stalled processor cannot produce green.
+After accepting the unit-code word for a DSi diagnostic, the stopped loader
+clears all three new WRAM banks and the upper 12 MiB of main RAM. Each AXI
+write covers 32 bytes. The next host data transfer waits for completion.
+A failed write latches a memory fault and blocks RUN. The original DS path
+uses the host-staged legacy RAM image.
 
-This development subset covers direct-entry diagnostics. Extended-header
-loading, initial WRAM settings, MBK9 protection, WRAM-B/C, faster clocks and
-cross-session initialization of extended memory remain open. The diagnostic
-writes every location before using it as evidence.
+The dual-CPU diagnostic checks all four main RAM quarters and exchanges data
+through WRAM-A. ARM9 checks the initial contents of every B/C bank, writes
+distinct markers and assigns each to ARM7. ARM7 reads the markers through
+its own windows and locks the slot registers. ARM9 verifies protection before
+signalling success on both screens. The board bench independently poisons
+and checks every byte of the extended backing before starting the CPUs.
+
+This direct-entry path has no firmware reset or NAND boot sequence.

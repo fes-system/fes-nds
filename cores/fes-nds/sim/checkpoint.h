@@ -76,7 +76,7 @@ static void write(const std::string& path, Machine& m, const Identity& id) {
     out.write(m.gx.words.data(), sizeof(m.gx.words));
     out.write(m.save.data(), m.save.size());
     if (m.dut.dsi_memory) {
-        out.write(m.image.ram.data()+0x440000, 0x40000);
+        out.write(m.image.ram.data()+0x440000, 0xc0000);
         out.write(m.image.ram.data()+0x1400000, 0xc00000);
     }
     out << m.dut;
@@ -119,7 +119,7 @@ static void restore(const std::string& path, Machine& m, const Identity& id, boo
     m.dirty = save != m.save;
     m.save = std::move(save);
     if (m.dut.dsi_memory) {
-        in.read(m.image.ram.data()+0x440000, 0x40000);
+        in.read(m.image.ram.data()+0x440000, 0xc0000);
         in.read(m.image.ram.data()+0x1400000, 0xc00000);
     }
     in >> m.dut;

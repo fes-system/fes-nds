@@ -23,6 +23,29 @@ wait9:
     bne failed
     ldr r0, =0x7109cafe
     str r0, [r8]
+    ldr r0, =0x03403300         @ local B/C windows differ from ARM9
+    str r0, [r6, #0x18]
+    ldr r0, =0x04403400
+    str r0, [r6, #0x1c]
+    mov r0, #0
+    str r0, [r6, #4]           @ ARM7 slot registers are read-only
+    mov r3, #0
+banks7:
+    cmp r3, #8
+    movlo r9, #0x03300000
+    movhs r9, #0x03400000
+    and r1, r3, #7
+    ldr r0, [r9, r1, lsl #15]
+    add r2, r3, #0x60
+    cmp r0, r2
+    bne failed
+    add r3, #1
+    cmp r3, #16
+    bne banks7
+    mvn r0, #0
+    str r0, [r6, #0x20]
+    mov r0, #2
+    strb r0, [r6, #0x20]
     ldr r4, =0x0c014000         @ DSi mirror of main RAM
     mov r5, #0x400000
     mov r2, #1

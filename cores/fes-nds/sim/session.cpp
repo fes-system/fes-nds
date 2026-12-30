@@ -40,8 +40,8 @@ struct Session : SessionPort {
     enum class Guest { Probe, Save, Cube, Panels, Beacon, Parquet, DsiMemory };
     const Guest guest;
     Bytes ram = Bytes(0x435000), rom;
-    static constexpr uint32_t extra_base = 0x01400000, wram_a_base = 0x00440000;
-    Bytes extra, wram_a;
+    static constexpr uint32_t extra_base = 0x01400000, nwram_base = 0x00440000;
+    Bytes extra, nwram;
     // Bank B is independent of the HPS capture window even though the
     // first FV56 slot has the same relative offset as the GX store.
     static constexpr uint32_t gx_base = 0x00a00000, gx_size = 0x100000;
@@ -75,7 +75,7 @@ struct Session : SessionPort {
         Image image(read_file(path, Image::max_size));
         if (guest == Guest::DsiMemory) {
             extra.assign(12u << 20, 0xce);
-            wram_a.assign(256u << 10, 0xd7);
+            nwram.assign(768u << 10, 0xd7);
         }
         if (guest == Guest::Probe) store(image.ram, 0x430018, word(image.ram, 0x400004));
         check(!(image.rom.size() & 3), "diagnostic alignment");
@@ -202,6 +202,10 @@ struct Session : SessionPort {
             }
             transfer(0x60000000,image.rom,0,image.rom.size());
         }
+        if (guest == Guest::DsiMemory)
+            check(std::all_of(extra.begin(),extra.end(),[](auto b){ return b == 0; }) &&
+                  std::all_of(nwram.begin(),nwram.end(),[](auto b){ return b == 0; }),
+                  "DSi launch reused dirty extended memory");
         check(dut.loaded && std::equal(image.rom.begin(),image.rom.end(),rom.begin()) &&
               std::equal(image.ram.begin(),image.ram.begin()+0x418000,ram.begin()) &&
               std::equal(image.ram.begin()+0x430000,image.ram.end(),ram.begin()+0x430000) &&
@@ -313,7 +317,9 @@ struct Session : SessionPort {
         check(accepted, "Avalon request stalled");
         dut.avs_read = dut.avs_write = 0;
         const auto before = cycles;
-        for (int i = 0; i < 200 && !dut.avs_readdatavalid && !dut.avs_writeresponsevalid; ++i)
+        const int limit = guest == Guest::DsiMemory && addr == 0x1c && write &&
+                          cursor == 0x60000014 ? 8000000 : 200;
+        for (int i = 0; i < limit && !dut.avs_readdatavalid && !dut.avs_writeresponsevalid; ++i)
             step();
         if (addr == 8 && write && data == 0x53544f50)
             check(cycles == before && !dut.running && dut.drained && !ar && !aw && !w,
@@ -352,7 +358,7 @@ struct Session : SessionPort {
     uint32_t read(uint32_t a) {
         if (a < ram.size()) return word(ram, a);
         if (a >= extra_base && a-extra_base < extra.size()) return word(extra, a-extra_base);
-        if (a >= wram_a_base && a-wram_a_base < wram_a.size()) return word(wram_a, a-wram_a_base);
+        if (a >= nwram_base && a-nwram_base < nwram.size()) return word(nwram, a-nwram_base);
         if (a >= 0x00800000 && a < 0x00810000) return word(save, a-0x00800000);
         if (a >= 0x00900000 && a < 0x00940000) return word(flash, a-0x00900000);
         if (gx_address(a)) return word(gx, a-gx_base);
@@ -378,8 +384,8 @@ struct Session : SessionPort {
             else if (!dut.running && a >= 0x430000 && a < 0x435000) store(ram,a,lanes[i],mask);
             else if (a >= extra_base && a-extra_base < extra.size())
                 store(extra, a-extra_base, lanes[i], mask);
-            else if (a >= wram_a_base && a-wram_a_base < wram_a.size())
-                store(wram_a, a-wram_a_base, lanes[i], mask);
+            else if (a >= nwram_base && a-nwram_base < nwram.size())
+                store(nwram, a-nwram_base, lanes[i], mask);
             else if (a < 0x418000) store(ram, a, lanes[i], mask);
             else {
                 check(a >= 0x00800000 && a < 0x00810000, "write outside RAM or save");
@@ -617,7 +623,7 @@ struct Session : SessionPort {
             check(word(ram,0x14000)==17, "DSi first quarter");
             for (unsigned i=0; i<3; ++i)
                 check(word(extra,0x14000+i*0x400000)==18+i, "DSi extended quarter");
-            check(word(wram_a,0)==0x7109cafe, "DSi physical WRAM-A reply");
+            check(word(nwram,0)==0x7109cafe, "DSi physical WRAM-A reply");
         }
         if (guest == Guest::Cube || guest == Guest::Parquet)
             check_pixels(reference, frame_base(frames));

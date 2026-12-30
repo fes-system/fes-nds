@@ -151,6 +151,11 @@ module nds_loader (
     logic [31:0] saved_data;
     logic [3:0] saved_be, saved_lanes;
     logic write, abandoned, bad_read;
+    // A unit-code write starts a stopped-machine clear. Drain each full AXI
+    // beat before reusing its address, including on reset or cancellation.
+    logic clearing;
+    logic [19:0] clear_line;
+    wire last_clear = clear_line == 20'hfffff;
     // Keep the address and data handshakes as separate, directly
     // reset Bank B loads. A retimed clear can hide the pending flag.
     (* altera_attribute = "-name ALLOW_REGISTER_RETIMING OFF" *)
@@ -161,15 +166,15 @@ module nds_loader (
                 write == host_write && (!write || (saved_data == host_writedata &&
                 saved_be == host_byteenable));
     assign axi_araddr = active ? {saved_addr[29:5],5'd0} : g_araddr;
-    assign axi_awaddr = active ? {saved_addr[29:5],5'd0} : g_awaddr;
+    assign axi_awaddr = clearing ? {5'd0,clear_line,5'd0} : active ? {saved_addr[29:5],5'd0} : g_awaddr;
     assign axi_arlen = active ? 0 : g_arlen;
     assign axi_awlen = active ? 0 : g_awlen;
     assign axi_wlast = active || g_wlast;
     assign axi_arvalid = active ? !axi_reset && state == READ_ADDR : g_arvalid;
     assign axi_awvalid = active ? !axi_reset && state == WRITE && aw_pending : g_awvalid;
     assign axi_wvalid = active ? !axi_reset && state == WRITE && w_pending : g_wvalid;
-    assign axi_wdata = active ? {8{saved_data}} : g_wdata;
-    assign axi_wstrb = active ? {28'd0,write_lanes} << {saved_addr[4:2],2'd0} : g_wstrb;
+    assign axi_wdata = clearing ? '0 : active ? {8{saved_data}} : g_wdata;
+    assign axi_wstrb = clearing ? '1 : active ? {28'd0,write_lanes} << {saved_addr[4:2],2'd0} : g_wstrb;
     assign axi_bready = active ? !axi_reset && state == WRITE_RESP : g_bready;
     assign axi_rready = active ? !axi_reset && state == READ_DATA : g_rready;
     wire take_r = active && axi_rready && axi_rvalid;
@@ -181,13 +186,16 @@ module nds_loader (
     // count through the final response, including after a STOP.
     wire response_fault = g_response_fault || (active && axi_bvalid && axi_bready && |axi_bresp) ||
                           (take_r && (!axi_rlast || |axi_rresp));
-    wire reject = active && (abandoned || !same || hold);
+    wire reject = active && !clearing && (abandoned || !same || hold);
+    wire start_clear = finish && write && !failed && !reject && !clearing &&
+                       saved_addr == 30'h20000010 && write_lanes[2] && saved_data[23:16] == 3;
     always_ff @(posedge clk) begin
         // The shared port reset cancels both AXI endpoints. Clear the
         // live transaction flags with state so that port release never
         // acts as their clock enable. A warm reset still drains below.
         if (axi_reset) begin
             state <= IDLE;
+            clearing <= 0;
             aw_pending <= 0;
             w_pending <= 0;
             abandoned <= 0;
@@ -204,7 +212,7 @@ module nds_loader (
             bad_read <= 0;
             state <= host_write ? WRITE : READ_ADDR;
         end else if (active) begin
-            if (reject) abandoned <= 1;
+            if (reject || (clearing && hold)) abandoned <= 1;
             if (take_r && !axi_rlast) bad_read <= 1;
             if (state == READ_ADDR && axi_arready) state <= READ_DATA;
             if (state == WRITE) begin
@@ -213,13 +221,25 @@ module nds_loader (
                 if ((!aw_pending || axi_awready) && (!w_pending || axi_wready))
                     state <= WRITE_RESP;
             end
-            if (finish) state <= IDLE;
+            if (finish) begin
+                state <= IDLE;
+                clearing <= 0;
+                if (start_clear || (clearing && !last_clear && !failed && !hold && !abandoned && !host_stop)) begin
+                    state <= WRITE;
+                    clearing <= 1;
+                    aw_pending <= 1;
+                    w_pending <= 1;
+                    if (start_clear) clear_line <= 20'h22000; // WRAM-A/B/C at 0x440000
+                    else if (clear_line == 20'h27fff) clear_line <= 20'ha0000; // upper 12 MiB
+                    else clear_line <= clear_line + 1'b1;
+                end
+            end
         end
     end
 
     // Avalon-style host response. STOP first freezes the guest, then waits
     // until ownership can return to the host before acknowledging the word.
-    assign host_waitrequest = reset || axi_reset || (!running && !guest_drained) ||
+    assign host_waitrequest = clearing || reset || axi_reset || (!running && !guest_drained) ||
                               (active ? !finish || reject : start || (stop && running));
     wire accept = request && !host_waitrequest;
     wire config_write = stopped && (configure_size || configure_media);
@@ -287,7 +307,7 @@ module nds_loader (
             progress <= 0;
             covered <= 0;
             boot_bytes <= 0;
-        end else if (finish && write && !failed) begin
+        end else if (!clearing && finish && write && !failed) begin
             if (saved_addr[29]) begin
                 if ((covered | write_lanes) == saved_lanes) begin
                     progress <= saved_lanes == 15 ? progress + 30'd4 : rom_bytes;
