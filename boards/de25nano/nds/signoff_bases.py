@@ -83,6 +83,10 @@ BASES = (
     # logic on the same PLL. Bind the sites because i22 is generated.
     _tension('nds-phase-input', _GUEST + re.escape('machine|i22~') +
              r'BLOCK_INPUT_MUX_PASSTHROUGH_X62_Y26_N0_I(?:11|79)_dff'),
+    # This fitted FF takes i22 on its D pin and drives only DATAF of
+    # machine|bus|i199~2. Its clock is the guest system PLL.
+    _tension('nds-phase-bus-input', _GUEST + re.escape(
+        'machine|i22~BLOCK_INPUT_MUX_PASSTHROUGH_X75_Y25_N0_I59_dff')),
     # Block inputs for the synchronous backing reset and final Bank B
     # reset synchronizer. The port loads require separate timing checks.
     _tension('nds-backing-reset', _LOADER + re.escape('backing_reset~0_') + _BLOCK_INPUT),
@@ -92,7 +96,7 @@ BASES = (
     _tension('nds-port-reset', re.escape('fpga_ddr|bank|port_reset|sync_regs[1]~') + _BLOCK_INPUT),
     # Synchronous card unit-code latch. Its fitted copies select the DSi
     # address and register decoders. This placement finding has no SDC exception.
-    _tension('nds-loader-dsi-memory', _LOADER + r'dsi_memory(?:~DUPLICATE_Duplicate_[1-4]|~_Duplicate(?:_[1245])?)?'),
+    _tension('nds-loader-dsi-memory', _LOADER + r'dsi_memory(?:~DUPLICATE_Duplicate(?:_[1-4])?|~_Duplicate(?:_[1245])?)?'),
     _tension('nds-loader', _LOADER +
              r'(?:running|memory_fault|state\.IDLE|firmware_present|rom_bytes\[(?:[2-9]|[12]\d)\]|save_kind\[[0-2]\]|'
              r'i155[12]|Mux_5)(?:~[A-Za-z0-9_.]+)?'),
