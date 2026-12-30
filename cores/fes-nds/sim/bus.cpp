@@ -425,6 +425,12 @@ static void tcm_swaps(Bus& b) {
 
 static void immediate(Bus& b) {
     b.reset();
+    b.access(arm7, dma(0), main_ram + 0x40, 15);
+    b.access(arm7, dma(3) + 4, local7 + 0x80, 15);
+    check(b.access(arm7, dma(0)) == main_ram + 0x40 &&
+          b.access(arm7, dma(3) + 4) == local7 + 0x80, "ARM7 back-to-back DMA register reads");
+    b.access(arm7, dma(0), 0x60, 1);
+    check(b.access(arm7, dma(0)) == main_ram + 0x60, "ARM7 DMA read after a byte write");
     constexpr uint32_t fill = 0x040000e0;
     b.access(arm9, fill, 0x11223344, 15);
     b.access(arm9, fill, 0x00ee0000, 4);
