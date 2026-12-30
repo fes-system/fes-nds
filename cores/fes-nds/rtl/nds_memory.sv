@@ -72,5 +72,9 @@ module nds_memory #(parameter bit ARM7 = 0) (
             offset = 25'h434000 | {13'b0,addr[11:0]};
             readonly = 1;
         end else mapped = 0;
+        // Every mapped page is naturally aligned and preserves its low
+        // twelve address bits. Cache word selection need not wait for
+        // bank-range comparison, even when a window contains an empty slot.
+        offset[11:0] = addr[11:0];
     end
 endmodule
