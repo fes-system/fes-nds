@@ -215,3 +215,31 @@ The runner independently verifies the sector bytes, checksum and handshakes
 while injecting backpressure. Card initialization, identification,
 multiblock transfers, IRQ delivery, board-side staging and authenticated
 next-stage launch remain open.
+
+For the signed-descriptor simulation, build the ARM9 image with an ARM
+bare-metal GCC toolchain (including newlib) and the BearSSL 0.6 source tree:
+
+```sh
+python3 diagnostic/build_auth9.py --bearssl /path/to/bearssl-0.6 \
+    --modulus /path/to/trusted-modulus.bin --output build/auth9.rom
+build/firmware-reset/Vnds_machine /path/to/media --auth-pair build/auth9.rom build/emmc7.rom
+```
+
+The modulus is an independent build input, 128 bytes big-endian with
+public exponent 65537. ARM7 reads the 40-byte firmware prefix over SPI.
+ARM9 verifies the signed message and the descriptor digest covering that
+prefix. On rejection the simulator exits with status 4 after the 256
+halfword reads of the descriptor. On acceptance ARM7 stages the two bounded
+NAND extents in separate RAM buffers and halts. Stage decryption, both
+plaintext digest checks and transfer of control are still outstanding.
+A test signed with a development key exercises this path in simulation.
+Retail boot requires an independently authenticated retail public key.
+
+To reproduce the test with fresh original media and a temporary OpenSSL
+signing key, run the following command inside the Verilator lease after
+building the simulator and ARM7 image:
+
+```sh
+python3 diagnostic/test_auth_pair.py /path/to/bearssl-0.6 \
+    build/firmware-reset/Vnds_machine build/emmc7.rom
+```

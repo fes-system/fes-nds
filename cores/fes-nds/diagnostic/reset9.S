@@ -17,7 +17,7 @@ reset:
     ldr r1, =0x39524459
     str r1, [r0, #4]             @ ARM9 ready
 wait7:
-    ldr r2, [r0]
+    ldr r2, [r0, #16]
     cmp r2, #1
     bne wait7
     ldr r3, =0x02000000

@@ -5,8 +5,9 @@
 #include <set>
 
 int main(int argc, char** argv) try {
-    bool probe = argc == 5 && std::string(argv[2]) == "--reset-pair";
-    check(argc == 2 || probe, "provide private DSi system directory [--reset-pair ARM9.rom ARM7.rom]");
+    bool auth = argc == 5 && std::string(argv[2]) == "--auth-pair";
+    bool probe = auth || (argc == 5 && std::string(argv[2]) == "--reset-pair");
+    check(argc == 2 || probe, "provide DSi media directory [--reset-pair|--auth-pair ARM9.rom ARM7.rom]");
     const std::string dir = argv[1];
     Bytes ram(1u << 25);
     for (auto item : {std::pair{"dsi_bios9.bin", 0x520000}, {"dsi_bios7.bin", 0x530000},
@@ -55,8 +56,12 @@ int main(int argc, char** argv) try {
     bool first[2] = {};
     std::array<uint32_t,32> history{};
     unsigned retired = 0;
-    for (unsigned t=0; t<4000000; ++t) {
+    for (unsigned t=0; t<(probe ? 24000000u : 4000000u); ++t) {
         auto pc7 = uint32_t(dut.pc >> 32);
+        if (probe) {
+            check((uint32_t(dut.pc) >> 16) == 0xffff && pc7 < 65536,
+                  "reset probe transferred control outside its ROM");
+        }
         if (!retired || history[(retired-1)%history.size()] != pc7)
             history[retired++ % history.size()] = pc7;
         dut.clk = 0;
@@ -64,6 +69,8 @@ int main(int argc, char** argv) try {
         dut.eval();
         if (dut.rom_valid) {
             uint32_t base = dut.rom_addr & ~511u;
+            if (probe && (!auth || word(ram,532) != 1))
+                check(base == 512, "read outside descriptor before authorization");
             check(uint64_t(base)+512 <= payload, "eMMC read outside NAND");
             if (cached != base) {
                 nand.seekg(base);
@@ -93,7 +100,7 @@ int main(int argc, char** argv) try {
         }
         dut.clk = 1;
         dut.eval();
-        if (dut.fault || (probe && word(ram,524) == 0x39444f4e)) break;
+        if (dut.fault || (probe && (word(ram,524) == (auth ? 0x53544744 : 0x39444f4e) || word(ram,532) == 2))) break;
     }
     std::cout << "end PC9=0x" << std::hex << uint32_t(dut.pc) << " PC7=0x" << uint32_t(dut.pc>>32)
               << " fault=" << unsigned(dut.fault) << '\n';
@@ -106,13 +113,37 @@ int main(int argc, char** argv) try {
     check(first[0] && first[1], "both reset fetches required");
     std::cout << std::dec << "accepted eMMC reads=" << reads << '\n';
     if (probe) {
+        nand.seekg(512);
+        check(bool(nand.read(reinterpret_cast<char*>(sector.data()),512)), "short boot descriptor");
+        unsigned expected_reads = 256;
+        check(!dut.fault && std::equal(sector.begin(),sector.end(),ram.begin()) &&
+              std::equal(flash.begin(),flash.begin()+40,ram.begin()+0x300),
+              "descriptor or firmware prefix read mismatch");
+        if (auth && word(ram,532) == 2) {
+            check(reads == 256 && !word(ram,512) && !word(ram,524), "data staged after rejection");
+            std::cout << "REJECT descriptor before bootcode reads or execution\n";
+            return 4;
+        }
+        if (auth) {
+            for (auto part : {std::pair{0x20,0x80000}, {0x30,0x100000}}) {
+                uint32_t at = word(sector,part.first), bytes = word(sector,part.first+12);
+                check(bytes && bytes <= 0x80000 && uint64_t(at)+bytes <= payload, "invalid staged extent");
+                Bytes encrypted(bytes);
+                nand.seekg(at);
+                check(bool(nand.read(reinterpret_cast<char*>(encrypted.data()),bytes)) &&
+                      std::equal(encrypted.begin(),encrypted.end(),ram.begin()+part.second),
+                      "staged bootcode differs from NAND");
+                expected_reads += bytes/2;
+            }
+        }
         uint32_t sum = 0;
         for (size_t i=0; i<512; i+=2) sum += sector[i] | uint32_t(sector[i+1])<<8;
-        check(word(ram,516) == 0x39524459 && word(ram,520) == sum &&
+        if (auth) check(word(ram,532) == 1 && word(ram,512) == 1 && word(ram,524) == 0x53544744, "authenticated descriptor did not reach staging");
+        else check(word(ram,516) == 0x39524459 && word(ram,520) == sum &&
               word(ram,524) == 0x39444f4e, "ARM9 did not verify ARM7 sector");
-        check(!dut.fault && reads == 256 && word(ram,512) == 1 && cached == 512 &&
+        check(!dut.fault && reads == expected_reads &&
               std::equal(sector.begin(),sector.end(),ram.begin()), "ARM7 sector probe failed");
-        std::cout << "PASS open reset ROMs: ARM7 CMD17 returned 512 bytes, ARM9 checksum matched with stalls\n";
+        std::cout << (auth ? "PASS descriptor authenticated, both staged extents matched NAND; handoff held\n" : "PASS diagnostic descriptor read and checksum\n");
     }
     return probe ? 0 : (dut.fault ? 2 : 3);
 } catch (const std::exception& e) {
