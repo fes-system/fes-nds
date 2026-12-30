@@ -289,8 +289,10 @@ module nds_bus (
         // WRAMCNT may change on the other port during a memory wait.
         wire ram = mapped || (locked && owner == i);
         assign swap_ram[i] = swap_read[i] && !readonly;
-        assign candidate[i] = presented && !wait_page && ram && !(readonly && |lanes[i]);
-        assign mem_req[i] = candidate[i] && external_access;
+        // Select the contender from its address space before the tag
+        // comparison. Only a confirmed mapping can issue a transfer.
+        assign candidate[i] = presented && (wram_access || ram) && !(readonly && |lanes[i]);
+        assign mem_req[i] = candidate[i] && ram && !wait_page && external_access;
         assign io_sel[i] = req[i] && !wait_page && !ram;
         assign done[i] = req[i] && !wait_page && (mem_req[i] ? (grant == i && mem_ready) : !io_stall[i]);
         wire [31:0] peripheral = dsi_hit[i] ? dsi_read[i] : io_hit[i] ? io_data[i] : dma_hit[i] ?
@@ -333,7 +335,7 @@ module nds_bus (
     wire slot7 = !locked && !sound_access && candidate[1];
     wire take7 = slot7 && (turn || !candidate[0] || private9);
     assign grant = locked ? owner : {sound_access,take7};
-    assign mem_valid = !reset && (locked || sound_access || |mem_req);
+    assign mem_valid = !reset && (locked || sound_access || (take7 ? mem_req[1] : mem_req[0]));
     assign mem_addr = take7 ? offset[1] : locked ? saved_addr :
                       sound_access ? audio_offset : offset[0];
     assign mem_wstrb = grant[0] ? lanes[1] : grant[1] ? audio_strobe : lanes[0];
@@ -345,6 +347,10 @@ module nds_bus (
             owner <= 0;
             locked <= 0;
             saved_addr <= 0;
+        end else if (bus_ce && !mem_valid && (|mem_req)) begin
+            // A tentative WRAM contender can still miss its page. The
+            // other port gets the next beat while the tag is refreshed.
+            turn <= mem_req[1];
         end else if (bus_ce && mem_valid) begin
             owner <= grant;
             // A successful SWP read reserves its physical word for the
