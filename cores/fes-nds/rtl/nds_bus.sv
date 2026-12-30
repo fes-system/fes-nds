@@ -256,17 +256,43 @@ module nds_bus (
                         bank_range[i][n][8*k+:8] <= d[i][8*k+:8] & MASK[8*k+:8];
             end
         end
+        logic legacy_hit, page_hit, saved_hit, page_valid;
+        logic [24:0] legacy_offset, page_offset;
+        logic [24:14] saved_page;
+        logic [23:14] saved_tag;
+        logic unused_page_ro;
+        wire wram_access = dsi_memory && a[i][31:24] == 8'h03;
         nds_memory #(.ARM7(i==1)) memory (
-            .addr(a[i]), .wramcnt, .expanded, .slot_map, .bank_range(bank_range[i]),
-            .mapped, .readonly, .offset(offset[i])
+            .addr(a[i]), .wramcnt, .expanded, .slot_map('0), .bank_range('0),
+            .mapped(legacy_hit), .readonly, .offset(legacy_offset)
         );
+        nds_memory #(.ARM7(i==1)) wram_page (
+            .addr({8'h03,a[i][23:14],14'd0}), .wramcnt, .expanded(1'b0),
+            .slot_map, .bank_range(bank_range[i]), .mapped(page_hit),
+            .readonly(unused_page_ro), .offset(page_offset)
+        );
+        wire unused_low_page = |page_offset[13:0];
+        // MMIO updates retire on a bus edge. Sample the resulting map on
+        // the intervening master edge, before arbitration on the next beat.
+        // ARM9 can change page during that interval: retry its first access
+        // when the tag differs. Issued backing transfers retain ownership.
+        always_ff @(posedge clk) begin
+            page_valid <= !reset && !bus_ce;
+            saved_tag <= a[i][23:14];
+            saved_hit <= page_hit;
+            saved_page <= page_offset[24:14];
+        end
+        wire wait_page = wram_access && !(locked && owner == i) &&
+                         (!page_valid || saved_tag != a[i][23:14]);
+        assign mapped = wram_access ? saved_hit : legacy_hit;
+        assign offset[i] = wram_access ? {saved_page,a[i][13:0]} : legacy_offset;
         // WRAMCNT may change on the other port during a memory wait.
         wire ram = mapped || (locked && owner == i);
         assign swap_ram[i] = swap_read[i] && !readonly;
-        assign candidate[i] = presented && ram && !(readonly && |lanes[i]);
+        assign candidate[i] = presented && !wait_page && ram && !(readonly && |lanes[i]);
         assign mem_req[i] = candidate[i] && external_access;
-        assign io_sel[i] = req[i] && !ram;
-        assign done[i] = req[i] && (mem_req[i] ? (grant == i && mem_ready) : !io_stall[i]);
+        assign io_sel[i] = req[i] && !wait_page && !ram;
+        assign done[i] = req[i] && !wait_page && (mem_req[i] ? (grant == i && mem_ready) : !io_stall[i]);
         wire [31:0] peripheral = dsi_hit[i] ? dsi_read[i] : io_hit[i] ? io_data[i] : dma_hit[i] ?
                           dma_read[i] : card_hit[i] ? card_data[i] : i == 1 && audio_hit ?
                           audio_data : i == 1 && wifi_hit ? wifi_data : boot_flag ? {31'd0, post[i]} : 0;

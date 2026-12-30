@@ -10,18 +10,6 @@ module nds_memory #(parameter bit ARM7 = 0) (
     output logic mapped, readonly,
     output logic [24:0] offset
 );
-    // Keep the address-dependent part of a range test shallow: compare
-    // three three-bit groups in parallel. The exclusive end has one
-    // additional bit and may extend beyond the whole 16 MiB window.
-    function automatic logic below(input logic [8:0] page, bound);
-        logic [2:0] lt;
-        logic [2:1] eq;
-        for (int n=0; n<3; n++) begin
-            lt[n] = page[3*n+:3] < bound[3*n+:3];
-            if (n != 0) eq[n] = page[3*n+:3] == bound[3*n+:3];
-        end
-        return lt[2] || (eq[2] && lt[1]) || (eq[2] && eq[1] && lt[0]);
-    endfunction
     wire [31:0] range_a = bank_range[0], slots_a = slot_map[0];
     wire unused_a = &{1'b0,range_a[31:29],range_a[19:14],range_a[3:0]};
     wire [1:0] bc_window, bc_hit;
@@ -31,8 +19,7 @@ module nds_memory #(parameter bit ARM7 = 0) (
         wire [63:0] slots = {slot_map[2+2*bank],slot_map[1+2*bank]};
         wire unused_bc = &{1'b0,window[31:29],window[18:14],window[2:0],(slots & 64'h6060606060606060)};
         wire [2:0] slot = addr[17:15] & (3'd7 >> (3'd3 - {1'b0,window[13:12]}));
-        assign bc_window[bank] = !below(addr[23:15],window[11:3]) &&
-                                 (window[28] || below(addr[23:15],window[27:19]));
+        assign bc_window[bank] = addr[23:15] >= window[11:3] && {1'b0,addr[23:15]} < window[28:19];
         logic [7:0] hits;
         for (genvar n=0; n<8; n++) begin : match_slot
             assign hits[n] = slots[8*n+7] && slots[8*n+:2] == {1'b0,ARM7} && slots[8*n+2+:3] == slot;
@@ -67,8 +54,8 @@ module nds_memory #(parameter bit ARM7 = 0) (
                     offset = bc_offset[bank];
                 end
             end
-            if (!below({addr[23:16],1'b0},{range_a[11:4],1'b0}) &&
-                (range_a[28] || below({addr[23:16],1'b0},{range_a[27:20],1'b0}))) begin
+            if ({1'b0,addr[23:16]} >= {1'b0,range_a[11:4]} &&
+                {1'b0,addr[23:16]} < range_a[28:20]) begin
                 mapped = 0;
                 for (int n=3; n>=0; n--) begin
                     if (slots_a[n*8+7] && slots_a[n*8] == ARM7 &&
