@@ -228,8 +228,10 @@ static void render_current(fes_routine_ctx_t *ctx, const uint32_t *bgrx_frame) {
 }
 
 static void nds_presenter_run(fes_routine_ctx_t *ctx) {
-    /* Need 512 * 192 * 4 = 393,216 B buffer; use static BSS (not scratch 64 KiB). */
-    static uint32_t s_frame_bgrx[NDS_CAP_WIDTH * NDS_HEIGHT];
+    /* Double-buffered 512 * 192 * 4 = 393,216 B BSS buffers so a rejected
+     * snapshot never overwrites the last validated frame. */
+    static uint32_t s_frame_bgrx[2][NDS_CAP_WIDTH * NDS_HEIGHT];
+    static uint32_t s_front_buf = 0u;
 
     while (!ctx->stop_req || __atomic_load_n(ctx->stop_req, __ATOMIC_ACQUIRE) == 0u) {
         int dirty = 0;
@@ -242,14 +244,16 @@ static void nds_presenter_run(fes_routine_ctx_t *ctx) {
         uint32_t cap_slot = 0u, cap_seq = 0u;
         if (find_newest_fv56(ctx, &cap_slot, &cap_seq) &&
             (!g_have_frame || is_newer_seq(cap_seq, g_last_seq))) {
-            if (snapshot_fv56_to_bgrx(ctx, cap_slot, cap_seq, s_frame_bgrx)) {
+            uint32_t back = s_front_buf ^ 1u;
+            if (snapshot_fv56_to_bgrx(ctx, cap_slot, cap_seq, s_frame_bgrx[back])) {
+                s_front_buf = back;
                 g_last_seq = cap_seq;
                 g_have_frame = 1;
                 dirty = 1;
             }
         }
         if (dirty && g_have_frame) {
-            render_current(ctx, s_frame_bgrx);
+            render_current(ctx, s_frame_bgrx[s_front_buf]);
         }
 #if defined(__aarch64__)
         if (!dirty) {
