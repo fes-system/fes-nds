@@ -116,9 +116,9 @@ def fixture(project, board, machine, component_xml):
 
     # Minimal artifacts read by FES verify_window_reset / verify_window_latency.
     (project / "golden_top.v").write_text(machine.WINDOW_RESET_SOURCE + """
-.h2f_reset_reset                           (hps_reset),
+.h2f_reset_reset (hps_reset),
 .ninit_done (fabric_reset_requested)
-.reset_reset_n                             (top_reset_n),
+.reset_reset_n (top_reset_n),
 .fes_scanout_reset_reset_n (scanout_reset_n)
 .system_clk(system_clk_100_internal), .top_reset_n(top_reset_n)
 .pixel_clk(scanout_pixel_clk), .scanout_reset_n(scanout_reset_n)
