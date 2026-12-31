@@ -1,6 +1,6 @@
 version = 1
 family = "nds"
-fes_ref = "500bee48722aaacb88b2f780af542abd9a2b57e6"
+fes_ref = "618fdbac2d187df71a2a96a6437470baaf17a74c"
 cores = ["fes.nds"]
 
 [de25]
@@ -30,5 +30,5 @@ quartus_role = "primary DE25 Nintendo DS package producer"
 version = "26.3.0"
 edition = "pro"
 device_family = "agilex5"
-seeds = [2]
+seeds = [3]
 threads = 8

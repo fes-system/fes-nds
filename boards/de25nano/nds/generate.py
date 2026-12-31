@@ -7,15 +7,18 @@ from pathlib import Path
 
 if __package__:
     from . import graph
-    from .prepare import digest, prepare, verify_identity, write_json
+    from .prepare import BANK_HZ, digest, prepare, verify_identity, write_json
 else:
     import graph
-    from prepare import digest, prepare, verify_identity, write_json
+    from prepare import BANK_HZ, digest, prepare, verify_identity, write_json
 
 QUARTUS_NEEDS_VENDOR = "de25"
 
 
 def verify(root, scanout, hps, display, machine, ddr, *, package_build_id=None):
+    from boards.de25nano.dreamcast import audio
+    from boards.de25nano.ip import lpddr4b
+
     directory = root / "combined/hps"
     project = directory / "project"
     inputs = json.loads((directory / "inputs.json").read_text())
@@ -28,11 +31,12 @@ def verify(root, scanout, hps, display, machine, ddr, *, package_build_id=None):
             digest(project / "integrate-mailbox.tcl") != video["rendered_integration_sha256"] or
             machine.staged_sources(project) != selected["staged_source_sha256"] or
             digest(project / "fes_mailbox/nds-clocks.sdc") != selected["standard_sdc_sha256"] or
-            display.pll_parameters((project / "fes_mailbox/av_pll.ip").read_bytes()) != selected["audio_pll"]):
+            selected["audio_pll_sha256"] != audio.PLL_SHA256):
         raise ValueError("DS board integration inputs changed during generation")
+    audio.check_pll(project / "fes_mailbox/av_pll.ip", display)
     dma = scanout.load(project / "fes_mailbox/linux_dma.py", "nds_generated_linux_dma")
     return {"graph": graph.verify_graph(project, hps, scanout, machine, selected["build_id"]),
-            "fpga_ddr": ddr.verify(root, hps, machine.sha, machine.RECORD),
+            "fpga_ddr": ddr.verify(root, lpddr4b, machine.sha, machine.RECORD),
             "reset_timing": scanout.verify_generated_reset_timing(
                 directory, extra_reset_sdcs=ddr.reset_sdcs(project)),
             "hdmi_inputs": scanout.verify_hdmi_inputs(project, inputs, hps),
@@ -103,13 +107,20 @@ def fit_board(root, tool, scanout, hps, display, machine, ddr):
 
 
 def generate_ip(root, scanout, combined, hps, display, machine, ddr, tool, version, *, package_build_id=None):
+    from boards.de25nano.dreamcast import audio
+    from boards.de25nano.ip import lpddr4b
+
     directory = root / "combined/hps"
     project = directory / "project"
+    local = project / "fes_mailbox"
     inputs = json.loads((directory / "inputs.json").read_text())
     if inputs.get("source_classification") != "committed" or not inputs.get("fes_revision"):
         raise ValueError("generation requires committed FES and DS sources")
     with machine.quartus_lease():
-        ddr.generate_system(project, hps, tool)
+        ddr.generate_system(project, hps, tool, lpddr4b, BANK_HZ)
+        hps.run_logged(display.ip_file_command(tool.parents[2] / "qsys/bin/qsys-script", local, "av_pll"),
+                       project, directory / "audio-pll.log", env=os.environ.copy())
+        audio.check_pll(local / "av_pll.ip", display)
         combined.generate(root / "combined", hps, display, tool, version)
     scanout.repair_generated_reset_timing(directory, extra_reset_sdcs=ddr.reset_sdcs(project))
     path = directory / "generation.json"
