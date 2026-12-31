@@ -112,8 +112,10 @@ module nds_loader (
         5: save_end = 'h900000;
         default: save_end = 'h810000;
     endcase
+    wire dsi_ram = dsi_memory && ((address >= 'h440000 && address < 'h500000) ||
+                                  (address >= 'h1400000 && address < 'h2000000));
     wire window = host_address[31:30] == 1 && address[1:0] == 0 &&
-                  (address < 'h418000 || (address >= 'h430000 && address < 'h435000) ||
+                  (dsi_ram || address < 'h418000 || (address >= 'h430000 && address < 'h435000) ||
                    (address >= 'h800000 && address < save_end) ||
                    (address >= 'h900000 && address < 'h940000) || card);
     logic [3:0] lanes;
@@ -188,7 +190,7 @@ module nds_loader (
                           (take_r && (!axi_rlast || |axi_rresp));
     wire reject = active && !clearing && (abandoned || !same || hold);
     wire start_clear = finish && write && !failed && !reject && !clearing &&
-                       saved_addr == 30'h20000010 && write_lanes[2] && saved_data[23:16] == 3;
+                       saved_addr == 30'h20000010 && write_lanes[2] && saved_data[23:17] == 7'd1;
     always_ff @(posedge clk) begin
         // The shared port reset cancels both AXI endpoints. Clear the
         // live transaction flags with state so that port release never
@@ -317,8 +319,8 @@ module nds_loader (
             case (saved_addr)
                 // The direct boot record identifies the physical ROM.
                 // Its capacity can exceed the exact, trimmed upload size.
-                // Unit code 3 opts into the diagnostic DSi register subset.
-                30'h20000010: if (write_lanes[2]) dsi_memory <= saved_data[23:16] == 3;
+                // Unit codes 2 and 3 select DSi cartridge memory.
+                30'h20000010: if (write_lanes[2]) dsi_memory <= saved_data[23:17] == 7'd1;
                 'h3ff800: if (saved_be[1]) rom_size_code <= saved_data[15:8];
                 'h3ff900: boot_bytes[3:0]   <= boot_bytes[3:0] | saved_be;
                 'h3ffa00: boot_bytes[7:4]   <= boot_bytes[7:4] | saved_be;

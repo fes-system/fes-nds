@@ -14,10 +14,10 @@ TABLE = 'boards/de25nano/nds/signoff_bases.py'
 TOGGLE_ASSIGNMENT = ()
 SOURCES = {
     'boards/de25nano/nds/nds_host_port.sv': '7e10172ca35c0328d0dc83f50f5c0b8c86c9cc990d319ea645feeb9c5fd74dac',
-    'cores/fes-nds/rtl/nds_backing.sv': '6282e40f3e43ba9a84a2e72d0e539ddaea45b0c4535dbf5858d169b912d78a16',
-    'cores/fes-nds/rtl/nds_loader.sv': '3c3db4e68b14a7a289557c4d78f566c0650565498b716a9a44d031cb60c01a52',
-    'cores/fes-nds/rtl/nds_machine.sv': '1c8ab652bf8cfa9b310f3a85f63f1a5a1e7a8fec9baa28a6d569adc06723cbee',
-    'cores/fes-nds/rtl/nds_system.sv': 'bc85db731896124ba1cad0ba994a1d8d759cb2f9e17480b826b2388a8848939b',
+    'cores/fes-nds/rtl/nds_backing.sv': 'b12d4d81cc18e696e229ea98f6d9182a84ef357183ca61489c3489b24e8badda',
+    'cores/fes-nds/rtl/nds_loader.sv': 'a63eccec2bfa299d1fc41727155de0a3fd474cbd7856a1330d495a5e39562b52',
+    'cores/fes-nds/rtl/nds_machine.sv': '2461ec11d392538ae882906dc98374190be9b8ed87bec89a48ee00b6f719b667',
+    'cores/fes-nds/rtl/nds_system.sv': '85840f081a7544e411d82992bb43601e0f3e451ac73c90a9530e730d1eddf629',
     'boards/de25nano/nds/nds_session.sv': '996dc947fbf6be56ad0c3359dcc9d79e46b855a1b75451db6a7f9e624a9e47c4',
     'boards/de25nano/nds/nds_emif.sv': '0d2c8f8247717b0905730f8e57a86cfc7579883797e9ebf7c8d3b6ea60a1de95',
     'boards/de25nano/nds/fes_de25_nds.sv': '2825c6947108d5ff479ad144aa28225d7542bd72169f436b9d41bf7a367d7a1f',
@@ -84,6 +84,10 @@ BASES = (
     # logic on the same PLL. Bind the sites because i22 is generated.
     _tension('nds-phase-input', _GUEST + re.escape('machine|i22~') +
              r'BLOCK_INPUT_MUX_PASSTHROUGH_X62_Y26_N0_I(?:11|79)_dff'),
+    # This fitted FF takes i22 on its D pin and drives only DATAF of
+    # machine|bus|i199~2. Its clock is the guest system PLL.
+    _tension('nds-phase-bus-input', _GUEST + re.escape(
+        'machine|i22~BLOCK_INPUT_MUX_PASSTHROUGH_X75_Y25_N0_I59_dff')),
     # Block inputs for the synchronous backing reset and final Bank B
     # reset synchronizer. The port loads require separate timing checks.
     _tension('nds-backing-reset', _LOADER + re.escape('backing_reset~0_') + _BLOCK_INPUT),

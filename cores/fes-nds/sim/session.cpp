@@ -37,8 +37,9 @@ struct SessionPort {
 #endif
 
 struct Session : SessionPort {
-    enum class Guest { Probe, Save, Cube, Panels, Beacon, Parquet, DsiMemory };
+    enum class Guest { Probe, Save, Cube, Panels, Beacon, Parquet, DsiMemory, Handoff };
     const Guest guest;
+    bool dsi() const { return guest == Guest::DsiMemory || guest == Guest::Handoff; }
     Bytes ram = Bytes(0x435000), rom;
     static constexpr uint32_t extra_base = 0x01400000, nwram_base = 0x00440000;
     Bytes extra, nwram;
@@ -73,7 +74,7 @@ struct Session : SessionPort {
 
     Session(const std::string& path, Guest program) : guest(program) {
         Image image(read_file(path, Image::max_size));
-        if (guest == Guest::DsiMemory) {
+        if (dsi()) {
             extra.assign(12u << 20, 0xce);
             nwram.assign(768u << 10, 0xd7);
         }
@@ -201,6 +202,8 @@ struct Session : SessionPort {
                 transfer(0x40900000,blank_flash,0,blank_flash.size());
             }
             transfer(0x60000000,image.rom,0,image.rom.size());
+            for (const auto& region : image.extended)
+                transfer(0x40000000+region.offset,region.bytes,0,region.bytes.size());
         }
         if (guest == Guest::DsiMemory)
             check(std::all_of(extra.begin(),extra.end(),[](auto b){ return b == 0; }) &&
@@ -317,7 +320,7 @@ struct Session : SessionPort {
         check(accepted, "Avalon request stalled");
         dut.avs_read = dut.avs_write = 0;
         const auto before = cycles;
-        const int limit = guest == Guest::DsiMemory && addr == 0x1c && write &&
+        const int limit = dsi() && addr == 0x1c && write &&
                           cursor == 0x60000014 ? 8000000 : 200;
         for (int i = 0; i < limit && !dut.avs_readdatavalid && !dut.avs_writeresponsevalid; ++i)
             step();
@@ -547,7 +550,8 @@ struct Session : SessionPort {
         }
         std::cout << (guest == Guest::Probe ? "Probe" : guest == Guest::Save ? "Save" :
                       guest == Guest::Cube ? "Cube" : guest == Guest::Beacon ? "Beacon" :
-                      guest == Guest::Parquet ? "Parquet" : guest == Guest::DsiMemory ? "DSi memory" : "Panels")
+                      guest == Guest::Parquet ? "Parquet" : guest == Guest::DsiMemory ? "DSi memory" :
+                      guest == Guest::Handoff ? "DSi handoff" : "Panels")
                   << " AXI clocks=" << clocks
                   << " CPU enables=" << cycles << " pixels=" << pixels << " samples=" << samples
                   << " line reads=" << reads << " writes=" << writes << " card lines=" << card
@@ -616,10 +620,12 @@ struct Session : SessionPort {
             check(host(0x40010000,0,false) == 3 && host(0x4001001c,0,false) == 0,
                   "missing Cube guest commits or geometry loss");
         }
-        if (guest == Guest::DsiMemory) {
+        if (dsi()) {
             const unsigned base = frame_base(frames);
             for (unsigned y=0; y<192; ++y) for (unsigned x=0; x<512; x+=2)
                 check(word(hps,base+1600*y+2*x)==0x07e007e0, "DSi guest result");
+        }
+        if (guest == Guest::DsiMemory) {
             check(word(ram,0x14000)==17, "DSi first quarter");
             for (unsigned i=0; i<3; ++i)
                 check(word(extra,0x14000+i*0x400000)==18+i, "DSi extended quarter");
@@ -655,6 +661,11 @@ int main(int argc, char** argv) try {
     std::make_unique<Session>(argv[1], Session::Guest::Beacon)->run();
     std::cout << "PASS GP hold/release, board loader, AXI boot, grant recovery, FV56, scanout, PCM2 and I2S\n";
 #else
+    if (argc == 3 && std::string(argv[1]) == "--dsi-handoff") {
+        std::make_unique<Session>(argv[2], Session::Guest::Handoff)->run();
+        std::cout << "PASS DSi direct entry, both cartridge segments and two green panels\n";
+        return 0;
+    }
     if (argc == 3 && std::string(argv[1]) == "--dsi-memory") {
         std::make_unique<Session>(argv[2], Session::Guest::DsiMemory)->run();
         std::cout << "PASS DSi loader, Bank B AXI, WRAM-A and dual-panel FV56\n";

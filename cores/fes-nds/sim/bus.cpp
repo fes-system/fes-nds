@@ -41,7 +41,7 @@ struct Bus {
         d.reset = 1;
         d.itcm_load = d.dtcm_load = d.lock_next = 0;
         d.ce = d.valid = d.fetch9 = d.thumb_low9 = d.cpu_ce = d.wstrb = d.mem_ready = 0;
-        d.addr = d.wdata = d.mem_rdata = d.arm9_ram_data = 0;
+        d.addr = d.wdata = d.cpu_ram_data = d.mem_rdata = 0;
         d.itcm_enable = d.dtcm_enable = d.cp15_dtcm = d.cp15_itcm = 0;
         d.rom_size_code = 0x1f;
         d.save_kind = 0;
@@ -102,7 +102,8 @@ struct Bus {
         if (d.mem_valid) {
             check((d.mem_addr & 3) == 0, "unaligned external request");
             d.mem_rdata = ram(d.mem_addr);
-            d.arm9_ram_data = ram((d.mem_addr & ~31u) | (a.addr & 28u));
+            auto line = d.mem_addr & ~31u;
+            d.cpu_ram_data = uint64_t(ram(line | (b.addr & 28u))) << 32 | ram(line | (a.addr & 28u));
             d.eval();
             held = {d.mem_addr, d.mem_wdata, d.mem_wstrb};
             if (ready && active && d.mem_wstrb) {
@@ -426,6 +427,12 @@ static void tcm_swaps(Bus& b) {
 
 static void immediate(Bus& b) {
     b.reset();
+    b.access(arm7, dma(0), main_ram + 0x40, 15);
+    b.access(arm7, dma(3) + 4, local7 + 0x80, 15);
+    check(b.access(arm7, dma(0)) == main_ram + 0x40 &&
+          b.access(arm7, dma(3) + 4) == local7 + 0x80, "ARM7 back-to-back DMA register reads");
+    b.access(arm7, dma(0), 0x60, 1);
+    check(b.access(arm7, dma(0)) == main_ram + 0x60, "ARM7 DMA read after a byte write");
     constexpr uint32_t fill = 0x040000e0;
     b.access(arm9, fill, 0x11223344, 15);
     b.access(arm9, fill, 0x00ee0000, 4);
