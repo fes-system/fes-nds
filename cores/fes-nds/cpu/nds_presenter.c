@@ -99,7 +99,8 @@ static int read_cycle_trigger(const fes_input_snapshot_t *in) {
         for (int i = 0; i < 8; ++i) {
             kbd[i] = in->kbd_hid[i];
         }
-        uint64_t s2 = __atomic_load_n(&in->seq, __ATOMIC_ACQUIRE);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        uint64_t s2 = __atomic_load_n(&in->seq, __ATOMIC_RELAXED);
         if (s1 == s2) {
             got_snapshot = 1;
             break;
@@ -196,7 +197,8 @@ static int snapshot_fv56_to_bgrx(const fes_routine_ctx_t *ctx, uint32_t cap_slot
             drow[wx * 2u + 1u] = rgb565_to_bgrx((uint16_t)(pair >> 16));
         }
     }
-    if (__atomic_load_n(&tr[0], __ATOMIC_ACQUIRE) != seq || tr[10] != seq || tr[11] != NDS_CAP_MAGIC_FV56) {
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&tr[0], __ATOMIC_RELAXED) != seq || tr[10] != seq || tr[11] != NDS_CAP_MAGIC_FV56) {
         return 0;
     }
     return 1;
