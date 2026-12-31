@@ -1,0 +1,27 @@
+# fes.appcore.v1 slot configuration for fes.nds custom dual-screen presenter.
+# Repack onto any sealed fes.nds DE25 .fcore with zero Quartus rebuild:
+#   python3 sources/misteross/scripts/repack_appcore.py \
+#     --base <sealed-fes-nds.fcore> \
+#     --cpu-toml cores/fes-nds/cpu/cpu.toml \
+#     --src cores/fes-nds/cpu/nds_presenter.c \
+#     --output <dest>
+
+[cpu]
+abi = "fes.appcore.v1"
+
+[cpu.slots.perf1]
+mode = "exclusive"
+routine = "custom:nds_presenter"
+scanout_role = "presenter"
+
+[cpu.slots.perf0]
+mode = "off"
+
+[cpu.slots.eff0]
+mode = "pipeline"
+routines = ["fes.routine.usb_input", "fes.routine.audio_fifo"]
+max_step_us = 250
+
+[cpu.binary]
+scratch_bytes = 65536
+shared_bytes = 65536

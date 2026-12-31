@@ -270,7 +270,10 @@ int main(int argc,char** argv) try {
     desc.interfaces.push_back({"fes.memory.hps-ddr",1,0,true});
     desc.interfaces.push_back({"fes.fabric.de25-hps-window",1,0,true});
     desc.interfaces.push_back({"fes.capture.de25-native",1,0,false});
-    check(!CheckDe25StandardComputerContract(desc).ok(),"missing DS loader admitted");
+    check(!DeclaresDe25NdsLoader(desc),"missing DS loader reported present");
+    auto optional_loader=desc;
+    optional_loader.interfaces.push_back({"fes.fabric.de25-nds-loader",1,0,false});
+    check(!CheckDe25StandardComputerContract(optional_loader).ok(),"optional DS loader admitted");
     desc.interfaces.push_back({"fes.fabric.de25-nds-loader",1,0,true});
     pass(CheckDe25StandardComputerContract(desc),"DS shell contract");
     auto unsupported=desc;

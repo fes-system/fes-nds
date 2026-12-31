@@ -98,8 +98,8 @@ def stage_component(fes, core, local):
         if name == "fes_de25_pcm_capture.v":
             content = pcm_storage(content)
         if name == "fes_hps_ddr_guard.v":
-            derive = runpy.run_path(str(board / "pc386/derive.py"))
-            content = derive["retarget_window_guard"](content)[0]
+            window_guard = runpy.run_path(str(board / "machine/window_guard.py"))
+            content = window_guard["retarget_window_guard"](content)[0]
         if dest.exists():
             if dest.read_bytes() != content:
                 raise ValueError(f"mismatched shared source {name}")

@@ -34,7 +34,7 @@ def capture(fes):
               module / "cores/fes-common/rtl/fes_audio_i2s.v"}
     paths.update(board / name for name in (
         "machine/board.py", "shared-rtl/fes_de25_machine_audio.v", "dreamcast/audio.py",
-        "pc386/derive.py", "pc386/pc386-clocks.sdc", "ramtest/build.py", "ramtest/emif-b.tcl",
+        "machine/window_guard.py", "pc386/pc386-clocks.sdc", "ramtest/build.py", "ramtest/emif-b.tcl",
         "mister_shell/fpga_ddr.py", "mister_shell/" + ddr.BOARD_RTL, "mister_shell/" + ddr.CALIBRATION_RTL))
     paths.update(component.HERE / name for name in (
         "assembly.py", "build.py", "signoff_bases.py", "prepare.py", "generate.py", "graph.py", "component.py", "physical.py",

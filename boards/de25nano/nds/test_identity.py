@@ -18,7 +18,7 @@ REF = "2" * 40
 FAMILY = "3" * 40
 ABI = "cores/fes-common/generated/fes_computer.vh"
 RTL = "cores/fes-nds/rtl/nds_machine.sv"
-SHARED = "boards/de25nano/pc386/derive.py"
+SHARED = "boards/de25nano/machine/window_guard.py"
 
 
 def reject(fn, *args, **kwargs):

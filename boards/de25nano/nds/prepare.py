@@ -180,7 +180,7 @@ def prepare(fes, archive, output, *, scratch=False, assembled_revision=None, pac
         family_rev = None if scratch else revision(FAMILY)
         selected = component.fileset(fes, CORE)
         sources = {name: digest(path) for name, (_, path) in selected.items()}
-        sources["pc386/derive.py"] = digest(fes / component.SHELL / "pc386/derive.py")
+        sources["machine/window_guard.py"] = digest(fes / component.SHELL / "machine/window_guard.py")
         for name in ("assembly.py", "component.py", "emif.py", "physical.py", "prepare.py", "nds_emif.sv",
                      "fes_de25_nds.sv", "fes_de25_nds_hw.tcl"):
             sources[name] = digest(HERE / name)
