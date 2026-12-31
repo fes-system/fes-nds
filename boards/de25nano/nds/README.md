@@ -34,10 +34,11 @@ memory, read complete FV56 frames and prepare scanout buffers. The
 existing CPU HDMI viewport is 960×720. Preserving both panel aspect
 ratios requires a DS presentation layout in the host.
 
-From the family root, exercise project staging against the locked
-Terasic archive without running Quartus. Use a new output directory
-and a clean full FES checkout. This also runs negative tests against
-the vendor top, pin assignments and constraints.
+From the family root, exercise project staging without running Quartus.
+Use a new output directory and a clean full FES checkout. The board top,
+pins, constraints, Bank B memory system and audio PLL come from FES's own
+scripts. The build tools still ask for the locked vendor archive. This
+also runs negative tests against the top, pin assignments and constraints.
 
 ```sh
 python3 -B boards/de25nano/nds/prepare.py --scratch --fes "$FES_ROOT" \

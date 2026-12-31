@@ -21,7 +21,7 @@ SOURCES = {
     'boards/de25nano/nds/nds_session.sv': '996dc947fbf6be56ad0c3359dcc9d79e46b855a1b75451db6a7f9e624a9e47c4',
     'boards/de25nano/nds/nds_emif.sv': '0d2c8f8247717b0905730f8e57a86cfc7579883797e9ebf7c8d3b6ea60a1de95',
     'boards/de25nano/nds/fes_de25_nds.sv': '2825c6947108d5ff479ad144aa28225d7542bd72169f436b9d41bf7a367d7a1f',
-    'boards/de25nano/nds/physical.py': 'aaae156435a7fc5dbdd44bca1ec7cfc61fc9394157363691243a72ba4935fd89',
+    'boards/de25nano/nds/physical.py': 'aec5483159b981a940c032bc24dabe11bbaec63ad21ce0acd239f9875185de20',
     'boards/de25nano/nds/emif.py': '8b9096b9d6b00999790a0eeaebc821381cf9a265c05ce6fa6674a119839bbaef',
 }
 
