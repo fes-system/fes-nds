@@ -41,6 +41,7 @@ module nds_loader (
 );
     localparam logic [2:0] IDLE=0, READ_ADDR=1, READ_DATA=2, WRITE=3, WRITE_RESP=4;
     logic [2:0] state;
+    logic dsi_memory;
     logic loading, firmware_present, guest_drained, guest_fault, save_incomplete;
     logic [2:0] save_kind;
     logic [7:0] rom_size_code;
@@ -81,6 +82,7 @@ module nds_loader (
     logic [255:0] g_wdata;
     logic [31:0] g_wstrb;
     nds_system guest (
+        .dsi_memory,
         .clk, .running, .backing_reset, .axi_reset, .ce, .entry(ENTRY),
         .rom_bytes, .rom_size_code, .save_kind, .firmware_present, .rtc_bcd,
         .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
@@ -110,8 +112,10 @@ module nds_loader (
         5: save_end = 'h900000;
         default: save_end = 'h810000;
     endcase
+    wire dsi_ram = dsi_memory && ((address >= 'h440000 && address < 'h500000) ||
+                                  (address >= 'h1400000 && address < 'h2000000));
     wire window = host_address[31:30] == 1 && address[1:0] == 0 &&
-                  (address < 'h418000 || (address >= 'h430000 && address < 'h435000) ||
+                  (dsi_ram || address < 'h418000 || (address >= 'h430000 && address < 'h435000) ||
                    (address >= 'h800000 && address < save_end) ||
                    (address >= 'h900000 && address < 'h940000) || card);
     logic [3:0] lanes;
@@ -149,6 +153,11 @@ module nds_loader (
     logic [31:0] saved_data;
     logic [3:0] saved_be, saved_lanes;
     logic write, abandoned, bad_read;
+    // A unit-code write starts a stopped-machine clear. Drain each full AXI
+    // beat before reusing its address, including on reset or cancellation.
+    logic clearing;
+    logic [19:0] clear_line;
+    wire last_clear = clear_line == 20'hfffff;
     // Keep the address and data handshakes as separate, directly
     // reset Bank B loads. A retimed clear can hide the pending flag.
     (* altera_attribute = "-name ALLOW_REGISTER_RETIMING OFF" *)
@@ -159,15 +168,15 @@ module nds_loader (
                 write == host_write && (!write || (saved_data == host_writedata &&
                 saved_be == host_byteenable));
     assign axi_araddr = active ? {saved_addr[29:5],5'd0} : g_araddr;
-    assign axi_awaddr = active ? {saved_addr[29:5],5'd0} : g_awaddr;
+    assign axi_awaddr = clearing ? {5'd0,clear_line,5'd0} : active ? {saved_addr[29:5],5'd0} : g_awaddr;
     assign axi_arlen = active ? 0 : g_arlen;
     assign axi_awlen = active ? 0 : g_awlen;
     assign axi_wlast = active || g_wlast;
     assign axi_arvalid = active ? !axi_reset && state == READ_ADDR : g_arvalid;
     assign axi_awvalid = active ? !axi_reset && state == WRITE && aw_pending : g_awvalid;
     assign axi_wvalid = active ? !axi_reset && state == WRITE && w_pending : g_wvalid;
-    assign axi_wdata = active ? {8{saved_data}} : g_wdata;
-    assign axi_wstrb = active ? {28'd0,write_lanes} << {saved_addr[4:2],2'd0} : g_wstrb;
+    assign axi_wdata = clearing ? '0 : active ? {8{saved_data}} : g_wdata;
+    assign axi_wstrb = clearing ? '1 : active ? {28'd0,write_lanes} << {saved_addr[4:2],2'd0} : g_wstrb;
     assign axi_bready = active ? !axi_reset && state == WRITE_RESP : g_bready;
     assign axi_rready = active ? !axi_reset && state == READ_DATA : g_rready;
     wire take_r = active && axi_rready && axi_rvalid;
@@ -179,13 +188,16 @@ module nds_loader (
     // count through the final response, including after a STOP.
     wire response_fault = g_response_fault || (active && axi_bvalid && axi_bready && |axi_bresp) ||
                           (take_r && (!axi_rlast || |axi_rresp));
-    wire reject = active && (abandoned || !same || hold);
+    wire reject = active && !clearing && (abandoned || !same || hold);
+    wire start_clear = finish && write && !failed && !reject && !clearing &&
+                       saved_addr == 30'h20000010 && write_lanes[2] && saved_data[23:17] == 7'd1;
     always_ff @(posedge clk) begin
         // The shared port reset cancels both AXI endpoints. Clear the
         // live transaction flags with state so that port release never
         // acts as their clock enable. A warm reset still drains below.
         if (axi_reset) begin
             state <= IDLE;
+            clearing <= 0;
             aw_pending <= 0;
             w_pending <= 0;
             abandoned <= 0;
@@ -202,7 +214,7 @@ module nds_loader (
             bad_read <= 0;
             state <= host_write ? WRITE : READ_ADDR;
         end else if (active) begin
-            if (reject) abandoned <= 1;
+            if (reject || (clearing && hold)) abandoned <= 1;
             if (take_r && !axi_rlast) bad_read <= 1;
             if (state == READ_ADDR && axi_arready) state <= READ_DATA;
             if (state == WRITE) begin
@@ -211,13 +223,25 @@ module nds_loader (
                 if ((!aw_pending || axi_awready) && (!w_pending || axi_wready))
                     state <= WRITE_RESP;
             end
-            if (finish) state <= IDLE;
+            if (finish) begin
+                state <= IDLE;
+                clearing <= 0;
+                if (start_clear || (clearing && !last_clear && !failed && !hold && !abandoned && !host_stop)) begin
+                    state <= WRITE;
+                    clearing <= 1;
+                    aw_pending <= 1;
+                    w_pending <= 1;
+                    if (start_clear) clear_line <= 20'h22000; // WRAM-A/B/C at 0x440000
+                    else if (clear_line == 20'h27fff) clear_line <= 20'ha0000; // upper 12 MiB
+                    else clear_line <= clear_line + 1'b1;
+                end
+            end
         end
     end
 
     // Avalon-style host response. STOP first freezes the guest, then waits
     // until ownership can return to the host before acknowledging the word.
-    assign host_waitrequest = reset || axi_reset || (!running && !guest_drained) ||
+    assign host_waitrequest = clearing || reset || axi_reset || (!running && !guest_drained) ||
                               (active ? !finish || reject : start || (stop && running));
     wire accept = request && !host_waitrequest;
     wire config_write = stopped && (configure_size || configure_media);
@@ -265,6 +289,7 @@ module nds_loader (
         end
         // A short diagnostic upload can omit the ID. Never reuse a
         // previous card's size in a new staging transaction.
+        if (hold || begin_load || stop) dsi_memory <= 0;
         if (hold || begin_load || stop) rom_size_code <= 8'h07;
         if (reset || axi_reset || begin_load) begin
             memory_fault <= 0;
@@ -284,7 +309,7 @@ module nds_loader (
             progress <= 0;
             covered <= 0;
             boot_bytes <= 0;
-        end else if (finish && write && !failed) begin
+        end else if (!clearing && finish && write && !failed) begin
             if (saved_addr[29]) begin
                 if ((covered | write_lanes) == saved_lanes) begin
                     progress <= saved_lanes == 15 ? progress + 30'd4 : rom_bytes;
@@ -294,6 +319,8 @@ module nds_loader (
             case (saved_addr)
                 // The direct boot record identifies the physical ROM.
                 // Its capacity can exceed the exact, trimmed upload size.
+                // Unit codes 2 and 3 select DSi cartridge memory.
+                30'h20000010: if (write_lanes[2]) dsi_memory <= saved_data[23:17] == 7'd1;
                 'h3ff800: if (saved_be[1]) rom_size_code <= saved_data[15:8];
                 'h3ff900: boot_bytes[3:0]   <= boot_bytes[3:0] | saved_be;
                 'h3ffa00: boot_bytes[7:4]   <= boot_bytes[7:4] | saved_be;

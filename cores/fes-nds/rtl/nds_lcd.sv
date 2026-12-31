@@ -8,7 +8,8 @@ module nds_lcd (
     output logic [1:0][15:0]  dispstat,
     output logic [1:0][2:0]   events,
     output logic [11:0]       line_cycle,
-    output logic [8:0]        line
+    output logic [8:0]        line,
+    output logic [8:0]        raster_line
 );
     logic end_line, vblank;
     logic [8:0] next_line;
@@ -38,13 +39,21 @@ module nds_lcd (
         if (reset) begin
             line_cycle <= '0;
             line <= '0;
+            raster_line <= '0;
             pending <= '0;
         end else if (ce) begin
             if (end_line) pending <= 0;
             else if (adjust) pending <= value;
             line_cycle <= end_line ? 12'd0 : line_cycle + 12'd1;
-            if (end_line)
+            // The GX scanout prefetches the next row six beats before
+            // VCOUNT advances. A VCOUNT write can still redirect the
+            // actual transition. Capture both transitions on their LCD edge.
+            if (line_cycle == 12'd2123)
+                raster_line <= line == 9'd262 ? 9'd0 : line + 9'd1;
+            if (end_line) begin
                 line <= next_line;
+                raster_line <= next_line;
+            end
         end
     end
 

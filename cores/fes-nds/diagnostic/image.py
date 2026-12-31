@@ -18,5 +18,18 @@ def image(arm9, arm7):
 
 
 if __name__ == '__main__':
-    a9, a7, out = map(Path, sys.argv[1:])
-    out.write_bytes(image(a9.read_bytes(), a7.read_bytes()))
+    a9, a7, out = map(Path, sys.argv[1:4])
+    data = image(a9.read_bytes(), a7.read_bytes())
+    if sys.argv[4:] == ["--dsi-memory"]:
+        data[0x12] = 3
+    elif sys.argv[4:] == ["--dsi-handoff"]:
+        data[0x12] = 2
+        data[0x1c] = 1
+        data[0x180] = 0x81
+        struct.pack_into('<I', data, 0x1a0, 0x00900080)
+        for field, dest, marker in ((0x1c0,0x02c20000,0x3954574c), (0x1d0,0x03080000,0x3754574c)):
+            struct.pack_into('<4I', data, field, len(data), 0, dest, 4)
+            data.extend(struct.pack('<I', marker))
+    elif sys.argv[4:]:
+        raise SystemExit("unknown image option")
+    out.write_bytes(data)

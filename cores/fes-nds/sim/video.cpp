@@ -39,6 +39,7 @@ struct Video {
         dut.ce = enable;
         dut.line_cycle = clock % 2130;
         dut.line = clock / 2130;
+        dut.raster_line = dut.line_cycle < 2124 ? dut.line : (dut.line + 1) % 263;
         dut.clk = 0;
         dut.eval();
         gx.drive(dut);

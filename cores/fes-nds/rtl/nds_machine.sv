@@ -2,6 +2,7 @@
 // Direct entry after loading both executable regions. The external memory
 // interface accepts a word at a rising edge with bus_ce && mem_valid && mem_ready.
 module nds_machine (
+    input logic dsi_memory,
     output logic gx_hold, gx_valid, gx_write,
     output logic [14:0] gx_addr,
     output logic [255:0] gx_wdata,
@@ -25,11 +26,13 @@ module nds_machine (
     input logic clk, reset, ce,
     input logic [1:0][31:0] entry,
     output logic bus_ce, mem_valid, sleeping,
-    output logic [22:0] mem_addr,
+    output logic [24:0] mem_addr,
     output logic [3:0] mem_wstrb,
     output logic [31:0] mem_wdata,
     input logic mem_ready,
     input logic [31:0] mem_rdata,
+    output logic [1:0][2:0] cpu_word,
+    input logic [1:0][31:0] cpu_ram_data,
     input logic signed [11:0] mic_sample,
     input logic [11:0] keys, touch_x, touch_y,
     input logic pen_down, lid_closed,
@@ -54,6 +57,7 @@ module nds_machine (
     logic [1:0][31:0] cpu_addr, wdata, rdata;
     logic [1:0][3:0] wstrb;
     for (genvar i = 0; i < 2; i++) begin : cpu
+        assign cpu_word[i] = cpu_addr[i][4:2];
         fes_arm #(.ARMV5(i==0)) processor (
             // ARM9 can retire internal cycles and access private TCM
             // while its external port belongs to the DMA controller.
@@ -70,6 +74,7 @@ module nds_machine (
 
     wire unused = fetch[1];
     nds_bus bus (
+        .dsi_memory,
         .gx_hold, .gx_valid, .gx_write, .gx_addr, .gx_wdata, .gx_ready, .gx_rdata,
         .rom_valid, .rom_addr, .rom_ready, .rom_rdata, .rom_size_code,
         .save_kind, .save_valid, .save_write, .save_incomplete, .save_addr, .save_wdata, .save_ready, .save_rdata, .rtc_bcd,
@@ -81,7 +86,7 @@ module nds_machine (
         .ready, .irq, .unmapped, .hold_cpu, .rdata, .dtcm_enable(cp15_control[0][16]),
         .dtcm_load(cp15_control[0][17]), .itcm_load(cp15_control[0][19]),
         .itcm_enable(cp15_control[0][18]), .cp15_dtcm(cp15_dtcm[0]), .cp15_itcm(cp15_itcm[0]),
-        .mem_valid, .mem_addr, .mem_wstrb, .mem_wdata, .mem_ready, .mem_rdata,
+        .mem_valid, .mem_addr, .mem_wstrb, .mem_wdata, .mem_ready, .mem_rdata, .cpu_ram_data,
         .mic_sample, .keys, .touch_x, .touch_y, .pen_down, .lid_closed,
         .sample_valid, .left, .right,
         .pixel_valid, .pixel_x, .pixel_y, .top_rgb, .bottom_rgb

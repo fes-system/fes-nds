@@ -162,3 +162,40 @@ GX beats and checks the final response during drain. The [board session
 test](sim/session.cpp) checks both banks with Cube and Parquet and
 compares the display output. These functional checks do not measure real-time
 throughput or establish board timing.
+
+## DSi memory bring-up
+
+The original dual-CPU `dsimem.nds` diagnostic uses the DS direct-entry
+bootstrap with unit code 3. It starts with 4 MiB mirrored, then ARM9 selects
+16 MiB via SCFG_EXT9 bits 14–15. The first quarter stays at offset zero.
+The upper three quarters occupy Bank B offsets 0x01400000–0x01ffffff.
+The 0x0c and 0x0d guest windows mirror the expanded map. The three 256 KiB new WRAM banks occupy consecutive backing ranges starting
+at 0x00440000, 0x00480000 and 0x004c0000. MBK1–5 select the owner and
+logical slot for each physical block. ARM9 writes the slot bytes. ARM7
+controls each byte's write protection through MBK9. MBK6–8 are local to
+each CPU. Smaller image sizes mirror within the configured address window.
+Overlapping windows use A, B, C priority. DSP allocations are invisible to
+the CPUs. The machine has no DSP execution path.
+
+After accepting the unit-code word for a DSi diagnostic, the stopped loader
+clears all three new WRAM banks and the upper 12 MiB of main RAM. Each AXI
+write covers 32 bytes. The next host data transfer waits for completion.
+A failed write latches a memory fault and blocks RUN. The original DS path
+uses the host-staged legacy RAM image.
+
+The dual-CPU diagnostic checks all four main RAM quarters and exchanges data
+through WRAM-A. ARM9 checks the initial contents of every B/C bank, writes
+distinct markers and assigns each to ARM7. ARM7 reads the markers through
+its own windows and locks the slot registers. ARM9 verifies protection before
+signalling success on both screens. The board bench independently poisons
+and checks every byte of the extended backing before starting the CPUs.
+
+The cartridge handoff test uses unit code 2. ARM9 starts in the base
+cartridge program and reads its extra section in the fourth main RAM quarter.
+ARM7 checks its own extra section through a header-selected WRAM-A mapping.
+The test requires the DSi boot flag and both green displays. Its two data
+words and flag match a direct launch in melonDS revision 068ef39.
+
+The stopped loader admits extended RAM accesses once the card header has
+selected DSi memory. The host writes the extra sections after the initial
+clear. This direct-entry path has no firmware reset or NAND boot sequence.

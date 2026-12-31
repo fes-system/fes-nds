@@ -46,6 +46,7 @@ module nds_io (
     logic [1:0][31:0] receive;
     logic [1:0][2:0] ipc_events, lcd_events;
     logic [11:0] line_cycle;
+    logic [8:0] raster_line;
     logic [8:0] line /* verilator public_flat_rd */;
     logic gx_irq, video_hit, video_ready, video_owner, video_locked, round_robin;
     logic pen_irq_n;
@@ -57,7 +58,7 @@ module nds_io (
 
     nds_lcd lcd (
         .clk, .reset, .ce, .write_stat, .byte_en(wstrb), .wdata(lcd_data),
-        .dispstat, .events(lcd_events), .line_cycle, .line
+        .dispstat, .events(lcd_events), .line_cycle, .line, .raster_line
     );
     assign hblank_start = line < 192 && line_cycle == 1605;
     assign line_start = line_cycle == 2129 && (line == 262 || line < 191);
@@ -96,7 +97,7 @@ module nds_io (
     end
     nds_video video (
         .gx_hold, .gx_valid, .gx_write, .gx_addr, .gx_wdata, .gx_ready, .gx_rdata,
-        .clk, .reset, .ce, .line_cycle, .line,
+        .clk, .reset, .ce, .line_cycle, .line, .raster_line,
         .valid(|video_req), .arm7(chosen), .addr(addr[0]), .addr7(addr[1]),
         .wdata(wdata[chosen]), .wstrb(wstrb[chosen]),
         .gx_irq, .gx_request, .display_req, .display_first, .hit(video_hit), .ready(video_ready),

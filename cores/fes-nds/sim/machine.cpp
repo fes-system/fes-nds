@@ -81,8 +81,22 @@ struct Machine {
             capacity = save.size();
         }
         if (!capacity) capacity = 65536;
+        const auto unit = image.rom.at(0x12);
+        dut.dsi_memory = unit == 2 || unit == 3;
+        if (dut.dsi_memory) {
+            image.ram.resize(1u << 25);
+            for (const auto& region : image.extended) {
+                check(region.offset <= image.ram.size() && region.bytes.size() <= image.ram.size()-region.offset,
+                      "DSi boot region outside backing RAM");
+                std::copy(region.bytes.begin(), region.bytes.end(), image.ram.begin()+region.offset);
+            }
+        }
         dut.rom_size_code = image.ram.at(0x3ff801);
         dut.save_kind = nds::save_kind(capacity);
+        if (!image.initial_public_save.empty()) {
+            check(image.initial_public_save.size() == capacity, "DSi public save size mismatch");
+            if (save.empty()) save = image.initial_public_save;
+        }
         if (save.empty()) save.resize(capacity, 0xff);
         dut.entry = Image::start;
         dut.mic_sample = 0;
@@ -90,7 +104,7 @@ struct Machine {
         dut.touch_x = dut.touch_y = 256;
         dut.firmware_present = !flash.empty();
         dut.firmware_data = 0;
-        dut.mem_rdata = dut.rom_rdata = dut.save_rdata = 0;
+        dut.cpu_ram_data = dut.mem_rdata = dut.rom_rdata = dut.save_rdata = 0;
         dut.mem_ready = dut.rom_ready = dut.save_ready = 1;
         dut.rtc_bcd = wall_clock();
         dut.ce = 1;
@@ -150,6 +164,10 @@ struct Machine {
                 if (dut.mem_valid) {
                     check(!(dut.mem_addr & 3), "unaligned RAM request");
                     dut.mem_rdata = word(image.ram, dut.mem_addr);
+                    auto line = dut.mem_addr & ~31u;
+                    auto lo = word(image.ram, line | ((dut.cpu_word & 7) << 2));
+                    auto hi = word(image.ram, line | ((dut.cpu_word >> 3) << 2));
+                    dut.cpu_ram_data = uint64_t(hi) << 32 | lo;
                     if (!dut.mem_ready) ++waits;
                     else if (dut.mem_wstrb) {
                         store(image.ram, dut.mem_addr, dut.mem_wdata, dut.mem_wstrb);

@@ -4,11 +4,13 @@
 module nds_backing (
     input  logic clk, reset, axi_reset, bus_ce,
     input  logic mem_valid,
-    input  logic [22:0] mem_addr,
+    input  logic [24:0] mem_addr,
     input  logic [3:0] mem_wstrb,
     input  logic [31:0] mem_wdata,
     output logic mem_ready,
     output logic [31:0] mem_rdata,
+    input logic [1:0][2:0] cpu_word,
+    output logic [1:0][31:0] cpu_ram_data,
     input  logic rom_valid,
     input  logic [31:0] rom_addr,
     input  logic [29:0] rom_bytes,
@@ -97,7 +99,7 @@ module nds_backing (
         case (selected)
             ROM: request_addr = {1'b1,rom_addr[28:2],2'b00};
             SAVE: request_addr = {10'h008,save_addr};
-            default: request_addr = {7'd0,mem_addr[22:2],2'b00};
+            default: request_addr = {5'd0,mem_addr[24:2],2'b00};
         endcase
     end
     wire writing = selected == RAM ? |mem_wstrb : selected == SAVE && save_write;
@@ -136,9 +138,10 @@ module nds_backing (
     // A RAM hit can acknowledge a DMA transfer on this same bus edge.
     // Undo the set hash on the resident tag so the late RAM address
     // needs just a line comparison, independent of the card address mux.
-    // RAM has zeroes in physical bits 29:23. Bits 22:13 are row[137:128].
-    wire [7:0] ram_set = row_index ^ {2'd0,row[137:132]} ^ {row[131:128],4'b0};
-    wire ram_hit = sampled && row_present && {7'd0, mem_addr[22:5]} == {row[144:128], ram_set} &&
+    // RAM has zeroes in physical bits 29:25. The inverse hash includes bit 23
+    // for the upper DSi quarters.
+    wire [7:0] ram_set = row_index ^ {1'b0,row[138:132]} ^ {row[131:128],4'b0};
+    wire ram_hit = sampled && row_present && {5'd0, mem_addr[24:5]} == {row[144:128], ram_set} &&
                    (paired || row_half == mem_addr[4]);
     assign mem_ready = firmware_ready && (done ? owner == RAM :
         cache_slot && mem_valid && selected == RAM && !(|mem_wstrb) && ram_hit);
@@ -152,6 +155,13 @@ module nds_backing (
     wire [2:0] ram_word = {row_half ^ mem_addr[4],mem_addr[3:2]};
     wire [2:0] card_word = {!current,request_addr[3:2]};
     wire [31:0] card_data = line_data[{card_word,5'd0}+:32];
+    // RAM translation preserves the line's word index on both CPUs. A CPU
+    // selects its own word alongside arbitration and consumes the result
+    // only when its shared transfer completes. Misses use the AXI reply.
+    for (genvar i=0; i<2; i++) begin : cpu_read
+        wire [2:0] word_index = {row_half ^ cpu_word[i][2],cpu_word[i][1:0]};
+        assign cpu_ram_data[i] = done ? reply : line_data[{word_index,5'd0}+:32];
+    end
     assign mem_rdata = done ? reply : line_data[{ram_word,5'd0}+:32];
     assign rom_rdata = (done ? reply : open_bus ? 32'hffffffff : card_data) | (final_word ? rom_fill : 0);
     assign save_rdata = done ? reply[7:0] : card_data[{request_addr[1:0],3'd0}+:8];
