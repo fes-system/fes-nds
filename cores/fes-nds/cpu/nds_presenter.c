@@ -89,6 +89,7 @@ static int read_cycle_trigger(const fes_input_snapshot_t *in) {
     }
     uint32_t pad0 = 0u;
     uint8_t kbd[8] = {0};
+    int got_snapshot = 0;
     for (int attempt = 0; attempt < 4; ++attempt) {
         uint64_t s1 = __atomic_load_n(&in->seq, __ATOMIC_ACQUIRE);
         if (s1 & 1ULL) {
@@ -100,8 +101,12 @@ static int read_cycle_trigger(const fes_input_snapshot_t *in) {
         }
         uint64_t s2 = __atomic_load_n(&in->seq, __ATOMIC_ACQUIRE);
         if (s1 == s2) {
+            got_snapshot = 1;
             break;
         }
+    }
+    if (!got_snapshot) {
+        return 0;
     }
     uint32_t combo = ((pad0 & PAD_COMBO_MASK) == PAD_COMBO_MASK) ? 1u : 0u;
     uint32_t tab = 0u;
