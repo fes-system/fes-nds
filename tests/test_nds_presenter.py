@@ -65,7 +65,8 @@ static void write_fv56(uint8_t *slot, uint32_t seq, uint16_t top_px, uint16_t bo
     uint32_t *tr = (uint32_t *)(slot + (2u * 1024u * 1024u) - 64u);
     tr[0] = seq;
     tr[1] = (192u << 16) | 512u;
-    tr[4] = 0x36355646u;
+    tr[10] = seq;
+    tr[11] = 0x36355646u;
 }
 
 static void check_touch(const uint8_t *shared, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
@@ -102,6 +103,21 @@ int main(void) {
     assert(vt->init(&ctx) == 0);
     /* Layout 0: Stacked */
     check_touch(shared, 400, 360, 480, 360);
+    /* Reject stale magic in tr[4] with zero tr[11]. */
+    {
+        uint32_t *tr = (uint32_t *)(cap0 + (2u * 1024u * 1024u) - 64u);
+        tr[4] = 0x36355646u;
+        tr[11] = 0u;
+        vt->run(&ctx);
+        assert(g_presents == 0);
+        tr[4] = 0u;
+        tr[11] = 0x36355646u;
+        /* Reject mismatched mirrored trailer sequence tr[10] != tr[0]. */
+        tr[10] = 2u;
+        vt->run(&ctx);
+        assert(g_presents == 0);
+        tr[10] = 1u;
+    }
     vt->run(&ctx);
     assert(g_presents == 1);
     uint32_t *p = (uint32_t *)fb0;
@@ -177,7 +193,8 @@ static void write_fv56(uint8_t *slot, uint32_t seq, uint16_t top_px, uint16_t bo
     uint32_t *tr = (uint32_t *)(slot + (2u * 1024u * 1024u) - 64u);
     tr[0] = seq;
     tr[1] = (192u << 16) | 512u;
-    tr[4] = 0x36355646u;
+    tr[10] = seq;
+    tr[11] = 0x36355646u;
 }
 
 int main(void) {

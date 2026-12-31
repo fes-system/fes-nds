@@ -156,8 +156,9 @@ static int find_newest_fv56(const fes_routine_ctx_t *ctx, uint32_t *out_slot, ui
             continue;
         }
         uint32_t dims = tr[1] & 0x03FF03FFu;
-        uint32_t magic = tr[4];
-        if (magic != NDS_CAP_MAGIC_FV56 || dims != want_dims) {
+        uint32_t seq_tail = tr[10];
+        uint32_t magic = tr[11];
+        if (magic != NDS_CAP_MAGIC_FV56 || seq_tail != seq || dims != want_dims) {
             continue;
         }
         if (!found || is_newer_seq(seq, best_seq)) {
@@ -178,7 +179,7 @@ static int snapshot_fv56_to_bgrx(const fes_routine_ctx_t *ctx, uint32_t cap_slot
     const volatile uint8_t *base = (const volatile uint8_t *)ctx->capture_slots[cap_slot];
     const volatile uint32_t *words = (const volatile uint32_t *)base;
     const volatile uint32_t *tr = (const volatile uint32_t *)(base + NDS_CAP_TRAILER_OFF);
-    if (__atomic_load_n(&tr[0], __ATOMIC_ACQUIRE) != seq || tr[4] != NDS_CAP_MAGIC_FV56) {
+    if (__atomic_load_n(&tr[0], __ATOMIC_ACQUIRE) != seq || tr[10] != seq || tr[11] != NDS_CAP_MAGIC_FV56) {
         return 0;
     }
     for (uint32_t y = 0u; y < NDS_HEIGHT; ++y) {
@@ -190,7 +191,7 @@ static int snapshot_fv56_to_bgrx(const fes_routine_ctx_t *ctx, uint32_t cap_slot
             drow[wx * 2u + 1u] = rgb565_to_bgrx((uint16_t)(pair >> 16));
         }
     }
-    if (__atomic_load_n(&tr[0], __ATOMIC_ACQUIRE) != seq || tr[4] != NDS_CAP_MAGIC_FV56) {
+    if (__atomic_load_n(&tr[0], __ATOMIC_ACQUIRE) != seq || tr[10] != seq || tr[11] != NDS_CAP_MAGIC_FV56) {
         return 0;
     }
     return 1;
