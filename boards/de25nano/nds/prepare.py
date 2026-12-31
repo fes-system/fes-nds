@@ -21,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 FAMILY = HERE.parents[2]
 CORE = FAMILY / "cores/fes-nds"
 COMMON = "sources/misteross/cores/fes-common/rtl/"
+BANK_HZ = 100000000
 
 
 def digest(path):
@@ -39,46 +40,26 @@ def revision(root):
     return git("rev-parse", "HEAD")
 
 
-def stage_memory(archive, board, project, hps, ddr, ramtest):
+def stage_memory(board, project, ddr, lpddr4b):
     """Use the FES FPGA-side controller. Keep native AXI responses and byte strobes."""
     memory = project / ddr.DIRECTORY
     memory.mkdir()
-    vendor = ddr.vendor_files(archive, ramtest)
-    reset = "ip/EMIF_Qsys/EMIF_Qsys_reset_in.ip"
-    for old in (b">310000000<", b"&gt;310000000&lt;"):
-        if vendor[reset].count(old) != 1:
-            raise ValueError("unexpected EMIF reset clock metadata")
-        vendor[reset] = vendor[reset].replace(old, old.replace(b"310000000", b"100000000"))
-    for name, data in vendor.items():
-        dest = memory / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(data)
-    controller = ramtest.emif_b_ip(memory / "EMIF_Qsys.qsys")
-    params = {name: value for name, value in hps.module_parameters(memory / controller).items()
-              if name.startswith(("PHY_", "MEM_"))}
-    if not params:
-        raise ValueError("missing Bank B physical parameters")
     source = board / "mister_shell"
+    (memory / lpddr4b.SCRIPT).write_bytes((board / "ip" / lpddr4b.SCRIPT).read_bytes())
     (memory / "nds_emif_board.v").write_text(emif.derive((source / ddr.BOARD_RTL).read_bytes()))
     (memory / ddr.CALIBRATION_RTL).write_bytes((source / ddr.CALIBRATION_RTL).read_bytes())
     (memory / "nds_emif.sv").write_bytes((HERE / "nds_emif.sv").read_bytes())
-    script = (board / "ramtest/emif-b.tcl").read_text()
-    if script.count("set_instance_parameter_value fabric100 EXPLICIT_CLOCK_RATE 100000000\n") != 1:
-        raise ValueError("Bank B fabric clock changed")
-    script = component.replace_once(script, "@EMIF_SOURCE@", "EMIF_Qsys.qsys")
-    script = component.replace_once(script, "@EMIF_SYSTEM@", ddr.SYSTEM + ".qsys")
-    (memory / ddr.PREPARE).write_text(script)
-    assignments = [("QSYS_FILE", ddr.SYSTEM + ".qsys"), ("IP_FILE", controller.as_posix()),
-                   ("IP_FILE", reset), *(("IP_FILE", item) for item in ddr.BRIDGES)]
+    # Generation makes the system and its IP files from the script.
+    assignments = [("QSYS_FILE", ddr.SYSTEM + ".qsys"),
+                   *(("IP_FILE", name) for name in lpddr4b.ip_files(ddr.SYSTEM))]
     qsf = "".join(f"set_global_assignment -name {kind} {ddr.DIRECTORY}/{name}\n"
                   for kind, name in assignments)
-    record = {"clock_hz": 100000000, "controller": f"{ddr.DIRECTORY}/{controller.as_posix()}",
-              "physical_parameters": params, "source_sha256": {
-                  p.relative_to(project).as_posix(): digest(p) for p in sorted(memory.rglob("*")) if p.is_file()}}
+    record = {"clock_hz": BANK_HZ, "source_sha256": {
+        p.relative_to(project).as_posix(): digest(p) for p in sorted(memory.iterdir())}}
     return qsf, record
 
 
-def configure(fes, archive, output, machine, display, hps, audio, ddr, ramtest, build_id, identity):
+def configure(fes, output, machine, audio, ddr, lpddr4b, build_id, identity):
     parent = output / "combined/hps"
     project = parent / "project"
     board = fes / component.SHELL
@@ -96,14 +77,14 @@ def configure(fes, archive, output, machine, display, hps, audio, ddr, ramtest, 
     script.write_text(component.integrate(script.read_text(), machine, sources))
     top = project / "golden_top.v"
     top.write_text(physical.board_top(top.read_text(), machine))
-    (local / "av_pll.ip").write_bytes(audio.pll_bytes(archive, display))
+    (local / "ip_files.tcl").write_bytes((board / "ip/ip_files.tcl").read_bytes())
     for path in (board / "shared-rtl/fes_de25_machine_audio.v", fes / COMMON / "fes_audio_output.v",
                  fes / COMMON / "fes_audio_i2s.v"):
         (local / path.name).write_bytes(path.read_bytes())
     sound = audio.configure_transmitter(project, inputs)
     sdc = local / "nds-clocks.sdc"
     sdc.write_text(physical.constraints((board / "pc386/pc386-clocks.sdc").read_text()))
-    extra, memory = stage_memory(archive, board, project, hps, ddr, ramtest)
+    extra, memory = stage_memory(board, project, ddr, lpddr4b)
     qsf = project / "golden_top.qsf"
     text = machine.seeded_qsf(physical.board_qsf(qsf.read_text(), audio), identity.get("seed", 1))
     if re.search(r"(?m)^\s*set_global_assignment -name VERILOG_MACRO\s", text):
@@ -117,7 +98,7 @@ def configure(fes, archive, output, machine, display, hps, audio, ddr, ramtest, 
         "computer_offset": component.COMPUTER_BASE, "loader_offset": component.loader_offset(sources),
         "machine_clock_hz": 100000000,
         "standard_sdc_sha256": digest(sdc), "identity": identity,
-        "audio": sound, "audio_pll": display.pll_parameters((local / "av_pll.ip").read_bytes()),
+        "audio": sound, "audio_pll_sha256": audio.PLL_SHA256,
         "staged_source_sha256": machine.staged_sources(project),
         ddr.RECORD: memory, "window": {"contract": "fes.fabric.de25-hps-window 1.0",
             "control_offset": machine.window_offset(sources), "bridge": dict(machine.WINDOW_BRIDGE),
@@ -165,7 +146,7 @@ def prepare(fes, archive, output, *, scratch=False, assembled_revision=None, pac
     from boards.de25nano.machine import board as machine
     from boards.de25nano.dreamcast import audio
     from boards.de25nano.mister_shell import fpga_ddr as ddr
-    from boards.de25nano.ramtest import build as ramtest
+    from boards.de25nano.ip import lpddr4b
 
     fes_rev = revision(fes)
     if package_build_id is not None or assembled_revision is not None:
@@ -192,12 +173,11 @@ def prepare(fes, archive, output, *, scratch=False, assembled_revision=None, pac
     root, combined, hps, display = scanout.prepare(
         archive, target, fes_rev, hps_first=True, linux_dma=True,
         package_build_id=build_id, window=True, minimal_scanout=True)
-    inputs = configure(fes, archive, root, machine, display, hps, audio, ddr, ramtest, build_id, identity)
+    inputs = configure(fes, root, machine, audio, ddr, lpddr4b, build_id, identity)
     verify_identity(fes, root, inputs, inputs[machine.RECORD], package_build_id)
     if not scanout.timed_reset_release(inputs):
         raise ValueError("expected managed same-clock reset checks")
     scanout.verify_hdmi_inputs(root / "combined/hps/project", inputs, hps)
-    ddr.verify(root, hps, machine.sha, machine.RECORD)
     print(f"Prepared DS board {build_id} from {fes_rev}, DS {identity['family_revision'] or 'working copy'}")
     return root, scanout, combined, hps, display, machine, ddr
 

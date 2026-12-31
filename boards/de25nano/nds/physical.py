@@ -23,8 +23,8 @@ def _once(text, anchor, replacement):
 
 def board_top(top: str, machine) -> str:
     """Wire the DS conduits without resetting Bank B on HPS or guest reset."""
-    for anchor in (".rst      (ninit_done)", ".clk_100_clk                               (system_clk_100_internal)",
-                   ".ninit_done_ninit_done                     (ninit_done)",
+    for anchor in (".rst (ninit_done)", ".clk_100_clk (system_clk_100_internal)",
+                   ".ninit_done_ninit_done (ninit_done)",
                    ".system_clk(system_clk_100_internal), .top_reset_n(top_reset_n)",
                    ".fes_scanout_reset_reset_n (scanout_reset_n)"):
         if top.count(anchor) != 1:
@@ -32,7 +32,7 @@ def board_top(top: str, machine) -> str:
     if re.search(r"\.fes_scanout_(?:fpga_ddr|audio)_|\.h2f_reset_reset\s*\(", top):
         raise ValueError("DS conduits or HPS reset already connected")
     for pin, width in BANK.items():
-        bounds = re.findall(rf"(?m)^\s*(?:input|output|inout)\s+(?:\[\s*(\d+):\s*0\]\s+)?LPDDR4B_{pin},", top)
+        bounds = re.findall(rf"(?m)^\s*(?:input|output|inout)\s+(?:wire\s+)?(?:\[\s*(\d+):\s*0\]\s+)?LPDDR4B_{pin},", top)
         if bounds != [str(width - 1) if width > 1 else ""]:
             raise ValueError(f"DE25 Bank B port changed: {pin}")
     top = machine.connect_window_reset(top)

@@ -29,9 +29,9 @@ def check_top(source, machine, stage, here):
     for needle in (".refclk(CLOCK1_50)", ".source_clk(system_clk_100_internal)",
                    ".clk(CLOCK0_50), .ninit_done(ninit_done), .pll_locked(1'b1)",
                    ".clock50(CLOCK0_50), .cal_reset_n(cal_reset_n), .ninit_done(ninit_done)",
-                   ".rst      (ninit_done)", ".ninit_done (fabric_reset_requested)",
+                   ".rst (ninit_done)", ".ninit_done (fabric_reset_requested)",
                    "wire fabric_reset_requested = ninit_done | hps_reset;",
-                   ".h2f_reset_reset                           (hps_reset),"):
+                   ".h2f_reset_reset (hps_reset),"):
         assert top.count(needle) == 1, needle
     for pin in physical.AUDIO:
         assert top.count(f".{pin}()") == top.count(f".{pin}({pin})") == 1
@@ -59,7 +59,7 @@ def check_top(source, machine, stage, here):
     assert roles == physical.DDR
     for invalid in (top, source + "\nqsys_top soc_inst (\n",
                     source.replace("LPDDR4B_DQ,", "absent,"),
-                    source.replace(".rst      (ninit_done)", ".rst      (hps_reset)"),
+                    source.replace(".rst (ninit_done)", ".rst (hps_reset)"),
                     source.replace(".HDMI_SCLK(HDMI_SCLK)", "")):
         reject(physical.board_top, invalid, machine)
     return top
