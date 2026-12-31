@@ -138,6 +138,10 @@ struct Bus {
         Access op{addr, data, strobe, fetch};
         auto accepted = cpu == arm9 ? step(op) : step({}, op);
         if (!accepted && cpu == arm9 && d.local9 && !strobe) accepted = step(op);
+        if (cpu == arm7 && (addr >> 16) == 0x0480 && !(addr & 3) && !strobe) {
+            check(!accepted, "early ARM7 Wi-Fi reply");
+            accepted = step({}, op);
+        }
         check(accepted == (1u << cpu), "CPU not ready");
         return result >> (cpu * 32);
     }
@@ -670,6 +674,11 @@ static void wireless(Bus& b) {
     b.access(arm7, wifi + 0x8000, 0x56780000, 12);
     check(b.access(arm7, wifi) == 0x5678b456 &&
           b.access(arm7, wifi + 0x8004) == 0x11223344, "Wi-Fi RAM CPU prefetch");
+    check(!b.step({}, {wifi}) && (b.d.transaction_valid & 2) == 0,
+          "pending Wi-Fi reply reissued the transaction");
+    b.step({}, {wifi}, true, false);
+    check(b.step({}, {wifi}) == 2 && uint32_t(b.result >> 32) == 0x5678b456,
+          "Wi-Fi reply lost across stopped bus clock");
     b.setup(arm7, 0, wifi, main_ram + 32);
     b.access(arm7, dma(0)+8, enable | words | 2, 15);
     b.drain();

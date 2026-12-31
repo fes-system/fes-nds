@@ -97,7 +97,7 @@ module nds_bus (
         .dtcm_enable, .itcm_enable, .dtcm_load, .itcm_load, .cp15_dtcm, .cp15_itcm,
         .hit(local9), .write_hit(local_write9), .ready(local_ready), .rdata(local_data)
     );
-    logic wifi_hit, wifi_irq, wifi_power, speaker_power;
+    logic wifi_hit, wifi_irq, wifi_power, speaker_power, wifi_reply7;
     logic [31:0] wifi_data;
     nds_wifi wifi (
         .clk, .reset, .ce(bus_ce), .power(wifi_power), .valid(io_sel[1]), .addr(a[1]),
@@ -177,13 +177,13 @@ module nds_bus (
         logic mapped, readonly;
         // A pending ARM9 reply retires between bus ticks. Like TCM it
         // does not issue another request or wait for a new DMA grant.
-        wire off_bus = i == 0 && (local9 || reply9);
+        wire off_bus = i == 0 ? (local9 || reply9) : wifi_reply7;
         wire boot_flag = a[i] == 32'h04000300;
         assign use_dma[i] = dma_active[i] && !cpu_wait[i];
         wire dma_hold = !cpu_wait[i] && (dma_active[i] || queued[i]);
         wire halted = i == 1 && halt7;
         wire presented = !reset && (use_dma[i] || (valid[i] && !dma_hold && !halted));
-        wire external_access = i != 0 || !private9;
+        wire external_access = use_dma[i] || !off_bus;
         assign hold_cpu[i] = (!off_bus && dma_hold) || halted;
         assign req[i] = presented && external_access;
         assign a[i] = use_dma[i] ? dma_addr[i] : addr[i];
@@ -195,7 +195,8 @@ module nds_bus (
                 cpu_wait[i] <= 0;
                 post[i] <= 1;
             end else if (bus_ce) begin
-                cpu_wait[i] <= !use_dma[i] && req[i] && (!done[i] || swap_read[i]);
+                if (!(i == 1 && wifi_reply7))
+                    cpu_wait[i] <= !use_dma[i] && req[i] && (!done[i] || swap_read[i]);
                 if (io_sel[i] && boot_flag && lanes[i][0]) post[i] <= d[i][0];
             end
         end
@@ -298,8 +299,8 @@ module nds_bus (
         assign done[i] = req[i] && !wait_page && (mem_req[i] ? (grant == i && mem_ready) : !io_stall[i]);
         wire [31:0] peripheral = dsi_hit[i] ? dsi_read[i] : io_hit[i] ? io_data[i] : dma_hit[i] ?
                           dma_read[i] : card_hit[i] ? card_data[i] : i == 1 && audio_hit ?
-                          audio_data : i == 1 && wifi_hit ? wifi_data : boot_flag ? {31'd0, post[i]} : 0;
-        assign response[i] = ram ? mem_rdata : peripheral;
+                          audio_data : boot_flag ? {31'd0, post[i]} : 0;
+        assign response[i] = ram ? mem_rdata : i == 1 && wifi_hit ? wifi_data : peripheral;
         if (i == 0) begin : arm9
             // Capture side-effecting reads exactly once on the bus tick.
             // Retire on the next enabled ARM9 edge, before the next bus
@@ -317,8 +318,20 @@ module nds_bus (
             assign rdata[i] = reply9 ? payload : local9 ? local_data :
                               vram9_reply ? vram9_data : cpu_ram_data[i];
         end else begin : arm7
-            assign ready[i] = done[i] && !use_dma[i];
-            assign rdata[i] = ram ? cpu_ram_data[i] : peripheral;
+            // Capture the Wi-Fi register or RAM word on its only read strobe.
+            // ARM7 consumes the saved word on the next bus tick. DMA can
+            // use that tick and continues to receive its own live response.
+            logic [31:0] wifi_payload;
+            wire wifi_read = wifi_hit && !(|lanes[i]) && !use_dma[i];
+            always_ff @(posedge clk) begin
+                if (reset) wifi_reply7 <= 0;
+                else if (bus_ce) begin
+                    wifi_reply7 <= done[i] && wifi_read;
+                    if (done[i] && wifi_read) wifi_payload <= wifi_data;
+                end
+            end
+            assign ready[i] = wifi_reply7 || (done[i] && !use_dma[i] && !wifi_read);
+            assign rdata[i] = wifi_reply7 ? wifi_payload : ram ? cpu_ram_data[i] : peripheral;
         end
         assign transaction_addr[i] = a[i];
         assign transaction_valid[i] = done[i] && io_sel[i];
