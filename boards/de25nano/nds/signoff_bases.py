@@ -88,6 +88,10 @@ BASES = (
     # machine|bus|i199~2. Its clock is the guest system PLL.
     _tension('nds-phase-bus-input', _GUEST + re.escape(
         'machine|i22~BLOCK_INPUT_MUX_PASSTHROUGH_X75_Y25_N0_I59_dff')),
+    # The system PLL clocks this fitted FF. i28 combines guest_ce with
+    # phase and the FF feeds only DATAB on machine|bus|i199~3.
+    _tension('nds-guest-phase-bus-input', _GUEST + re.escape(
+        'machine|i28~BLOCK_INPUT_MUX_PASSTHROUGH_X69_Y27_N0_I45_dff')),
     # Block inputs for the synchronous backing reset and final Bank B
     # reset synchronizer. The port loads require separate timing checks.
     _tension('nds-backing-reset', _LOADER + re.escape('backing_reset~0_') + _BLOCK_INPUT),
