@@ -15,7 +15,7 @@ from boards.de25nano.producers.build_machine_package import ABI, Machine, Source
 from boards.de25nano.producers.build_menu_package import execution_environment, execution_inputs  # noqa: F401
 
 RECIPE = "boards/de25nano/producers/build_nds_package.py"
-SEED = 2
+SEED = 4
 MACHINE = Machine(
     recipe=RECIPE, directory="nds", core_id="fes.nds", rom_id=None,
     name="Nintendo DS", version="0.1.0", gpu_router="OFF",
