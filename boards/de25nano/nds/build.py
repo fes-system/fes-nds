@@ -24,6 +24,10 @@ class Board:
         return True
 
     @staticmethod
+    def has_coherent_arena(spec):
+        return False
+
+    @staticmethod
     def per_model_clocks(spec):
         return False
 
