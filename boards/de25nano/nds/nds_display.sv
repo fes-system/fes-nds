@@ -55,7 +55,8 @@ module nds_display (
         .line_we(|pending), .line_y({2'd0,y}), .line_beat({1'b0,pending[1],pair_index}),
         .line_data(pending[1] ? bottom : top), .frame_done,
         .frame_width(10'd512), .frame_height(10'd192), .frame_beats(7'd64),
-        .frame_meta(1'b0), .active_meta(metadata), .pal_beat(palette), .pal_data(128'd0),
+        .frame_meta(1'b0), .frame_interlaced(1'b0), .frame_field(1'b0),
+        .active_meta(metadata), .pal_beat(palette), .pal_data(128'd0),
         .beacon_valid, .beacon_word, .clocks,
         .avm_address, .avm_burstcount, .avm_write, .avm_writedata, .avm_byteenable, .avm_waitrequest
     );
