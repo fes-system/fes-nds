@@ -7,6 +7,7 @@ belongs here, even if it names one of the same registers.
 """
 import re
 
+from boards.de25nano.scanout import nds_bank
 from boards.de25nano.scanout.machine_findings import E, advisory
 
 TABLE = 'boards/de25nano/nds/signoff_bases.py'
@@ -92,10 +93,16 @@ BASES = (
     _tension('nds-port-reset', re.escape('fpga_ddr|bank|port_reset|sync_regs[1]~') + _BLOCK_INPUT),
     # Synchronous card unit-code latch. Its fitted copies select the DSi
     # address and register decoders. This placement finding has no SDC exception.
-    _tension('nds-loader-dsi-memory', _LOADER + r'dsi_memory(?:~DUPLICATE(?:_Duplicate(?:_[1-4])?)?|~_Duplicate(?:_[1-5])?)?'),
+    _tension('nds-loader-dsi-memory', _LOADER + r'dsi_memory(?:~DUPLICATE)?'),
+    # The Bank B receipt identifies each fitted replica in the report
+    # and checks its CMP clock and data source before package admission.
+    _tension('nds-loader-dsi-mode-replica', nds_bank.MODE_COPY.pattern),
     _tension('nds-loader', _LOADER +
              r'(?:running|memory_fault|state\.IDLE|firmware_present|rom_bytes\[(?:[2-9]|[12]\d)\]|save_kind\[[0-2]\]|'
              r'i155[12]|Mux_5)(?:~[A-Za-z0-9_.]+)?'),
+    # The final startup-delay bit is a system-clock Bank B reset load.
+    # This fitter replica has timed setup and hold in all four corners.
+    _tension('nds-session-started-copy', _SESSION + re.escape('started[5]~_Duplicate')),
     _tension('nds-session', _SESSION +
              r'(?:started\[5\]|armed|fraction\[(?:[2-9]|1\d|2[0-6])\]|port\|(?:stopping|pause)|'
              r'window_control\|grant_seen|window\|p0_(?:local_reset|hold_sync\[1\]))' + _COPY),
