@@ -96,8 +96,8 @@ build/image_test build/inspect: build/%: sim/%.cpp sim/image.h $(IMAGE_HEADERS) 
 
 # Reuse the pinned DE25 derivation so the window and its guard discard
 # outstanding commands together on a bridge reset.
-build/fes_hps_ddr_guard.v: $(GUARD) $(DE25)/pc386/derive.py Makefile | build/OWNER
-	python3 -B -c 'from pathlib import Path; import sys; sys.path.insert(0,sys.argv[1]); from derive import retarget_window_guard; Path(sys.argv[3]).write_bytes(retarget_window_guard(Path(sys.argv[2]).read_bytes())[0])' "$(DE25)/pc386" "$<" "$@"
+build/fes_hps_ddr_guard.v: $(GUARD) $(DE25)/machine/window_guard.py Makefile | build/OWNER
+	python3 -B -c 'from pathlib import Path; import sys; sys.path.insert(0,sys.argv[1]); from window_guard import retarget_window_guard; Path(sys.argv[3]).write_bytes(retarget_window_guard(Path(sys.argv[2]).read_bytes())[0])' "$(DE25)/machine" "$<" "$@"
 
 lint: build/fes_hps_ddr_guard.v
 	$(VERILATOR) --lint-only $(VFLAGS) $(SHARED_INCLUDE) $(GUARD_RESET) --top-module nds_session sim/session.vlt $(SESSION)
