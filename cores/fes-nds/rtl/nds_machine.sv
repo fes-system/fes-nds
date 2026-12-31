@@ -72,7 +72,6 @@ module nds_machine (
         );
     end
 
-    assign arm9_word = cpu_addr[0][4:2];
     wire unused = fetch[1];
     nds_bus bus (
         .dsi_memory,

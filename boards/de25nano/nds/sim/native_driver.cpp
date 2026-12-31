@@ -270,10 +270,12 @@ int main(int argc,char** argv) try {
     desc.interfaces.push_back({"fes.memory.hps-ddr",1,0,true});
     desc.interfaces.push_back({"fes.fabric.de25-hps-window",1,0,true});
     desc.interfaces.push_back({"fes.capture.de25-native",1,0,false});
-    pass(CheckDe25StandardComputerContract(desc),"shell contract");
-    auto package=desc;
-    package.interfaces.push_back({"fes.fabric.de25-nds-loader",1,0,true});
-    check(!CheckDe25StandardComputerContract(package).ok(),"unregistered DS loader admitted");
+    check(!CheckDe25StandardComputerContract(desc).ok(),"missing DS loader admitted");
+    desc.interfaces.push_back({"fes.fabric.de25-nds-loader",1,0,true});
+    pass(CheckDe25StandardComputerContract(desc),"DS shell contract");
+    auto unsupported=desc;
+    unsupported.interfaces.back().major=2;
+    check(!CheckDe25StandardComputerContract(unsupported).ok(),"unsupported DS loader admitted");
     CoreDriverContext ctx;
     ctx.expected_core=desc.core.id;
     ctx.descriptor=&desc;
@@ -293,7 +295,7 @@ int main(int argc,char** argv) try {
     check(info.configured && info.quiesced && !info.enabled && info.picture.x==160 &&
           info.picture.y==0 && info.picture.w==960 && info.picture.h==720,"display layout");
     check(!display.SetPresenterSuppressed(true,deadline).ok(),"enabled presenter while quiesced");
-    std::puts("PASS standard shell admission, reject unknown DS loader, reject wrong build, identify, quiesce and configure");
+    std::puts("PASS standard shell admission, reject missing or unsupported DS loader, reject wrong build, identify, quiesce and configure");
     // A loader from another version must fail the probe before the first write.
     struct WrongVersion {
         unsigned reads=0;
