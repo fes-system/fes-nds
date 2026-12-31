@@ -16,7 +16,7 @@ module nds_video_gx (
     input  logic [3:0] wstrb,
     output logic ready, irq, request,
     output logic [31:0] rdata,
-    input  logic [8:0] line,
+    input  logic [8:0] line, raster_line,
     input  logic [11:0] line_cycle,
     input  logic [2:0] phase,
     input  logic [8:0] read_x,
@@ -108,7 +108,7 @@ module nds_video_gx (
         .scanout, .mark, .smooth_edge, .toon_table, .pixel(shaded)
     );
     nds_video_raster raster (
-        .clk, .reset, .ce, .line, .line_cycle, .phase, .read_x,
+        .clk, .reset, .ce, .line, .raster_line, .line_cycle, .phase, .read_x,
         .row_empty, .polygon_last, .list_read, .polygon(triangle),
         .rectangle,
         .w_buffer(w_front),

@@ -10,7 +10,7 @@ module nds_video (
     input  logic [255:0] gx_rdata,
     input  logic         clk, reset, ce,
     input  logic [11:0]  line_cycle,
-    input  logic [8:0]   line,
+    input  logic [8:0]   line, raster_line,
     input  logic         valid, arm7,
     input  logic [31:0]  addr, addr7, wdata,
     input  logic [3:0]   wstrb,
@@ -172,7 +172,7 @@ module nds_video (
         .gx_hold, .gx_valid, .gx_write, .gx_addr, .gx_wdata, .gx_ready, .gx_rdata,
         .clk, .reset, .ce, .power(gx_power), .valid(valid && gx_sel),
         .write, .addr(addr[11:2]), .wdata, .wstrb, .ready(gx_command_ready),
-        .irq(gx_irq), .request(gx_request), .rdata(gx_data), .line, .line_cycle, .phase,
+        .irq(gx_irq), .request(gx_request), .rdata(gx_data), .line, .raster_line, .line_cycle, .phase,
         .read_x(phase == 0 ? gx_scroll[0]+{1'b0,ahead} : {1'b0,dot}),
         .compressed, .tex_addr(fetch[11:9]), .tex_data({result[11],texture_q}), .pixel(gx_pixel)
     );

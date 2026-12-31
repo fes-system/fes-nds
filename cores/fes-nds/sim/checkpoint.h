@@ -57,7 +57,7 @@ struct Identity {
     explicit Identity(const Machine& m)
         : executable(checksum(read_file("/proc/self/exe", 512u << 20))),
           rom(checksum(m.image.rom)),
-          bios(checksum(m.image.ram.data()+ram_size, m.image.ram.size()-ram_size)),
+          bios(checksum(m.image.ram.data()+ram_size, Image::bios9+4096-ram_size)),
           firmware(checksum(m.flash)), capacity(m.save.size()) {}
 };
 
@@ -75,6 +75,10 @@ static void write(const std::string& path, Machine& m, const Identity& id) {
     // Both GX lists can be live, including an entry between AXI beats.
     out.write(m.gx.words.data(), sizeof(m.gx.words));
     out.write(m.save.data(), m.save.size());
+    if (m.dut.dsi_memory) {
+        out.write(m.image.ram.data()+0x440000, 0xc0000);
+        out.write(m.image.ram.data()+0x1400000, 0xc00000);
+    }
     out << m.dut;
     out.flush();
     out << checksum(out.bytes);
@@ -114,6 +118,10 @@ static void restore(const std::string& path, Machine& m, const Identity& id, boo
     check(!has_save || save == m.save, "checkpoint would roll back the existing save");
     m.dirty = save != m.save;
     m.save = std::move(save);
+    if (m.dut.dsi_memory) {
+        in.read(m.image.ram.data()+0x440000, 0xc0000);
+        in.read(m.image.ram.data()+0x1400000, 0xc00000);
+    }
     in >> m.dut;
     check(in.done(), "checkpoint length mismatch");
 }

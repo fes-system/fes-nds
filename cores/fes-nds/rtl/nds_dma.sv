@@ -44,14 +44,24 @@ module nds_dma #(parameter bit ARM7 = 0) (
 
     assign hit = sel && ((addr >= 32'h040000b0 && addr < 32'h040000e0) ||
                         (!ARM7 && addr >= 32'h040000e0 && addr < 32'h040000f0));
+    logic [31:0] register_data;
     always_comb begin
-        rdata = 0;
+        register_data = 0;
         for (int i = 0; i < 4; i++) begin
-            if (addr == 32'h040000b0 + 12*i) rdata = source[i];
-            if (addr == 32'h040000b4 + 12*i) rdata = dest[i];
-            if (addr == 32'h040000b8 + 12*i) rdata = control[i];
-            if (!ARM7 && addr == 32'h040000e0 + 4*i) rdata = fill[i];
+            if (addr == 32'h040000b0 + 12*i) register_data = source[i];
+            if (addr == 32'h040000b4 + 12*i) register_data = dest[i];
+            if (addr == 32'h040000b8 + 12*i) register_data = control[i];
+            if (!ARM7 && addr == 32'h040000e0 + 4*i) register_data = fill[i];
         end
+    end
+
+    // ARM7 and its DMA advance only on the bus phase. The address and
+    // register contents settle on the intervening master edge, even
+    // across a stalled transfer. ARM9 can retire on either phase.
+    if (ARM7) begin : arm7_read
+        always_ff @(posedge clk) if (!ce) rdata <= register_data;
+    end else begin : arm9_read
+        assign rdata = register_data;
     end
 
     // The highest priority queued channel gets both beats of one unit.

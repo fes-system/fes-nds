@@ -7,16 +7,17 @@ belongs here, even if it names one of the same registers.
 """
 import re
 
+from boards.de25nano.scanout import nds_bank
 from boards.de25nano.scanout.machine_findings import E, advisory
 
 TABLE = 'boards/de25nano/nds/signoff_bases.py'
 TOGGLE_ASSIGNMENT = ()
 SOURCES = {
     'boards/de25nano/nds/nds_host_port.sv': '7e10172ca35c0328d0dc83f50f5c0b8c86c9cc990d319ea645feeb9c5fd74dac',
-    'cores/fes-nds/rtl/nds_backing.sv': '238cdb389f82c88842a0a28a40f9f685e3dff944ca82dd772130602c41c42f3a',
-    'cores/fes-nds/rtl/nds_loader.sv': '2c1a1818c2dc9d4d08fda244197de8871637946cf039835486e261c7ccf0b2ee',
-    'cores/fes-nds/rtl/nds_machine.sv': 'b7336ca77e18400576cd1339dc6d1312b673094299322ed86b48ae10447e102d',
-    'cores/fes-nds/rtl/nds_system.sv': 'a40dc41cd2690c5b0fe20da8d418c4300fd209b1c02b684cffce0979ab28df0c',
+    'cores/fes-nds/rtl/nds_backing.sv': 'b12d4d81cc18e696e229ea98f6d9182a84ef357183ca61489c3489b24e8badda',
+    'cores/fes-nds/rtl/nds_loader.sv': 'a63eccec2bfa299d1fc41727155de0a3fd474cbd7856a1330d495a5e39562b52',
+    'cores/fes-nds/rtl/nds_machine.sv': '2461ec11d392538ae882906dc98374190be9b8ed87bec89a48ee00b6f719b667',
+    'cores/fes-nds/rtl/nds_system.sv': '85840f081a7544e411d82992bb43601e0f3e451ac73c90a9530e730d1eddf629',
     'boards/de25nano/nds/nds_session.sv': '996dc947fbf6be56ad0c3359dcc9d79e46b855a1b75451db6a7f9e624a9e47c4',
     'boards/de25nano/nds/nds_emif.sv': '0d2c8f8247717b0905730f8e57a86cfc7579883797e9ebf7c8d3b6ea60a1de95',
     'boards/de25nano/nds/fes_de25_nds.sv': '2825c6947108d5ff479ad144aa28225d7542bd72169f436b9d41bf7a367d7a1f',
@@ -83,6 +84,14 @@ BASES = (
     # logic on the same PLL. Bind the sites because i22 is generated.
     _tension('nds-phase-input', _GUEST + re.escape('machine|i22~') +
              r'BLOCK_INPUT_MUX_PASSTHROUGH_X62_Y26_N0_I(?:11|79)_dff'),
+    # This fitted FF takes i22 on its D pin and drives only DATAF of
+    # machine|bus|i199~2. Its clock is the guest system PLL.
+    _tension('nds-phase-bus-input', _GUEST + re.escape(
+        'machine|i22~BLOCK_INPUT_MUX_PASSTHROUGH_X75_Y25_N0_I59_dff')),
+    # The system PLL clocks this fitted FF. i28 combines guest_ce with
+    # phase and the FF feeds only DATAB on machine|bus|i199~3.
+    _tension('nds-guest-phase-bus-input', _GUEST + re.escape(
+        'machine|i28~BLOCK_INPUT_MUX_PASSTHROUGH_X69_Y27_N0_I45_dff')),
     # Block inputs for the synchronous backing reset and final Bank B
     # reset synchronizer. The port loads require separate timing checks.
     _tension('nds-backing-reset', _LOADER + re.escape('backing_reset~0_') + _BLOCK_INPUT),
@@ -90,9 +99,18 @@ BASES = (
     # IDLE. Both fitted block inputs drive only the backing controller.
     _tension('nds-backing-reset-xsyn', _LOADER + re.escape('backing_reset~0xsyn_') + _BLOCK_INPUT),
     _tension('nds-port-reset', re.escape('fpga_ddr|bank|port_reset|sync_regs[1]~') + _BLOCK_INPUT),
+    # Synchronous card unit-code latch. Its fitted copies select the DSi
+    # address and register decoders. This placement finding has no SDC exception.
+    _tension('nds-loader-dsi-memory', _LOADER + r'dsi_memory(?:~DUPLICATE)?'),
+    # The Bank B receipt identifies each fitted replica in the report
+    # and checks its CMP clock and data source before package admission.
+    _tension('nds-loader-dsi-mode-replica', nds_bank.MODE_COPY.pattern),
     _tension('nds-loader', _LOADER +
              r'(?:running|memory_fault|state\.IDLE|firmware_present|rom_bytes\[(?:[2-9]|[12]\d)\]|save_kind\[[0-2]\]|'
              r'i155[12]|Mux_5)(?:~[A-Za-z0-9_.]+)?'),
+    # The final startup-delay bit is a system-clock Bank B reset load.
+    # This fitter replica has timed setup and hold in all four corners.
+    _tension('nds-session-started-copy', _SESSION + re.escape('started[5]~_Duplicate')),
     _tension('nds-session', _SESSION +
              r'(?:started\[5\]|armed|fraction\[(?:[2-9]|1\d|2[0-6])\]|port\|(?:stopping|pause)|'
              r'window_control\|grant_seen|window\|p0_(?:local_reset|hold_sync\[1\]))' + _COPY),
