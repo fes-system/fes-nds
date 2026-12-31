@@ -237,7 +237,7 @@ diagnostic: check-bootstrap machine build/handoff.nds build/session/Vnds_session
 	$(SIM) build/probe.nds --probe --stalls --trace
 	$(SIM) build/clock.nds --clock --stalls
 	python3 sim/overload.py $(SIM) build/overload.nds
-	python3 -B -c 'import sys; sys.path.insert(0,"sim"); from green import run; run("$(SIM)","build/dsimem.nds",frames=3)'
+	python3 -B -c 'import sys; sys.path.insert(0,"sim"); from green import run; run("$(SIM)","build/dsimem.nds",frames=3); run("$(SIM)","build/handoff.nds",frames=3)'
 	python3 sim/green.py $(SIM) build/gxdma.nds build/loopback.nds build/sync.nds
 	python3 sim/wdepth.py $(SIM) build/wdepth.nds
 	python3 sim/kites.py $(SIM) build/kites.nds

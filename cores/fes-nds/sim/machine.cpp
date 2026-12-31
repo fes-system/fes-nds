@@ -81,10 +81,22 @@ struct Machine {
             capacity = save.size();
         }
         if (!capacity) capacity = 65536;
-        dut.dsi_memory = image.rom.at(0x12) == 3;
-        if (dut.dsi_memory) image.ram.resize(1u << 25);
+        const auto unit = image.rom.at(0x12);
+        dut.dsi_memory = unit == 2 || unit == 3;
+        if (dut.dsi_memory) {
+            image.ram.resize(1u << 25);
+            for (const auto& region : image.extended) {
+                check(region.offset <= image.ram.size() && region.bytes.size() <= image.ram.size()-region.offset,
+                      "DSi boot region outside backing RAM");
+                std::copy(region.bytes.begin(), region.bytes.end(), image.ram.begin()+region.offset);
+            }
+        }
         dut.rom_size_code = image.ram.at(0x3ff801);
         dut.save_kind = nds::save_kind(capacity);
+        if (!image.initial_public_save.empty()) {
+            check(image.initial_public_save.size() == capacity, "DSi public save size mismatch");
+            if (save.empty()) save = image.initial_public_save;
+        }
         if (save.empty()) save.resize(capacity, 0xff);
         dut.entry = Image::start;
         dut.mic_sample = 0;
