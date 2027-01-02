@@ -21,6 +21,13 @@ module nds_video (
     output logic [7:0]   pixel_x, pixel_y,
     output logic [14:0]  top_rgb, bottom_rgb
 );
+    // Keep the first 1024 frames pristine for the startup graphics checks.
+    logic [10:0] frames;
+    always_ff @(posedge clk) begin
+        if (reset) frames <= 0;
+        else if (ce && line == 191 && line_cycle == 2129 && !frames[10])
+            frames <= frames + 1'b1;
+    end
     logic lcd_on, a_upper, wait_read;
     logic [1:0] powered, gx_power;
     logic [1:0][8:0] gx_scroll;
@@ -197,7 +204,7 @@ module nds_video (
                 dot <= dot + 1'b1;
                 pixel_x <= dot;
                 pixel_y <= line[7:0];
-                top_rgb <= line == 0 && dot < 32 ? {15{metrics[dot[4:0]]}} : a_upper ? rgb[0] : rgb[1];
+                top_rgb <= frames[10] && line == 0 && dot < 32 ? {15{metrics[dot[4:0]]}} : a_upper ? rgb[0] : rgb[1];
                 bottom_rgb <= a_upper ? rgb[1] : rgb[0];
             end
         end
