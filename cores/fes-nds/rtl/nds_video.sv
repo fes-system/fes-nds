@@ -168,7 +168,9 @@ module nds_video (
 
     // BG0 needs the next dot at phase 1. Capture uses the unscrolled
     // current dot at phase 5.
+    logic [31:0] metrics;
     nds_video_gx geometry (
+        .metrics,
         .gx_hold, .gx_valid, .gx_write, .gx_addr, .gx_wdata, .gx_ready, .gx_rdata,
         .clk, .reset, .ce, .power(gx_power), .valid(valid && gx_sel),
         .write, .addr(addr[11:2]), .wdata, .wstrb, .ready(gx_command_ready),
@@ -195,7 +197,7 @@ module nds_video (
                 dot <= dot + 1'b1;
                 pixel_x <= dot;
                 pixel_y <= line[7:0];
-                top_rgb <= a_upper ? rgb[0] : rgb[1];
+                top_rgb <= line == 0 && dot < 32 ? {15{metrics[dot[4:0]]}} : a_upper ? rgb[0] : rgb[1];
                 bottom_rgb <= a_upper ? rgb[1] : rgb[0];
             end
         end

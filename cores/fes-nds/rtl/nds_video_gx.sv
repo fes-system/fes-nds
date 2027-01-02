@@ -23,6 +23,7 @@ module nds_video_gx (
     output logic compressed,
     output logic [2:0][18:2] tex_addr,
     input  logic [2:0][31:0] tex_data,
+    output logic [31:0] metrics,
     output logic [19:0] pixel
 );
     wire [31:0] mask = {{8{wstrb[3]}}, {8{wstrb[2]}}, {8{wstrb[1]}}, {8{wstrb[0]}}};
@@ -251,13 +252,13 @@ module nds_video_gx (
     wire full = !counted && (polygons == 2048 || total_vertices > 6144);
     wire skip = state == AREA && (!visible || full);
     wire rejected = state == AREA && visible && full;
-`ifdef VERILATOR
     // Sample on each bus enable, before the two DISP3DCNT flags latch.
     logic [12:0] front_length;
     always_ff @(posedge clk) begin
         if (reset) front_length <= 0;
         else if (ce && state == SWAP && vblank) front_length <= length;
     end
+`ifdef VERILATOR
     wire [14:0] gx_trace /* verilator public_flat_rd */ = {late,rejected,front_length};
 `endif
 
@@ -311,6 +312,29 @@ module nds_video_gx (
         third[96:49],second[96:49],a[96:49],
         attr[14],attr[11],attr[20:16],packed_inverse,third[47:0],
         second[47:30],second_depth,second[14:0],a[47:0]};
+    // Diagnostic only. Snapshot the list and the row misses just rendered.
+    logic [7:0] missed;
+
+    logic loss;
+    logic [5:0] swapped;
+    always_ff @(posedge clk) begin
+        if (reset) begin
+            missed <= 0;
+
+            swapped <= 0;
+            loss <= 0;
+            metrics <= 0;
+        end else if (ce) begin
+            if (vblank) begin
+                metrics <= {4'ha,swapped,loss,missed,front_length};
+                missed <= 0;
+
+                if (state == SWAP) swapped <= swapped + 1'b1;
+            end else if (late) missed <= missed + 1'b1;
+            if (state == SWAP && vblank) loss <= 0;
+            else if (rejected) loss <= 1;
+        end
+    end
     nds_video_list lists (
         .clk, .reset, .ce, .vblank, .front, .store, .swap(state == SWAP && vblank),
         .translucent, .manual, .rectangle(rectangular), .shadow(attr[5:4] == 3),
